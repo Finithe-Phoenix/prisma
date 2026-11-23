@@ -90,12 +90,37 @@ determinista de recursos y que no se haya reintroducido instrumentacion masiva.
 
 | # | Tarea | Ejecuta | Estado |
 |---|---|---|---|
-| A1 | Build base: `shell/` (cargo build/test/clippy `-D warnings`) y `core/` (cmake + tests) con todos los hilos | Codex | pendiente (siguiente) |
+| A1 | Build base: `shell/` (cargo build/test/clippy `-D warnings`) y `core/` (cmake + tests) con todos los hilos | Codex | bloqueado: medicion hecha en `299e319d`, linea base roja (ver 5.1) |
 | A2 | Reconstruir Wine ARM64EC con el patch del thunk y pasar el gate de desensamblado del Dockerfile | Codex | pendiente |
 | A3 | Un ciclo de Oh My Posh para localizar el fallo actual | Codex; Claude analiza | pendiente |
 | A4 | Corregir la corrupcion de allocator/page-cache que persiguen los commits `3d228f88`..`a4038191` | Claude diagnostica; Codex implementa | pendiente |
 | A5 | Retirar las trazas de diagnostico masivas y dejar marcadores simbolicos acotados | Codex; Claude revisa | pendiente |
 | A6 | Tres ciclos limpios: codigo 0, stdout/stderr exactos, 20 exports, sin fugas; marcar `[x] (<sha>)` | Codex; Claude verifica | pendiente |
+
+#### 5.1 Resultado de A1 (2026-11-23)
+
+Tres intentos; logs en `~/prisma-logs/A1/`, `A1-run2/` y `A1-run3/` (fuera del repo).
+
+- Intentos 1 y 2 fallaron por entorno: CMake 3.22 (core pide 3.30), toolchain
+  stable corrupto y `~/.bashrc` con `distcc` hacia `192.168.68.62` (prohibido
+  por la regla de computo local). Corregido: CMake 3.31.12 en `~/.local/opt`
+  (SHA-256 verificado), stable 1.100.0 con clippy/rustfmt y
+  `~/prisma-logs/a1env.sh` para anular distcc/ccache/sccache en la medicion.
+- Intento 3, hallazgos reales:
+  - `core-build` falla en `core/src/runtime/syscall_handler.cpp:133`:
+    `FutexWaitTable g_futex_table;` quedo fuera de `namespace prisma::runtime`
+    desde `d0a459cf` (#334). Ninja se detuvo en 27/257; puede haber mas errores
+    detras. `core-test` y `shell-test` no corrieron.
+  - `shell-clippy` stable 1.100: 49 errores (`assert_is_empty` 23,
+    `cast_possible_truncation` 13, `cast_sign_loss` 5, `manual_isolate_lowest_one` 2,
+    `cast_precision_loss` 2, `cast_possible_wrap` 2, `needless_range_loop` 1,
+    `single_element_loop` 1) en `prisma-passes`, `prisma-backend` y
+    `prisma-decoder`, mas dependencias sin uso `thiserror` (`prisma-passes`) y
+    `rspirv` (`prisma-vortek`).
+  - `shell-fmt`: espacios sobrantes en `prisma-vortek/src/shader_graph.rs` y
+    `texture_transcoder.rs`.
+- Recursos en `core-build` (-j 20): CPU media 61 %, maxima 86 %, RAM pico
+  10.3 GiB de 13 GiB de WSL, sin swap. Margen de RAM ~2.7 GiB: no subir `-j`.
 
 ### Etapa B: honestidad del roadmap (solo documentacion)
 
