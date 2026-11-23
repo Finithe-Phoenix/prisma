@@ -12,6 +12,8 @@ Hasta que Danny confirme la llegada del nuevo equipo:
 
 - usar `codex/real-execution` y el handoff
   [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md);
+- plan vigente, protocolo de despacho y estado por tarea en
+  [docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md](docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md);
 - Codex es el ejecutor de trabajo pesado (builds, Wine, ciclos largos) y recibe
   tareas acotadas de Claude via `codex exec -p prisma`; Claude planifica y
   revisa. Al terminar cada tarea, reportar comandos, codigos de salida, rutas

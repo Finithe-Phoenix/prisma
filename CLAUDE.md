@@ -15,6 +15,9 @@ hasta que Danny confirme que el nuevo equipo de alta memoria esta listo.
 - Rama autoritativa: `codex/real-execution`. Sincronizada el 2026-11-23 en
   `a4038191`; el estado local previo quedo en las ramas `backup/*`.
 - Handoff completo: [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md).
+- **Plan vigente y continuidad entre sesiones:**
+  [docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md](docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md).
+  Leerlo primero y retomar desde la primera tarea pendiente.
 - **Ejecutor de trabajo pesado: Codex.** Claude planifica, acota cada tarea,
   revisa diffs y resultados; Codex ejecuta builds, reconstrucciones de Wine y
   ciclos largos via `codex exec -p prisma` (perfil sin aprobaciones y con
