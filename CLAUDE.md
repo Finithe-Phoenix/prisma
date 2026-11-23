@@ -4,25 +4,31 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
 
 ## Snapshot operativo actual
 
-Ultima actualizacion: 2026-08-17 America/Mexico_City.
+Ultima actualizacion: 2026-11-23 America/Mexico_City.
 
 ### Override operativo temporal: migracion y trabajo local serial
 
 Este bloque sustituye cualquier instruccion historica incompatible mas abajo
 hasta que Danny confirme que el nuevo equipo de alta memoria esta listo.
+`AGENTS.md` es la fuente autoritativa de estas reglas; este bloque la refleja.
 
-- Rama autoritativa: `codex/real-execution`. Checkpoint remoto verificado al
-  iniciar este modo: `49a301057c3810b8a6179534cc6df39a875c9084`.
+- Rama autoritativa: `codex/real-execution`. Sincronizada el 2026-11-23 en
+  `a4038191`; el estado local previo quedo en las ramas `backup/*`.
 - Handoff completo: [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md).
-- Trabajar **sin agentes paralelos ni fan-out**. Un solo cambio, build y prueba
-  a la vez; no iniciar trabajo remoto en `prisma-worker` mientras llega el
-  nuevo equipo.
+- **Ejecutor de trabajo pesado: Codex.** Claude planifica, acota cada tarea,
+  revisa diffs y resultados; Codex ejecuta builds, reconstrucciones de Wine y
+  ciclos largos via `codex exec -p prisma` (perfil sin aprobaciones y con
+  acceso total). Un solo trabajo pesado de Codex a la vez.
+- **GitHub Actions deshabilitado temporalmente.** Validar todo en el equipo
+  local, sin runners ni servicios de computo externos. Las referencias a CI mas
+  abajo quedan suspendidas mientras dure este override.
 - Windows es el host de orquestacion. Los builds reales viven en Ubuntu 22.04
   bajo WSL2, en `~/prisma`; nunca compilar desde el checkout Windows ni desde
   `/mnt/c`. Desde PowerShell usar `wsl -d Ubuntu-22.04 -- bash -lc "..."`.
-- Antes de un build pesado exigir 6 GiB de RAM fisica disponible y commit por
-  debajo de 85%. Bajo ese margen, limitarse a inspeccion, tests pequenos y
-  artefactos existentes. Nunca cerrar aplicaciones del usuario.
+- Sin minimo fijo de RAM libre: usar todos los recursos del equipo, con
+  paralelismo interno ajustado a CPU y RAM. Unico limite: no iniciar trabajo
+  pesado con commit superior a 85%. Nunca cerrar aplicaciones del usuario;
+  liberar solo procesos Prisma con ownership probado.
 - Claim activo: `F3-WN-019`. El objetivo inmediato es ejecutar el Oh My Posh
   oficial 30.6.3 por Wine ARM64EC y Prisma con stdout/stderr exactos, codigo 0,
   20 exports y tres ciclos sin fugas.
@@ -32,7 +38,9 @@ hasta que Danny confirme que el nuevo equipo de alta memoria esta listo.
   `BeginSimulation` no entra y el proceso termina con execute-access nulo y
   codigo 5. El patch versionado ahora despacha el entrypoint directamente y el
   Dockerfile audita el thunk compilado. Falta reconstruir Wine y ejecutar los
-  tres ciclos cuando el gate de memoria permita trabajo pesado.
+  tres ciclos. Los commits posteriores (hasta `a4038191`) persiguen una
+  corrupcion del allocator/page-cache con trazas de diagnostico que deben
+  retirarse antes de cerrar el claim.
 - No restaurar dumps crudos ni instrumentacion masiva. Usar marcadores
   simbolicos acotados, commits atomicos y limpieza determinista.
 - Caches, builds, instaladores, keystore y logs locales no forman parte del

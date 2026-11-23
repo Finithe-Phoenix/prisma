@@ -52,7 +52,8 @@ instrumentation, and preserve the exact 20-export provider contract.
 
 While the new high-memory host is pending, Danny requested local serial work on
 the current machine: no subagents, no remote fan-out and no simultaneous heavy
-jobs. The 6 GiB physical-memory gate remains mandatory.
+jobs. There is no fixed free-RAM minimum; use a single build job and retain
+the 85% host memory-commit ceiling for starting heavy work.
 
 ## Migration checkpoint commits
 

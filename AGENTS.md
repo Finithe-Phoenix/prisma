@@ -4,7 +4,7 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
 
 ## Snapshot operativo actual
 
-Ultima actualizacion: 2026-08-17 America/Mexico_City.
+Ultima actualizacion: 2026-11-23 America/Mexico_City.
 
 ### Override operativo temporal: migracion y trabajo local serial
 
@@ -12,11 +12,20 @@ Hasta que Danny confirme la llegada del nuevo equipo:
 
 - usar `codex/real-execution` y el handoff
   [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md);
-- trabajar sin subagentes, fan-out ni builds simultaneos;
+- Codex es el ejecutor de trabajo pesado (builds, Wine, ciclos largos) y recibe
+  tareas acotadas de Claude via `codex exec -p prisma`; Claude planifica y
+  revisa. Al terminar cada tarea, reportar comandos, codigos de salida, rutas
+  de logs y `git status`; commitear solo con tests verdes y no hacer push sin
+  que Danny lo pida;
+- GitHub Actions queda deshabilitado temporalmente. Validar en el equipo local, sin runners ni servicios de cómputo externos;
+- mantener un solo build pesado a la vez, con paralelismo interno ajustado a CPU y RAM; no iniciar con commit superior al 85%;
+- usar la terminal visible para comandos y conservar localmente la salida y el código del primer ciclo fallido;
 - compilar solo en Ubuntu 22.04 WSL2, repo nativo `~/prisma`, nunca en Windows
   ni `/mnt/c`;
-- no iniciar trabajo pesado con menos de 6 GiB fisicos disponibles o commit
-  superior a 85%; liberar solamente procesos Prisma con ownership probado;
+- no exigir un mínimo fijo de RAM libre; usar todos los recursos del equipo
+  (WSL configurado con todos los hilos) en una sola tarea pesada a la vez y
+  no iniciar trabajo pesado con commit superior a 85%; liberar solamente
+  procesos Prisma con ownership probado;
 - continuar el claim `F3-WN-019`, sin abrir otra fase antes de ejecutar Oh My
   Posh 30.6.3 con stdout/stderr, codigo 0 y tres ciclos limpios;
 - la brecha `ThreadInit` -> `BeginSimulation` ya esta aislada: el
