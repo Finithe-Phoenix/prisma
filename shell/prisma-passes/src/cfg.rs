@@ -380,7 +380,7 @@ mod tests {
         };
         assert_eq!(postorder(&f), vec![0]);
         assert_eq!(dominators(&f).get(&0), Some(&0));
-        assert!(natural_loops(&f).is_empty());
+        assert_eq!(natural_loops(&f), [] as [NaturalLoop; 0]);
     }
 
     #[test]
@@ -389,6 +389,6 @@ mod tests {
             entry: 0,
             blocks: vec![blk(0, vec![jump(1)]), blk(1, vec![ret()])],
         };
-        assert!(natural_loops(&f).is_empty());
+        assert_eq!(natural_loops(&f), [] as [NaturalLoop; 0]);
     }
 }

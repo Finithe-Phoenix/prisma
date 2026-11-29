@@ -180,7 +180,7 @@ fn preserves_utf8_and_ansi_bytes_across_stdin_and_stdout() {
     assert!(session.wait().expect("wait for raw byte echo").success());
 
     assert_eq!(session.stdout_snapshot(), expected);
-    assert!(session.stderr_snapshot().is_empty());
+    assert_eq!(session.stderr_snapshot(), [] as [u8; 0]);
 }
 
 #[test]

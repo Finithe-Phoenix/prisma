@@ -1892,7 +1892,7 @@ mod tests {
         assert_eq!(pending.active_threads, 0);
         let state = lock_provider();
         assert!(state.threads.is_empty());
-        assert!(state.mappings.is_empty());
+        assert_eq!(state.mappings, [] as [usize; 0]);
         drop(state);
         ProcessTerm(std::ptr::null_mut(), 1, STATUS_SUCCESS);
     }
@@ -2100,8 +2100,8 @@ mod tests {
         assert_eq!(context.x26_rdi, 0x26);
         assert_eq!(context.x27_rbx, 0x27);
         assert_eq!(context.fp_rbp, 0x29);
-        for index in 0..10 {
-            assert_eq!(context.xmm(index + 6), Some(saved.simd_nonvolatile[index]));
+        for (index, &saved_xmm) in saved.simd_nonvolatile.iter().take(10).enumerate() {
+            assert_eq!(context.xmm(index + 6), Some(saved_xmm));
         }
     }
 

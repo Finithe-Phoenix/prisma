@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn list_on_missing_root_is_empty_not_error() {
         let (_t, r) = reg();
-        assert!(r.list().unwrap().is_empty());
+        assert_eq!(r.list().unwrap(), [] as [Container; 0]);
     }
 
     #[test]

@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn unconsumed_cmp_is_dropped() {
         let out = flag_write_elimination(block(vec![cmp(0, 1)]));
-        assert!(out.blocks[0].stmts.is_empty());
+        assert_eq!(out.blocks[0].stmts, [] as [prisma_ir::Stmt; 0]);
     }
 
     #[test]

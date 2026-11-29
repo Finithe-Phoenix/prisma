@@ -6,7 +6,7 @@ pub struct NpuDelegate {
 
 impl NpuDelegate {
     pub fn new(model_path: &str) -> Self {
-        println!("Initializing NPU delegate with model: {}", model_path);
+        println!("Initializing NPU delegate with model: {model_path}");
         Self {
             model_path: model_path.to_string(),
         }

@@ -78,7 +78,7 @@ fn dispatcher_halts_at_entry_without_executing() {
     assert_eq!(outcome.stats.direct_jit_patch_rejected, 0);
     assert_eq!(outcome.stats.direct_jit_patch_unpatches, 0);
     assert_eq!(outcome.stats.direct_jit_patch_executes, 0);
-    assert!(outcome.message.is_empty());
+    assert_eq!(outcome.message, "");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn out_of_image_fetch_surfaces_fetch_fault() {
     let outcome = d.run(0xDEAD_0000, 16).expect("run");
     assert_eq!(outcome.exit, DispatchExit::FetchFailed);
     assert_eq!(outcome.final_pc, 0xDEAD_0000);
-    assert!(!outcome.message.is_empty());
+    assert_ne!(outcome.message, "");
 }
 
 #[test]

@@ -37,7 +37,7 @@ fn static_successors_extracts_relative_targets() {
         vec![0x2000, 0x1005]
     );
     // A return is a dynamic transfer: no static successor.
-    assert!(static_successors(&Op::Return(Return)).is_empty());
+    assert_eq!(static_successors(&Op::Return(Return)), [] as [u64; 0]);
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn translate_emits_code_and_reports_guest_size() {
     assert_eq!(out.guest_bytes, 3);
     // mov rax, rcx lowers to a load + store; the optimizer must not delete
     // the architectural StoreReg, so the code is non-empty.
-    assert!(!out.code.is_empty());
+    assert_ne!(out.code, [] as [u8; 0]);
     assert_eq!(out.code.len() % 4, 0, "ARM64 instructions are 4 bytes");
 }
 
@@ -122,7 +122,7 @@ fn translate_block_stops_at_terminator() {
     // Each guest instruction cached independently.
     assert_eq!(t.cached_count(), 3);
     // Concatenated code is the sum of the per-instruction translations.
-    assert!(!block.code.is_empty());
+    assert_ne!(block.code, [] as [u8; 0]);
     assert_eq!(block.code.len() % 4, 0);
 }
 
@@ -169,7 +169,7 @@ fn dispatch_instruction_reports_termination_without_cfg_allocation() {
         .translate(0x1_4008_99e6, &[0x48, 0x83, 0xec, 0x28])
         .unwrap();
     assert_eq!(arithmetic.guest_bytes, 4);
-    assert!(!arithmetic.code.is_empty());
+    assert_ne!(arithmetic.code, [] as [u8; 0]);
     assert_eq!(arithmetic.code, optimized_arithmetic.code);
     assert!(!arithmetic_terminates);
 
@@ -222,7 +222,7 @@ fn translate_block_on_empty_input_is_an_empty_block() {
     let block = t.translate_block(0xB000, &[], 64).unwrap();
     assert_eq!(block.instruction_count, 0);
     assert_eq!(block.guest_bytes, 0);
-    assert!(block.code.is_empty());
+    assert_eq!(block.code, [] as [u8; 0]);
     assert!(!block.ended_at_terminator);
 }
 
@@ -292,7 +292,7 @@ fn fused_block_stops_at_terminator() {
     assert!(block.ended_at_terminator);
     assert_eq!(block.instruction_count, 3);
     assert_eq!(block.guest_bytes, prog.len());
-    assert!(!block.code.is_empty());
+    assert_ne!(block.code, [] as [u8; 0]);
     assert_eq!(block.code.len() % 4, 0);
 }
 
@@ -303,7 +303,7 @@ fn translates_oh_my_posh_pshufd_broadcast_to_arm64() {
         .translate(0x1_4001_6d32, b"\x66\x0F\x70\xC0\x00")
         .expect("translate PSHUFD xmm0, xmm0, 0");
     assert_eq!(out.guest_bytes, 5);
-    assert!(!out.code.is_empty());
+    assert_ne!(out.code, [] as [u8; 0]);
     assert_eq!(out.code.len() % 4, 0);
 }
 

@@ -2,7 +2,7 @@
 //!
 //! The execution probe is deliberately small and freestanding: it is a real
 //! PE32+ x86-64 image whose instructions pass through the production loader,
-//! translator, ARM64 backend, JIT allocator, and session loop. On an AArch64
+//! translator, ARM64 backend, JIT allocator, and session loop. On an `AArch64`
 //! Android runtime the emitted ARM64 code must execute and terminate with the
 //! expected guest exit status. On every other architecture it reports
 //! `UNAVAILABLE` instead of fabricating a successful result.
@@ -31,14 +31,11 @@ pub fn run_execution_probe() -> String {
         }
     };
     let entry_pc = session.entry_pc();
-    let translation = match session.translate_at(entry_pc) {
-        Some(block) => block,
-        None => {
-            return format!(
-                "FAILED|stage=translate|guest=x86_64-pe|host={}|sha256={sha256}",
-                std::env::consts::ARCH,
-            );
-        }
+    let Some(translation) = session.translate_at(entry_pc) else {
+        return format!(
+            "FAILED|stage=translate|guest=x86_64-pe|host={}|sha256={sha256}",
+            std::env::consts::ARCH,
+        );
     };
     let arm64_bytes = translation.code.len();
     let guest_bytes = translation.guest_bytes;

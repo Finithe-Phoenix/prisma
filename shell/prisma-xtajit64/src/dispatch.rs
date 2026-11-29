@@ -4124,7 +4124,7 @@ mod tests {
         assert_eq!(actual.instruction_count, expected.instruction_count);
         assert_eq!(actual.guest_bytes, expected.guest_bytes);
         assert_eq!(actual.ended_at_terminator, expected.ended_at_terminator);
-        assert!(actual.successors.is_empty());
+        assert_eq!(actual.successors, [] as [u64; 0]);
     }
 
     #[test]
@@ -4298,7 +4298,7 @@ mod tests {
         assert_eq!(block.instruction_count, 4);
         assert_eq!(block.guest_bytes, bytes.len());
         assert!(!block.ended_at_terminator);
-        assert!(!block.code.is_empty());
+        assert_ne!(block.code, [] as [u8; 0]);
     }
 
     #[test]

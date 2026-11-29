@@ -9751,7 +9751,7 @@ mod tests {
 
         let pause = decode_one(b"\xF3\x90", 0).unwrap();
         assert_eq!(pause.bytes_consumed, 2);
-        assert!(pause.stmts.is_empty());
+        assert_eq!(pause.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\xF2\x90", 0),
@@ -9763,7 +9763,7 @@ mod tests {
     fn decode_fwait_as_noop() {
         let d = decode_one(b"\x9B", 0).unwrap();
         assert_eq!(d.bytes_consumed, 1);
-        assert!(d.stmts.is_empty());
+        assert_eq!(d.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\xF3\x9B", 0),
@@ -9775,7 +9775,7 @@ mod tests {
     fn decode_cld_as_forward_string_noop() {
         let d = decode_one(b"\xFC", 0).unwrap();
         assert_eq!(d.bytes_consumed, 1);
-        assert!(d.stmts.is_empty());
+        assert_eq!(d.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\xF3\xFC", 0),
@@ -9787,11 +9787,11 @@ mod tests {
     fn decode_multibyte_nop_rm() {
         let d = decode_one(b"\x0F\x1F\x00", 0).unwrap();
         assert_eq!(d.bytes_consumed, 3);
-        assert!(d.stmts.is_empty());
+        assert_eq!(d.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let d = decode_one(b"\x0F\x1F\x44\x00\x00", 0).unwrap();
         assert_eq!(d.bytes_consumed, 5);
-        assert!(d.stmts.is_empty());
+        assert_eq!(d.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x0F\x1F\xC8", 0),
@@ -9803,11 +9803,11 @@ mod tests {
     fn decode_prefetch_consumes_memory_operand_as_noop() {
         let simple = decode_one(b"\x0F\x18\x08", 0).unwrap();
         assert_eq!(simple.bytes_consumed, 3);
-        assert!(simple.stmts.is_empty());
+        assert_eq!(simple.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let sib_disp = decode_one(b"\x0F\x18\x94\x88\x78\x56\x34\x12", 0).unwrap();
         assert_eq!(sib_disp.bytes_consumed, 8);
-        assert!(sib_disp.stmts.is_empty());
+        assert_eq!(sib_disp.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x0F\x18\x20", 0),
@@ -10333,11 +10333,11 @@ mod tests {
     fn decode_prefetchw_consumes_memory_operand_as_noop() {
         let simple = decode_one(b"\x0F\x0D\x08", 0).unwrap();
         assert_eq!(simple.bytes_consumed, 3);
-        assert!(simple.stmts.is_empty());
+        assert_eq!(simple.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let sib_disp = decode_one(b"\x0F\x0D\x84\x88\x78\x56\x34\x12", 0).unwrap();
         assert_eq!(sib_disp.bytes_consumed, 8);
-        assert!(sib_disp.stmts.is_empty());
+        assert_eq!(sib_disp.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x0F\x0D\x10", 0),
@@ -10353,11 +10353,11 @@ mod tests {
     fn decode_emms_and_femms_as_noops() {
         let emms = decode_one(b"\x0F\x77", 0).unwrap();
         assert_eq!(emms.bytes_consumed, 2);
-        assert!(emms.stmts.is_empty());
+        assert_eq!(emms.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let femms = decode_one(b"\x0F\x0E", 0).unwrap();
         assert_eq!(femms.bytes_consumed, 2);
-        assert!(femms.stmts.is_empty());
+        assert_eq!(femms.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x66\x0F\x77", 0),
@@ -10373,11 +10373,11 @@ mod tests {
     fn decode_endbr_instructions_as_noops() {
         let endbr64 = decode_one(b"\xF3\x0F\x1E\xFA", 0).unwrap();
         assert_eq!(endbr64.bytes_consumed, 4);
-        assert!(endbr64.stmts.is_empty());
+        assert_eq!(endbr64.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let endbr32 = decode_one(b"\xF3\x0F\x1E\xFB", 0).unwrap();
         assert_eq!(endbr32.bytes_consumed, 4);
-        assert!(endbr32.stmts.is_empty());
+        assert_eq!(endbr32.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x0F\x1E\xFA", 0),
@@ -10773,19 +10773,19 @@ mod tests {
     fn decode_clflush_consumes_memory_operand_as_noop() {
         let simple = decode_one(b"\x0F\xAE\x38", 0).unwrap();
         assert_eq!(simple.bytes_consumed, 3);
-        assert!(simple.stmts.is_empty());
+        assert_eq!(simple.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let sib_disp = decode_one(b"\x0F\xAE\xBC\x88\x78\x56\x34\x12", 0).unwrap();
         assert_eq!(sib_disp.bytes_consumed, 8);
-        assert!(sib_disp.stmts.is_empty());
+        assert_eq!(sib_disp.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let clwb = decode_one(b"\x66\x0F\xAE\x30", 0).unwrap();
         assert_eq!(clwb.bytes_consumed, 4);
-        assert!(clwb.stmts.is_empty());
+        assert_eq!(clwb.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let clflushopt = decode_one(b"\x66\x0F\xAE\x38", 0).unwrap();
         assert_eq!(clflushopt.bytes_consumed, 4);
-        assert!(clflushopt.stmts.is_empty());
+        assert_eq!(clflushopt.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(
             decode_one(b"\x0F\xAE\x30", 0),
@@ -11589,7 +11589,7 @@ mod tests {
     fn decode_fnop_as_noop() {
         let d = decode_one(b"\xD9\xD0", 0).unwrap();
         assert_eq!(d.bytes_consumed, 2);
-        assert!(d.stmts.is_empty());
+        assert_eq!(d.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(decode_one(b"\xD9", 0), Err(crate::DecodeError::Truncated));
         assert_eq!(
@@ -11606,11 +11606,11 @@ mod tests {
     fn decode_fnclex_and_fninit_as_noops() {
         let fnclex = decode_one(b"\xDB\xE2", 0).unwrap();
         assert_eq!(fnclex.bytes_consumed, 2);
-        assert!(fnclex.stmts.is_empty());
+        assert_eq!(fnclex.stmts, [] as [prisma_ir::Stmt; 0]);
 
         let fninit = decode_one(b"\xDB\xE3", 0).unwrap();
         assert_eq!(fninit.bytes_consumed, 2);
-        assert!(fninit.stmts.is_empty());
+        assert_eq!(fninit.stmts, [] as [prisma_ir::Stmt; 0]);
 
         assert_eq!(decode_one(b"\xDB", 0), Err(crate::DecodeError::Truncated));
         assert_eq!(

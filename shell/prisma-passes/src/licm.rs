@@ -153,8 +153,7 @@ pub fn loop_invariant_motion(mut func: Function) -> Function {
                     };
                     // Find the first hoistable statement before the terminator.
                     let mut hoist_at: Option<usize> = None;
-                    for i in 0..term_pos {
-                        let stmt = &func.blocks[bpos].stmts[i];
+                    for (i, stmt) in func.blocks[bpos].stmts.iter().take(term_pos).enumerate() {
                         if stmt.defined_refs().next().is_none() || !stmt_is_pure(&stmt.op) {
                             continue;
                         }

@@ -34,10 +34,7 @@ pub fn init_dxvk(modules: &mut ModuleTable, native_window: *mut std::ffi::c_void
     );
     modules.insert(d3d11).unwrap();
 
-    println!(
-        "Prisma Orchestrator (DXVK): Bootstrap complete. Surface pointer: {:?}",
-        native_window
-    );
+    println!("Prisma Orchestrator (DXVK): Bootstrap complete. Surface pointer: {native_window:?}");
 }
 
 pub fn dispatch_dxvk_intercept(
@@ -46,8 +43,8 @@ pub fn dispatch_dxvk_intercept(
     modules: &mut ModuleTable,
 ) -> Result<u64, String> {
     if syscall_number == 0x8000_0001 {
-        println!("Intercepted Direct3DCreate9 call from guest.");
         use std::io::Read;
+        println!("Intercepted Direct3DCreate9 call from guest.");
         let mut file = vfs
             .open_file("C:\\windows\\system32\\d3d9.dll")
             .map_err(|e| e.to_string())?;
@@ -67,10 +64,10 @@ pub fn dispatch_dxvk_intercept(
 
 #[no_mangle]
 pub unsafe extern "C" fn vkCreateShaderModule_intercept(
-    device: *mut std::ffi::c_void,
-    pCreateInfo: *const std::ffi::c_void,
-    pAllocator: *const std::ffi::c_void,
-    pShaderModule: *mut *mut std::ffi::c_void,
+    _device: *mut std::ffi::c_void,
+    _create_info: *const std::ffi::c_void,
+    _allocator: *const std::ffi::c_void,
+    _shader_module: *mut *mut std::ffi::c_void,
 ) -> i32 {
     println!("Intercepted vkCreateShaderModule. Passing through Prisma Vortek optimization.");
     0
@@ -78,12 +75,12 @@ pub unsafe extern "C" fn vkCreateShaderModule_intercept(
 
 #[no_mangle]
 pub unsafe extern "C" fn vkCmdCopyBufferToImage_intercept(
-    commandBuffer: *mut std::ffi::c_void,
-    srcBuffer: *mut std::ffi::c_void,
-    dstImage: *mut std::ffi::c_void,
-    dstImageLayout: i32,
-    regionCount: u32,
-    pRegions: *const std::ffi::c_void,
+    _command_buffer: *mut std::ffi::c_void,
+    _src_buffer: *mut std::ffi::c_void,
+    _dst_image: *mut std::ffi::c_void,
+    _dst_image_layout: i32,
+    _region_count: u32,
+    _regions: *const std::ffi::c_void,
 ) {
     println!("Intercepted vkCmdCopyBufferToImage. Transcoding texture formats.");
 }

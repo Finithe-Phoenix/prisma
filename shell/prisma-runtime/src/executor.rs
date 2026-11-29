@@ -117,7 +117,11 @@ impl CpuStateFrame {
             .checked_sub(GPR_BYTES)?
             .checked_add(index.checked_mul(XMM_REGISTER_BYTES)?)?;
         let end = start.checked_add(XMM_REGISTER_BYTES)?;
-        let source = self._reserved.get(start..end)?;
+        let Self {
+            _reserved: reserved,
+            ..
+        } = self;
+        let source = reserved.get(start..end)?;
         let mut value = [0_u8; XMM_REGISTER_BYTES];
         value.copy_from_slice(source);
         Some(value)
@@ -139,7 +143,11 @@ impl CpuStateFrame {
         let Some(end) = start.checked_add(XMM_REGISTER_BYTES) else {
             return false;
         };
-        let Some(destination) = self._reserved.get_mut(start..end) else {
+        let Self {
+            _reserved: reserved,
+            ..
+        } = self;
+        let Some(destination) = reserved.get_mut(start..end) else {
             return false;
         };
         destination.copy_from_slice(&value);
@@ -354,15 +362,19 @@ mod tests {
         assert!(!frame.set_xmm(XMM_REGISTER_COUNT, [0xaa; XMM_REGISTER_BYTES]));
         assert_eq!(frame.xmm(XMM_REGISTER_COUNT), None);
 
+        let CpuStateFrame {
+            _reserved: reserved,
+            ..
+        } = &frame;
         let first_reserved_byte = XMM_BASE_OFFSET - GPR_BYTES;
         assert_eq!(
-            &frame._reserved[first_reserved_byte..first_reserved_byte + XMM_REGISTER_BYTES],
+            &reserved[first_reserved_byte..first_reserved_byte + XMM_REGISTER_BYTES],
             &[0; XMM_REGISTER_BYTES]
         );
         let last_reserved_byte =
             first_reserved_byte + (XMM_REGISTER_COUNT - 1) * XMM_REGISTER_BYTES;
         assert_eq!(
-            &frame._reserved[last_reserved_byte..last_reserved_byte + XMM_REGISTER_BYTES],
+            &reserved[last_reserved_byte..last_reserved_byte + XMM_REGISTER_BYTES],
             &[15; XMM_REGISTER_BYTES]
         );
     }

@@ -67,6 +67,6 @@ mod tests {
 
     #[test]
     fn version_string_is_non_empty() {
-        assert!(!VERSION.is_empty());
+        assert_ne!(VERSION, "");
     }
 }

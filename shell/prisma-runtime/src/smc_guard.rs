@@ -146,8 +146,8 @@ mod tests {
 
         assert_eq!(guard.tracked_page_count(), 0);
         assert!(!guard.handle_fault(0x1000));
-        assert!(guard.drain_pending().is_empty());
-        assert!(guard.drain_pending_pages().is_empty());
+        assert_eq!(guard.drain_pending(), [] as [u64; 0]);
+        assert_eq!(guard.drain_pending_pages(), [] as [u64; 0]);
     }
 
     #[test]
@@ -163,8 +163,8 @@ mod tests {
         assert!(guard.is_tracked(0x2000));
         assert_eq!(guard.drain_pending(), vec![0xA]);
         assert_eq!(guard.drain_pending_pages(), vec![0x1000]);
-        assert!(guard.drain_pending().is_empty());
-        assert!(guard.drain_pending_pages().is_empty());
+        assert_eq!(guard.drain_pending(), [] as [u64; 0]);
+        assert_eq!(guard.drain_pending_pages(), [] as [u64; 0]);
     }
 
     #[test]
@@ -179,7 +179,7 @@ mod tests {
         assert!(guard.handle_fault(0x2008));
         assert_eq!(guard.drain_pending(), vec![0xC]);
         assert_eq!(guard.drain_pending_pages(), vec![0x1000, 0x2000]);
-        assert!(guard.drain_pending().is_empty());
-        assert!(guard.drain_pending_pages().is_empty());
+        assert_eq!(guard.drain_pending(), [] as [u64; 0]);
+        assert_eq!(guard.drain_pending_pages(), [] as [u64; 0]);
     }
 }

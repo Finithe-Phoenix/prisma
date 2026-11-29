@@ -26,11 +26,12 @@ pub fn from_hex(value: &str) -> Option<Sha256Hash> {
         return None;
     }
 
+    let bytes = value.as_bytes();
     let mut out = [0u8; 32];
-    for (i, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
-        let hi = hex_value(chunk[0])?;
-        let lo = hex_value(chunk[1])?;
-        out[i] = (hi << 4) | lo;
+    for (i, byte) in out.iter_mut().enumerate() {
+        let hi = hex_value(bytes[2 * i])?;
+        let lo = hex_value(bytes[2 * i + 1])?;
+        *byte = (hi << 4) | lo;
     }
     Some(out)
 }

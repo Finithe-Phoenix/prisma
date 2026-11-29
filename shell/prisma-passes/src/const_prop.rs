@@ -130,12 +130,13 @@ fn bit_deposit(src: u64, mask: u64) -> u64 {
     let mut bit = 1u64;
     let mut value = src;
     while remaining != 0 {
-        let low = remaining & remaining.wrapping_neg();
+        let rest = remaining & remaining.wrapping_sub(1);
+        let low = remaining ^ rest;
         if (value & 1) != 0 {
             out |= low;
         }
         value >>= 1;
-        remaining &= remaining - 1;
+        remaining = rest;
         bit <<= 1;
     }
     out
@@ -146,11 +147,12 @@ fn bit_extract(src: u64, mask: u64) -> u64 {
     let mut i = 0u32;
     let mut remaining = mask;
     while remaining != 0 {
-        let low = remaining & remaining.wrapping_neg();
+        let rest = remaining & remaining.wrapping_sub(1);
+        let low = remaining ^ rest;
         if (src & low) != 0 {
             out |= 1u64 << i;
         }
-        remaining &= remaining - 1;
+        remaining = rest;
         i += 1;
     }
     out

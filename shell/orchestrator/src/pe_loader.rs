@@ -965,7 +965,10 @@ mod tests {
         let buf = synth_minimal_pe();
         let img = parse(&buf).expect("parse");
         assert_eq!(img.import_dir_rva, 0);
-        assert!(parse_imports(&img, &buf).expect("imports").is_empty());
+        assert_eq!(
+            parse_imports(&img, &buf).expect("imports"),
+            [] as [PeImport; 0]
+        );
     }
 
     #[test]
@@ -1136,7 +1139,10 @@ mod tests {
         let buf = synth_minimal_pe();
         let img = parse(&buf).expect("parse");
         assert_eq!(img.export_dir_rva, 0);
-        assert!(parse_exports(&img, &buf).expect("exports").is_empty());
+        assert_eq!(
+            parse_exports(&img, &buf).expect("exports"),
+            [] as [PeExport; 0]
+        );
     }
 
     #[test]

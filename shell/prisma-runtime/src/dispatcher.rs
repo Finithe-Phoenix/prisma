@@ -824,7 +824,8 @@ mod tests {
                 translated.ends_with(&tail),
                 "{name} tail; translated words: {:08x?}",
                 translated
-                    .chunks_exact(4)
+                    .chunks(4)
+                    .filter(|word| word.len() == 4)
                     .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
                     .collect::<Vec<_>>()
             );

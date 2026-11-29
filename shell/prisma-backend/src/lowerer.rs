@@ -202,11 +202,22 @@ extern "C" fn fp64_rflags_helper(lhs: u64, rhs: u64) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "CVTSI2SD interprets signed bits and rounds to f64"
+)]
 extern "C" fn i64_to_f64_helper(value: u64) -> u64 {
     (value as i64 as f64).to_bits()
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "CVTSI2SD reads the signed low 32 bits"
+)]
 extern "C" fn i32_to_f64_helper(value: u64) -> u64 {
     (i64::from(value as u32 as i32) as f64).to_bits()
 }
@@ -232,6 +243,11 @@ extern "C" fn f64_div_helper(lhs: u64, rhs: u64) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "CVTTSD2SI truncates and returns the integer bits"
+)]
 extern "C" fn f64_to_i32_trunc_helper(value: u64) -> u64 {
     let value = f64::from_bits(value);
     if !value.is_finite() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
@@ -242,6 +258,11 @@ extern "C" fn f64_to_i32_trunc_helper(value: u64) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "CVTTSD2SI truncates and preserves signed result bits"
+)]
 extern "C" fn f64_to_i64_trunc_helper(value: u64) -> u64 {
     let value = f64::from_bits(value);
     if !value.is_finite()
@@ -4156,17 +4177,16 @@ mod tests {
             lsl_x(NZCV_MASK_REG, NZCV_MASK_REG, FLAG_ALIGN_SHIFT_REG),
             eor_x(NZCV_CARRY_REG, NZCV_CARRY_REG, NZCV_MASK_REG),
         ]);
-        for (rflags_shift, nzcv_shift) in [(11, 28)] {
-            words.extend([
-                movz_x(FLAG_ALIGN_SHIFT_REG, rflags_shift, 0),
-                lsr_x(NZCV_MASK_REG, NZCV_TMP_REG, FLAG_ALIGN_SHIFT_REG),
-                movz_x(FLAG_ALIGN_SHIFT_REG, 1, 0),
-                and_x(NZCV_MASK_REG, NZCV_MASK_REG, FLAG_ALIGN_SHIFT_REG),
-                movz_x(FLAG_ALIGN_SHIFT_REG, nzcv_shift, 0),
-                lsl_x(NZCV_MASK_REG, NZCV_MASK_REG, FLAG_ALIGN_SHIFT_REG),
-                orr_x(NZCV_CARRY_REG, NZCV_CARRY_REG, NZCV_MASK_REG),
-            ]);
-        }
+        let (rflags_shift, nzcv_shift) = (11, 28);
+        words.extend([
+            movz_x(FLAG_ALIGN_SHIFT_REG, rflags_shift, 0),
+            lsr_x(NZCV_MASK_REG, NZCV_TMP_REG, FLAG_ALIGN_SHIFT_REG),
+            movz_x(FLAG_ALIGN_SHIFT_REG, 1, 0),
+            and_x(NZCV_MASK_REG, NZCV_MASK_REG, FLAG_ALIGN_SHIFT_REG),
+            movz_x(FLAG_ALIGN_SHIFT_REG, nzcv_shift, 0),
+            lsl_x(NZCV_MASK_REG, NZCV_MASK_REG, FLAG_ALIGN_SHIFT_REG),
+            orr_x(NZCV_CARRY_REG, NZCV_CARRY_REG, NZCV_MASK_REG),
+        ]);
         words.push(msr_nzcv(NZCV_CARRY_REG));
         words
     }
@@ -5706,6 +5726,7 @@ mod tests {
                 0x1f1e_1d1c_1b1a_1918_0f0e_0d0c_0b0a_0908u128,
             ),
         ] {
+            #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
             let lo = vec_unpack_helper(
                 lhs as u64,
                 (lhs >> 64) as u64,
@@ -5715,6 +5736,7 @@ mod tests {
                 u64::from(high),
                 0,
             );
+            #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
             let hi = vec_unpack_helper(
                 lhs as u64,
                 (lhs >> 64) as u64,
@@ -5761,8 +5783,10 @@ mod tests {
             (false, 0x00, 0x7777_6666_5555_4444_0000_0000_0000_0000u128),
             (true, 0x1b, 0x4444_5555_6666_7777_3333_2222_1111_0000u128),
         ] {
+            #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
             let lo =
                 vec_shuffle_h4_helper(src as u64, (src >> 64) as u64, control, u64::from(high), 0);
+            #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
             let hi =
                 vec_shuffle_h4_helper(src as u64, (src >> 64) as u64, control, u64::from(high), 1);
             assert_eq!((u128::from(hi) << 64) | u128::from(lo), expected);
@@ -5773,6 +5797,7 @@ mod tests {
     fn vector_compare_and_mask_helpers_match_pcmpeqb_pipeline() {
         let lhs = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100u128;
         let rhs = 0xff0e_ff0c_ff0a_ff08_ff06_ff04_ff02_ff00u128;
+        #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
         let lo = vec_cmp_helper(
             lhs as u64,
             (lhs >> 64) as u64,
@@ -5782,6 +5807,7 @@ mod tests {
             u64::from(VecCmpKind::Eq as u8),
             0,
         );
+        #[allow(clippy::cast_possible_truncation, reason = "extracts the low 64 bits")]
         let hi = vec_cmp_helper(
             lhs as u64,
             (lhs >> 64) as u64,
@@ -5994,17 +6020,18 @@ mod tests {
     #[test]
     fn lowers_cvttsd2si_with_x86_indefinite_results() {
         assert_eq!(f64_to_i32_trunc_helper(42.9f64.to_bits()), 42);
-        assert_eq!(
-            f64_to_i32_trunc_helper((-42.9f64).to_bits()),
-            u64::from((-42_i32) as u32)
-        );
+        #[allow(clippy::cast_sign_loss, reason = "compares signed result bits")]
+        let negative_bits = u64::from((-42_i32) as u32);
+        assert_eq!(f64_to_i32_trunc_helper((-42.9f64).to_bits()), negative_bits);
         assert_eq!(
             f64_to_i32_trunc_helper(f64::NAN.to_bits()),
             u64::from(0x8000_0000_u32)
         );
+        #[allow(clippy::cast_sign_loss, reason = "compares signed result bits")]
+        let indefinite_bits = i64::MIN as u64;
         assert_eq!(
             f64_to_i64_trunc_helper(f64::INFINITY.to_bits()),
-            i64::MIN as u64
+            indefinite_bits
         );
         let func = function(vec![
             Stmt::new(Some(0), Op::VecConstant(VecConstant { lo: 1, hi: 0 })),
