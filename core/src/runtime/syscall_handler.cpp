@@ -130,7 +130,11 @@ enum X64Sysno : std::uint64_t {
 
 }  // namespace prisma::runtime
 
-FutexWaitTable g_futex_table;
+namespace {
+
+prisma::runtime::FutexWaitTable g_futex_table;
+
+}  // namespace
 
 // F2-SY-038: strace-like syscall logger. Check PRISMA_STRACE env var once.
 static bool strace_enabled() noexcept {
