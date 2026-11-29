@@ -173,10 +173,10 @@ impl SyscallHandler {
     /// # Errors
     /// Returns [`SyscallError::Unsupported`] when the number is not modelled
     /// and the policy denies unknown syscalls.
-    pub fn dispatch(&self, number: u32, _args: &[u64; 6]) -> Result<u64, SyscallError> {
+    pub fn dispatch(&self, number: u32, args: &[u64; 6]) -> Result<u64, SyscallError> {
         if number >= 0x8000_0000 {
-            // Route to Win32 hypercalls
-            return self.dispatch_win32(number, _args);
+            // High-bit numbers are reserved for Win32 hypercalls.
+            return self.dispatch_win32(number, args);
         }
         if number == 39 || number == 186 {
             return Ok(u64::from(std::process::id()));
@@ -204,11 +204,17 @@ impl SyscallHandler {
         }
     }
 
-    /// Dispatch Win32 hypercalls
-    pub fn dispatch_win32(&self, _number: u32, _args: &[u64; 6]) -> Result<u64, SyscallError> {
-        // We will route this to the appropriate handler in the future.
-        // For now, just return Ok(0)
-        Ok(0)
+    /// Dispatch a Win32 hypercall. No Win32 hypercalls are modelled yet,
+    /// so the allow-by-default policy returns the placeholder value zero.
+    ///
+    /// # Errors
+    /// Returns [`SyscallError::Unsupported`] under a deny-by-default policy.
+    pub const fn dispatch_win32(&self, number: u32, _args: &[u64; 6]) -> Result<u64, SyscallError> {
+        if self.policy.deny_unknown {
+            Err(SyscallError::Unsupported(number))
+        } else {
+            Ok(0)
+        }
     }
 }
 
@@ -290,6 +296,35 @@ mod tests {
         assert_eq!(SyscallError::InvalidAddress.to_errno(), -14); // -EFAULT
         assert_eq!(SyscallError::PermissionDenied.to_errno(), -1); // -EPERM
         assert_eq!(SyscallError::Interrupted.to_errno(), -4); // -EINTR
+    }
+
+    #[test]
+    fn deny_policy_rejects_unknown_win32_hypercalls() {
+        let handler = SyscallHandler::with_policy(SyscallPolicy::deny_by_default());
+        let args = [0; 6];
+        let enosys = u64::from_ne_bytes((-38_i64).to_ne_bytes());
+        for number in [0x8000_0000, u32::MAX] {
+            assert_eq!(
+                handler.dispatch(number, &args),
+                Err(SyscallError::Unsupported(number))
+            );
+            assert_eq!(
+                handler.dispatch_win32(number, &args),
+                Err(SyscallError::Unsupported(number))
+            );
+            assert_eq!(handler.dispatch_raw(number, &args), enosys);
+        }
+    }
+
+    #[test]
+    fn allow_policy_admits_unknown_win32_hypercalls() {
+        let handler = SyscallHandler::with_policy(SyscallPolicy::allow_by_default());
+        let args = [0; 6];
+        for number in [0x8000_0000, u32::MAX] {
+            assert_eq!(handler.dispatch(number, &args), Ok(0));
+            assert_eq!(handler.dispatch_win32(number, &args), Ok(0));
+            assert_eq!(handler.dispatch_raw(number, &args), 0);
+        }
     }
 
     #[test]
