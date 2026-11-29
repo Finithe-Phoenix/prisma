@@ -11,8 +11,8 @@ struct SmokeFixture {
 const COND_JUMP_REL8_MATRIX: &[(u8, u32)] = &[
     (0x70, 0x0006),
     (0x71, 0x0007),
-    (0x72, 0x0002),
-    (0x73, 0x0003),
+    (0x72, 0x0001),
+    (0x73, 0x0000),
     (0x74, 0x0000),
     (0x75, 0x0001),
     (0x76, 0x0009),
@@ -28,8 +28,8 @@ const COND_JUMP_REL8_MATRIX: &[(u8, u32)] = &[
 const COND_JUMP_REL32_MATRIX: &[(u8, u32)] = &[
     (0x80, 0x0006),
     (0x81, 0x0007),
-    (0x82, 0x0002),
-    (0x83, 0x0003),
+    (0x82, 0x0001),
+    (0x83, 0x0000),
     (0x84, 0x0000),
     (0x85, 0x0001),
     (0x86, 0x0009),
@@ -60,9 +60,9 @@ const CMP_THEN_COND_JUMP_FIXTURES: &[(&str, &[u8], &[u32])] = &[
             0xD280_0209,
             0xB940_036A,
             0xD280_0413,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ],
     ),
     (
@@ -72,9 +72,9 @@ const CMP_THEN_COND_JUMP_FIXTURES: &[(&str, &[u8], &[u32])] = &[
             0xD280_0209,
             0x7940_036A,
             0xD280_0613,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ],
     ),
     (
@@ -84,9 +84,9 @@ const CMP_THEN_COND_JUMP_FIXTURES: &[(&str, &[u8], &[u32])] = &[
             0xD280_0209,
             0xB940_1B6A,
             0xD280_0413,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ],
     ),
     (
@@ -96,9 +96,9 @@ const CMP_THEN_COND_JUMP_FIXTURES: &[(&str, &[u8], &[u32])] = &[
             0xD280_0209,
             0x7940_336A,
             0xD280_0613,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ],
     ),
     (
@@ -112,9 +112,9 @@ const CMP_THEN_COND_JUMP_FIXTURES: &[(&str, &[u8], &[u32])] = &[
         &[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xEB09_017F,
         ],
     ),
@@ -154,7 +154,7 @@ const FIXTURES: &[SmokeFixture] = &[
             0xF940_036A,
             0x8B09_014B,
             0xF900_036B,
-            0xAB09_0157, // adds x23, x10, x9
+            0xAB09_0159, // adds x25, x10, x9
         ]),
     },
     SmokeFixture {
@@ -176,7 +176,8 @@ const FIXTURES: &[SmokeFixture] = &[
             0xF940_036A,
             0x8A09_014B,
             0xF900_036B,
-            0xEA09_0157, // ands x23, x10, x9
+            0x8A09_0159,
+            0xEB1F_033F,
         ]),
     },
     SmokeFixture {
@@ -241,9 +242,9 @@ const FIXTURES: &[SmokeFixture] = &[
             0xD280_0209,
             0xB940_036A,
             0xD280_0413,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ]),
     },
     SmokeFixture {
@@ -253,9 +254,9 @@ const FIXTURES: &[SmokeFixture] = &[
             0xD280_0209,
             0x7940_036A,
             0xD280_0613,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ]),
     },
     SmokeFixture {
@@ -265,9 +266,9 @@ const FIXTURES: &[SmokeFixture] = &[
             0xD280_0209,
             0xB940_1B6A,
             0xD280_0413,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ]),
     },
     SmokeFixture {
@@ -277,9 +278,9 @@ const FIXTURES: &[SmokeFixture] = &[
             0xD280_0209,
             0x7940_336A,
             0xD280_0613,
-            0x9AD3_2151,
-            0x9AD3_2132,
-            0xEB12_023F,
+            0x9AD3_2143,
+            0x9AD3_2127,
+            0xEB07_007F,
         ]),
     },
     SmokeFixture {
@@ -298,13 +299,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0x9100_416C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -313,9 +314,9 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xEB09_017F,
         ]),
     },
@@ -325,13 +326,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xAA09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -340,13 +341,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0x8A09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -355,13 +356,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xF940_0F6A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xCA09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -372,17 +373,17 @@ const FIXTURES: &[SmokeFixture] = &[
             0xF940_076A,
             0xD280_004B,
             0x9ACB_214C,
-            0xF940_036D,
-            0x8B0C_01AE,
-            0xD280_0FEF,
-            0x9101_FDD0,
-            0xF941_A378,
-            0x8B18_0218,
-            0xF940_0309,
+            0xF940_036F,
+            0x8B0C_01F0,
+            0xD280_0FF1,
+            0x9101_FE08,
+            0xF941_A764,
+            0x8B04_0104,
+            0xF940_0089,
             0x9100_412A,
-            0xF941_A378,
-            0x8B18_0218,
-            0xF900_030A,
+            0xF941_A764,
+            0x8B04_0104,
+            0xF900_008A,
         ]),
     },
     SmokeFixture {
@@ -393,13 +394,13 @@ const FIXTURES: &[SmokeFixture] = &[
             0xF940_0F6A,
             0xD280_040B,
             0x9100_814C,
-            0xF941_A378,
-            0x8B18_0198,
-            0xF940_030D,
-            0x9100_41AE,
-            0xF941_A378,
-            0x8B18_0198,
-            0xF900_030E,
+            0xF941_A764,
+            0x8B04_0184,
+            0xF940_008F,
+            0x9100_41F0,
+            0xF941_A764,
+            0x8B04_0184,
+            0xF900_0090,
         ]),
     },
     SmokeFixture {
@@ -410,17 +411,17 @@ const FIXTURES: &[SmokeFixture] = &[
             0xF940_276A,
             0xD280_004B,
             0x9ACB_214C,
-            0xF940_236D,
-            0x8B0C_01AE,
-            0xD280_040F,
-            0x9100_81D0,
-            0xF941_A378,
-            0x8B18_0218,
-            0xF940_0309,
+            0xF940_236F,
+            0x8B0C_01F0,
+            0xD280_0411,
+            0x9100_8208,
+            0xF941_A764,
+            0x8B04_0104,
+            0xF940_0089,
             0x9100_412A,
-            0xF941_A378,
-            0x8B18_0218,
-            0xF900_030A,
+            0xF941_A764,
+            0x8B04_0104,
+            0xF900_008A,
         ]),
     },
     SmokeFixture {
@@ -429,13 +430,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xD284_478A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0x9100_416C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -444,13 +445,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xD284_478A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xAA09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -459,13 +460,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xD284_478A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0x8A09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -474,13 +475,13 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: Some(&[
             0xD280_0209,
             0xD284_478A,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF940_030B,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF940_008B,
             0xCA09_016C,
-            0xF941_A378,
-            0x8B18_0158,
-            0xF900_030C,
+            0xF941_A764,
+            0x8B04_0144,
+            0xF900_008C,
         ]),
     },
     SmokeFixture {
@@ -511,12 +512,12 @@ const FIXTURES: &[SmokeFixture] = &[
     SmokeFixture {
         name: "cond_jump_rel8_nc_forward",
         guest_bytes: &[0x72, 0x02],
-        rust_words: Some(&[0x5400_0042, 0x1400_0001]),
+        rust_words: Some(&[0x5400_0041, 0x1400_0001]),
     },
     SmokeFixture {
         name: "cond_jump_rel8_cc_forward",
         guest_bytes: &[0x73, 0x02],
-        rust_words: Some(&[0x5400_0043, 0x1400_0001]),
+        rust_words: Some(&[0x5400_0040, 0x1400_0001]),
     },
     SmokeFixture {
         name: "cond_jump_rel8_eq_forward",
@@ -581,12 +582,12 @@ const FIXTURES: &[SmokeFixture] = &[
     SmokeFixture {
         name: "cond_jump_rel32_nc_forward",
         guest_bytes: &[0x0F, 0x82, 0x02, 0x00, 0x00, 0x00],
-        rust_words: Some(&[0x5400_0042, 0x1400_0001]),
+        rust_words: Some(&[0x5400_0041, 0x1400_0001]),
     },
     SmokeFixture {
         name: "cond_jump_rel32_cc_forward",
         guest_bytes: &[0x0F, 0x83, 0x02, 0x00, 0x00, 0x00],
-        rust_words: Some(&[0x5400_0043, 0x1400_0001]),
+        rust_words: Some(&[0x5400_0040, 0x1400_0001]),
     },
     SmokeFixture {
         name: "cond_jump_rel32_eq_forward",
@@ -1673,7 +1674,12 @@ fn rust_smoke_translator_matches_pinned_backend_bytes() {
             }
         }
         if let Some(expected_bytes) = expected {
-            assert_smoke_bytes(fixture.name, &translated, &expected_bytes);
+            assert_smoke_bytes(
+                fixture.name,
+                fixture.guest_bytes,
+                &translated,
+                &expected_bytes,
+            );
         }
     }
 }
@@ -1689,6 +1695,7 @@ fn rust_smoke_translator_cond_jump_rel_matrix() {
             .unwrap_or_else(|| panic!("cond rel8 opcode {opcode:#x} forward did not lower"));
         assert_standalone_cond_jump_bytes(
             &format!("cond rel8 opcode {opcode:#x} forward"),
+            opcode,
             &translated,
             &[0x5400_0040 | cond_imm, 0x1400_0001],
         );
@@ -1699,6 +1706,7 @@ fn rust_smoke_translator_cond_jump_rel_matrix() {
             .unwrap_or_else(|| panic!("cond rel8 opcode {opcode:#x} backward did not lower"));
         assert_standalone_cond_jump_bytes(
             &format!("cond rel8 opcode {opcode:#x} backward"),
+            opcode,
             &translated,
             &[0x5400_0000 | cond_imm, 0x1400_0001],
         );
@@ -1711,6 +1719,7 @@ fn rust_smoke_translator_cond_jump_rel_matrix() {
             .unwrap_or_else(|| panic!("cond rel32 opcode {opcode:#x} forward did not lower"));
         assert_standalone_cond_jump_bytes(
             &format!("cond rel32 opcode {opcode:#x} forward"),
+            opcode,
             &translated,
             &[0x5400_0040 | cond_imm, 0x1400_0001],
         );
@@ -1721,19 +1730,35 @@ fn rust_smoke_translator_cond_jump_rel_matrix() {
             .unwrap_or_else(|| panic!("cond rel32 opcode {opcode:#x} self-target did not lower"));
         assert_standalone_cond_jump_bytes(
             &format!("cond rel32 opcode {opcode:#x} self-target"),
+            opcode,
             &translated,
             &[0x5400_0000 | cond_imm, 0x1400_0001],
         );
     }
 
-    assert!(translator.translate(0x1000, &[0x7A, 0x00]).is_none());
-    assert!(translator.translate(0x1000, &[0x7B, 0x00]).is_none());
-    assert!(translator
-        .translate(0x1000, &[0x0F, 0x8A, 0x00, 0x00, 0x00, 0x00])
-        .is_none());
-    assert!(translator
-        .translate(0x1000, &[0x0F, 0x8B, 0x00, 0x00, 0x00, 0x00])
-        .is_none());
+    for &(opcode, cond_imm) in &[(0x7A, 1), (0x7B, 0)] {
+        let translated = translator
+            .translate(0x1000, &[opcode, 0x00])
+            .unwrap_or_else(|| panic!("parity rel8 opcode {opcode:#x} did not lower"));
+        assert_standalone_cond_jump_bytes(
+            &format!("parity rel8 opcode {opcode:#x}"),
+            opcode,
+            &translated,
+            &[0x5400_0040 | cond_imm, 0x1400_0001],
+        );
+    }
+
+    for &(opcode, cond_imm) in &[(0x8A, 1), (0x8B, 0)] {
+        let translated = translator
+            .translate(0x1000, &[0x0F, opcode, 0x00, 0x00, 0x00, 0x00])
+            .unwrap_or_else(|| panic!("parity rel32 opcode {opcode:#x} did not lower"));
+        assert_standalone_cond_jump_bytes(
+            &format!("parity rel32 opcode {opcode:#x}"),
+            opcode,
+            &translated,
+            &[0x5400_0040 | cond_imm, 0x1400_0001],
+        );
+    }
 }
 
 #[test]
@@ -1751,6 +1776,7 @@ fn rust_smoke_translator_cmp_then_cond_jump_matrix() {
                 .unwrap_or_else(|| panic!("{name} cond rel8 opcode {opcode:#x} did not lower"));
             assert_cmp_then_cond_bytes(
                 name,
+                opcode,
                 &translated,
                 cmp_words,
                 &[0x5400_0040 | cond_imm, 0x1400_0001],
@@ -1765,6 +1791,7 @@ fn rust_smoke_translator_cmp_then_cond_jump_matrix() {
                 .unwrap_or_else(|| panic!("{name} cond rel8 opcode {opcode:#x} did not lower"));
             assert_cmp_then_cond_bytes(
                 name,
+                opcode,
                 &translated,
                 cmp_words,
                 &[0x5400_0000 | cond_imm, 0x1400_0001],
@@ -1781,6 +1808,7 @@ fn rust_smoke_translator_cmp_then_cond_jump_matrix() {
                 .unwrap_or_else(|| panic!("{name} cond rel32 opcode {opcode:#x} did not lower"));
             assert_cmp_then_cond_bytes(
                 name,
+                opcode,
                 &translated,
                 cmp_words,
                 &[0x5400_0040 | cond_imm, 0x1400_0001],
@@ -1797,6 +1825,7 @@ fn rust_smoke_translator_cmp_then_cond_jump_matrix() {
                 .unwrap_or_else(|| panic!("{name} cond rel32 opcode {opcode:#x} did not lower"));
             assert_cmp_then_cond_bytes(
                 name,
+                opcode,
                 &translated,
                 cmp_words,
                 &[0x5400_0000 | cond_imm, 0x1400_0001],
@@ -1805,13 +1834,18 @@ fn rust_smoke_translator_cmp_then_cond_jump_matrix() {
     }
 }
 
-fn assert_smoke_bytes(name: &str, translated: &[u8], expected_prefix: &[u8]) {
-    if translated == expected_prefix {
+fn assert_smoke_bytes(name: &str, guest_bytes: &[u8], translated: &[u8], expected_prefix: &[u8]) {
+    if is_standalone_cond_jump_fixture(name) {
+        let opcode = if guest_bytes[0] == 0x0F {
+            guest_bytes[1]
+        } else {
+            guest_bytes[0]
+        };
+        let tail_words = le_bytes_to_words(expected_prefix);
+        assert_standalone_cond_jump_bytes(name, opcode, translated, &tail_words);
         return;
     }
-    if is_standalone_cond_jump_fixture(name) {
-        let tail_words = le_bytes_to_words(expected_prefix);
-        assert_standalone_cond_jump_bytes(name, translated, &tail_words);
+    if translated == expected_prefix {
         return;
     }
     if is_persistent_rflags_fixture(name) {
@@ -1832,6 +1866,7 @@ fn assert_smoke_bytes(name: &str, translated: &[u8], expected_prefix: &[u8]) {
 
 fn assert_cmp_then_cond_bytes(
     name: &str,
+    opcode: u8,
     translated: &[u8],
     cmp_words: &[u32],
     tail_words: &[u32],
@@ -1842,6 +1877,13 @@ fn assert_cmp_then_cond_bytes(
         assert!(
             contains_ordered_words(translated, &prefix),
             "{name}: cmp backend word sequence drifted"
+        );
+    }
+    if matches!(opcode & 0x0F, 2 | 3) {
+        let prefix_end = translated.len().saturating_sub(tail.len());
+        assert!(
+            translated[..prefix_end].ends_with(&words_to_le_bytes(READ_CF_FROM_RFLAGS_WORDS)),
+            "{name}: opcode {opcode:#x} did not test persistent CF immediately before branching"
         );
     }
     if !translated.ends_with(&tail) {
@@ -1881,6 +1923,7 @@ const RFLAGS_STORE_BYTES: &[u8] = &[0x76, 0x9B, 0x01, 0xF9];
 const RESTORE_NZCV_FROM_RFLAGS_WORDS: &[u32] = &[
     0xF941_9B74,
     0xD280_0016,
+    0xF2A4_0016,
     0xD280_00F3,
     0x9AD3_2695,
     0xD280_0033,
@@ -1901,7 +1944,7 @@ const RESTORE_NZCV_FROM_RFLAGS_WORDS: &[u32] = &[
     0x8A13_02B5,
     0xD280_03B3,
     0x9AD3_22B5,
-    0xAA15_02D6,
+    0xCA15_02D6,
     0xD280_0173,
     0x9AD3_2695,
     0xD280_0033,
@@ -1912,12 +1955,53 @@ const RESTORE_NZCV_FROM_RFLAGS_WORDS: &[u32] = &[
     0xD51B_4216,
 ];
 
-fn assert_standalone_cond_jump_bytes(name: &str, translated: &[u8], tail_words: &[u32]) {
-    let restore = words_to_le_bytes(RESTORE_NZCV_FROM_RFLAGS_WORDS);
-    assert!(
-        translated.starts_with(&restore),
-        "{name}: standalone Jcc did not restore NZCV from RFLAGS before branching"
-    );
+// JB/JAE test bit 0 of persistent RFLAGS through a separate CMP.
+const READ_CF_FROM_RFLAGS_WORDS: &[u32] = &[
+    0xF941_9B69,
+    0xD280_002A,
+    0x8A0A_012B,
+    0xD280_000C,
+    0xEB0C_017F,
+];
+
+// JP/JNP use the same sequence with the PF mask (bit 2).
+const READ_PF_FROM_RFLAGS_WORDS: &[u32] = &[
+    0xF941_9B69,
+    0xD280_008A,
+    0x8A0A_012B,
+    0xD280_000C,
+    0xEB0C_017F,
+];
+
+fn assert_standalone_cond_jump_bytes(
+    name: &str,
+    opcode: u8,
+    translated: &[u8],
+    tail_words: &[u32],
+) {
+    let rflags_bit_test = match opcode & 0x0F {
+        2 | 3 => Some(READ_CF_FROM_RFLAGS_WORDS),
+        0x0A | 0x0B => Some(READ_PF_FROM_RFLAGS_WORDS),
+        _ => None,
+    };
+    if let Some(bit_test) = rflags_bit_test {
+        let prefix = words_to_le_bytes(bit_test);
+        assert!(
+            translated.starts_with(&prefix),
+            "{name}: standalone Jcc did not test the expected persistent RFLAGS bit"
+        );
+        assert_eq!(
+            translated.len(),
+            prefix.len() + std::mem::size_of_val(tail_words),
+            "{name}: unexpected words between the RFLAGS bit test and branch tail"
+        );
+    } else {
+        let restore = words_to_le_bytes(RESTORE_NZCV_FROM_RFLAGS_WORDS);
+        assert!(
+            translated.starts_with(&restore),
+            "{name}: standalone Jcc did not restore NZCV from RFLAGS before branching"
+        );
+    }
     assert_branch_tail_compatible(name, translated, tail_words);
 }
 
@@ -1948,13 +2032,12 @@ fn assert_branch_tail_compatible(name: &str, translated: &[u8], tail_words: &[u3
 }
 
 fn contains_ordered_words(translated: &[u8], expected: &[u8]) -> bool {
-    let mut translated_words = translated.chunks_exact(4);
-    let expected_words = expected.chunks_exact(4);
-    if !translated_words.remainder().is_empty() || !expected_words.remainder().is_empty() {
+    if translated.len() & 3 != 0 || expected.len() & 3 != 0 {
         return false;
     }
 
-    for expected_word in expected_words {
+    let mut translated_words = translated.chunks(4);
+    for expected_word in expected.chunks(4) {
         if !translated_words.any(|word| word == expected_word) {
             return false;
         }
@@ -1964,7 +2047,8 @@ fn contains_ordered_words(translated: &[u8], expected: &[u8]) -> bool {
 
 fn le_bytes_to_words(bytes: &[u8]) -> Vec<u32> {
     bytes
-        .chunks_exact(4)
+        .chunks(4)
+        .filter(|chunk| chunk.len() == 4)
         .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("chunk has four bytes")))
         .collect()
 }
