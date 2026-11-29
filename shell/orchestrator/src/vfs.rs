@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub struct VirtualFileSystem {
     base_path: PathBuf,
@@ -17,21 +17,15 @@ impl VirtualFileSystem {
     }
 
     fn normalize_win_path(win_path: &str) -> Vec<String> {
-        let win_path = win_path.replace('\\', "/");
-        let path = Path::new(&win_path);
-        let mut components = Vec::new();
-        for comp in path.components() {
-            match comp {
-                Component::Normal(s) => {
-                    if let Some(s) = s.to_str() {
-                        components.push(s.to_string());
-                    }
-                }
-                Component::Prefix(_) | Component::RootDir => {}
-                _ => {}
-            }
-        }
-        components
+        let path = match win_path.as_bytes() {
+            [letter, b':', ..] if letter.is_ascii_alphabetic() => &win_path[2..],
+            _ => win_path,
+        };
+
+        path.split(['\\', '/'])
+            .filter(|part| !matches!(*part, "" | "." | ".."))
+            .map(str::to_owned)
+            .collect()
     }
 
     fn resolve_case_insensitive(root: &Path, components: &[String]) -> Option<PathBuf> {
@@ -49,12 +43,11 @@ impl VirtualFileSystem {
                         let next_path = entry.path();
                         if components.len() == 1 {
                             return Some(next_path);
-                        } else {
-                            if let Some(resolved) =
-                                Self::resolve_case_insensitive(&next_path, &components[1..])
-                            {
-                                return Some(resolved);
-                            }
+                        }
+                        if let Some(resolved) =
+                            Self::resolve_case_insensitive(&next_path, &components[1..])
+                        {
+                            return Some(resolved);
                         }
                     }
                 }
@@ -78,11 +71,10 @@ impl VirtualFileSystem {
     }
 
     pub fn open_file(&self, win_path: &str) -> io::Result<File> {
-        if let Some(path) = self.resolve_path(win_path) {
-            File::open(path)
-        } else {
-            Err(io::Error::new(io::ErrorKind::NotFound, "File not found"))
-        }
+        self.resolve_path(win_path).map_or_else(
+            || Err(io::Error::new(io::ErrorKind::NotFound, "File not found")),
+            File::open,
+        )
     }
 
     pub fn create_file(&self, win_path: &str) -> io::Result<File> {
@@ -162,6 +154,47 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn test_normalize_lowercase_drive() {
+        assert_eq!(
+            VirtualFileSystem::normalize_win_path(r"c:\Windows/System32"),
+            ["Windows", "System32"]
+        );
+    }
+
+    #[test]
+    fn test_normalize_drive_relative_path() {
+        assert_eq!(VirtualFileSystem::normalize_win_path("C:foo"), ["foo"]);
+    }
+
+    #[test]
+    fn test_normalize_path_without_drive() {
+        assert_eq!(
+            VirtualFileSystem::normalize_win_path(r"\Windows\\.\System32"),
+            ["Windows", "System32"]
+        );
+    }
+
+    #[test]
+    fn test_normalize_parent_components_without_escaping_root() {
+        assert_eq!(
+            VirtualFileSystem::normalize_win_path(r"C:\..\../foo\..\bar"),
+            ["foo", "bar"]
+        );
+        assert_eq!(
+            VirtualFileSystem::normalize_win_path(r"C:\..\.."),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_normalize_preserves_colons_outside_drive_prefix() {
+        assert_eq!(
+            VirtualFileSystem::normalize_win_path(r"1:foo\bar:baz\D:quux"),
+            ["1:foo", "bar:baz", "D:quux"]
+        );
+    }
 
     #[test]
     fn test_vfs_resolve_case_insensitive() {
