@@ -90,7 +90,7 @@ determinista de recursos y que no se haya reintroducido instrumentacion masiva.
 
 | # | Tarea | Ejecuta | Estado |
 |---|---|---|---|
-| A1 | Build base: `shell/` (cargo build/test/clippy `-D warnings`) y `core/` (cmake + tests) con todos los hilos | Codex | bloqueado: medicion hecha en `299e319d`, linea base roja (ver 5.1) |
+| A1 | Build base: `shell/` (cargo build/test/clippy `-D warnings`) y `core/` (cmake + tests) con todos los hilos | Codex | en curso: tests verdes; faltan 51 avisos de clippy y decidir si Wine cuenta en A1 (ver 5.2 y 5.3) |
 | A2 | Reconstruir Wine ARM64EC con el patch del thunk y pasar el gate de desensamblado del Dockerfile | Codex | pendiente |
 | A3 | Un ciclo de Oh My Posh para localizar el fallo actual | Codex; Claude analiza | pendiente |
 | A4 | Corregir la corrupcion de allocator/page-cache que persiguen los commits `3d228f88`..`a4038191` | Claude diagnostica; Codex implementa | pendiente |
@@ -109,9 +109,11 @@ Tres intentos; logs en `~/prisma-logs/A1/`, `A1-run2/` y `A1-run3/` (fuera del r
 - Intento 3, hallazgos reales:
   - `core-build` falla en `core/src/runtime/syscall_handler.cpp:133`:
     `FutexWaitTable g_futex_table;` quedo fuera de `namespace prisma::runtime`
-    desde `d0a459cf` (#334). Ninja se detuvo en 27/257; puede haber mas errores
-    detras. `core-test` y `shell-test` no corrieron.
-  - `shell-clippy` stable 1.100: 49 errores (`assert_is_empty` 23,
+    desde `d0a459cf` (su titulo cita `#334`, pero ese PR no existe en GitHub y
+    el commit no esta en `main`). Ninja se detuvo en 27/257; el inventario
+    completo esta en 5.2. `core-test` y `shell-test` no corrieron.
+  - `shell-clippy` stable 1.100, conteo PARCIAL (solo reviso tres crates): 49
+    errores (`assert_is_empty` 23,
     `cast_possible_truncation` 13, `cast_sign_loss` 5, `manual_isolate_lowest_one` 2,
     `cast_precision_loss` 2, `cast_possible_wrap` 2, `needless_range_loop` 1,
     `single_element_loop` 1) en `prisma-passes`, `prisma-backend` y
@@ -119,8 +121,68 @@ Tres intentos; logs en `~/prisma-logs/A1/`, `A1-run2/` y `A1-run3/` (fuera del r
     `rspirv` (`prisma-vortek`).
   - `shell-fmt`: espacios sobrantes en `prisma-vortek/src/shader_graph.rs` y
     `texture_transcoder.rs`.
-- Recursos en `core-build` (-j 20): CPU media 61 %, maxima 86 %, RAM pico
-  10.3 GiB de 13 GiB de WSL, sin swap. Margen de RAM ~2.7 GiB: no subir `-j`.
+- Recursos en `core-build` (-j 20), medicion parcial (fallo a los 67 s): CPU
+  media 61 %, maxima 86 %, RAM pico 10.3 GiB, sin swap.
+
+#### 5.2 Correccion de A1 (2026-11-29)
+
+Codex corrigio; Claude reviso el diff (28 archivos, +180/-139). Logs en
+`~/prisma-logs/A1-fix/` y `~/prisma-logs/A1-baseline/`. Los 12 tests que quedaron
+rojos se resolvieron en 5.3.
+
+- **C++:** `g_futex_table` en namespace anonimo y cuatro usos de
+  `current_guest_thread_startup_state` (ya no existe) en
+  `test_syscall_handler.cpp` pasados a `mutable_guest_thread_startup_state`.
+  `prisma_core_c` y `prisma_core_tests` compilan; CTest 1188/1188.
+- **fmt:** verde.
+- **clippy:** de 162 diagnosticos (inventario completo, 14 paquetes) a 51, todos
+  en `shell/orchestrator`: `missing_const_for_fn` 21, `non_snake_case` 18,
+  `must_use_candidate` 6, `missing_safety_doc` 2, y uno de cada:
+  `new_without_default`, `explicit_counter_loop`, `cast_lossless`,
+  `cast_possible_truncation`. Requieren decision (nombres Win32, API, contratos
+  FFI o codigo de produccion en `module_table.rs`).
+- **Build por defecto de `core/`: rojo.** `core/CMakeLists.txt:567` incluye Wine
+  (`wine_build`) en el target por defecto y faltan `flex` y `bison` en WSL.
+- **Tests Rust: 1387 pasan, 12 fallan.** Los mismos 12, con los mismos mensajes,
+  fallan en `cf4e4a84` sin el diff de Rust: son preexistentes.
+  - VFS (4) y `e2e_pipeline_initialization` (1): fallan al resolver rutas `C:\`.
+    Hipotesis: en Unix `C:` es un `Component::Normal` y no se descarta. Codigo de
+    `439b3988`.
+  - `deny_by_default_never_admits_unknown` (1): `dispatch_win32` devuelve `Ok(0)`
+    para todo numero >= 0x80000000 y rompe el invariante de deny-by-default.
+    Codigo de `55c0f1ba`.
+  - `smoke_differential` de `prisma-core` (3) y `prisma-runtime` (3): deriva de
+    palabras ARM64 y de condicion de salto (B.NE frente a B.HS). Sin diagnosticar:
+    no regenerar fixtures hasta saber si es cambio intencional o regresion.
+- **Recursos del build C++ completo (-j 20):** 339 s, CPU media 71 %, maxima 99.9 %,
+  RAM pico 13.3 GiB de 13.6 de WSL y 0.1 GiB fisicos libres en Windows. No subir
+  `-j`. El final lo dominan pocas unidades muy lentas (`x87_stack.cpp`,
+  `test_decoder.cpp`, ~300 s cada una bajo contencion).
+- Pendiente: `~/.bashrc` sigue apuntando a `distcc`; usar `~/prisma-logs/a1env.sh`.
+
+#### 5.3 Los 12 tests Rust (2026-11-29)
+
+Codex corrigio; Claude diagnostico, reviso el delta y repitio los tests: Rust
+1406/1406 y CTest 1188/1188, fmt verde, 0 avisos nuevos de clippy. Logs en
+`~/prisma-logs/A1-12/`. Limite: el host es x86-64, asi que el ARM64 emitido se
+compara y desensambla, pero no se ejecuta.
+
+- **VFS (5):** el prefijo de unidad se quita sin depender del host. Cinco tests
+  nuevos.
+- **Syscalls (1):** `dispatch_win32` respeta la politica; con deny-by-default
+  devuelve `Unsupported`. Dos tests nuevos.
+- **`smoke_differential` (6):** valores viejos desde `4ae15c3c` (registros
+  ARM64EC), `5c0f3df3` (acarreo, AND, JB/JAE, JP/JNP) y `67cd29be` (`mem_base`
+  de 832 a 840). Auditoria en `A1-12/audit.md`; comprobacion independiente con
+  `llvm-mc`: 0 palabras sin explicar. El test que exigia que JP/JNP no se
+  tradujeran ahora fija su traduccion, soportada desde `5c0f3df3`.
+
+**Bug abierto, sin corregir:** en bloques fusionados, JA/JBE, SETA/SETBE y
+CMOVA/CMOVBE deciden al reves que x86 (con ZF=0) despues de ADD, INC o DEC.
+`StoreRflagsFromNzcv` deja `nzcv_live` activo con C = CF, y HI/LS suponen
+C = !CF. SUB/CMP y JB/JAE son correctos. Evidencia estatica en
+`A1-12/probe/report.md`; no se ha ejecutado en ARM64 ni se ha relacionado con la
+corrupcion de A4.
 
 ### Etapa B: honestidad del roadmap (solo documentacion)
 
