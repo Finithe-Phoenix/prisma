@@ -124,7 +124,7 @@ TEST_CASE("syscall_handler: set_tid_address records clear-child-tid") {
     prisma_syscall_handler(&frame);
 
     const GuestThreadStartupState startup =
-        current_guest_thread_startup_state();
+        mutable_guest_thread_startup_state();
     REQUIRE(startup.tid > 0);
     REQUIRE(frame[Gpr::Rax] == startup.tid);
     REQUIRE(startup.clear_child_tid == address);
@@ -140,7 +140,7 @@ TEST_CASE("syscall_handler: set_robust_list records valid registration") {
     prisma_syscall_handler(&frame);
 
     const GuestThreadStartupState startup =
-        current_guest_thread_startup_state();
+        mutable_guest_thread_startup_state();
     REQUIRE(frame[Gpr::Rax] == 0);
     REQUIRE(startup.robust_list_head == address);
     REQUIRE(startup.robust_list_len == kRobustListHeadSize);
@@ -156,14 +156,14 @@ TEST_CASE("syscall_handler: set_robust_list rejects an invalid length") {
     prisma_syscall_handler(&frame);
     REQUIRE(frame[Gpr::Rax] == 0);
     const GuestThreadStartupState before =
-        current_guest_thread_startup_state();
+        mutable_guest_thread_startup_state();
 
     set_syscall(frame, kX64SetRobustList, address + 8,
                 kRobustListHeadSize - 8);
     prisma_syscall_handler(&frame);
 
     const GuestThreadStartupState after =
-        current_guest_thread_startup_state();
+        mutable_guest_thread_startup_state();
     REQUIRE(frame[Gpr::Rax] == static_cast<std::uint64_t>(-EINVAL));
     REQUIRE(after.robust_list_head == before.robust_list_head);
     REQUIRE(after.robust_list_len == before.robust_list_len);
