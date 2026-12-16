@@ -6,7 +6,7 @@ use crate::{
     abi,
     assembler::{Arm64Assembler, Label},
 };
-use prisma_ir::{BinOpKind, Function, Gpr, Op, OpSize, Ref, RflagsCarryMode, Stmt};
+use prisma_ir::{BasicBlock, BinOpKind, Function, Gpr, Op, OpSize, Ref, RflagsCarryMode, Stmt};
 use thiserror::Error;
 
 /// ARM64EC-compatible volatile registers used for scalar SSA values.
@@ -14,7 +14,10 @@ use thiserror::Error;
 /// The hybrid ABI does not expose x13, x14, x23, x24 or x28 to x64 contexts,
 /// and x18 is the Windows platform register. Keep the allocation policy
 /// explicit so a contiguous range cannot silently reintroduce those registers.
-const VALUE_REGS: [u8; 8] = [9, 10, 11, 12, 15, 16, 17, 8];
+const PREFERRED_VALUE_REGISTER_COUNT: usize = 8;
+// x1 and x2 extend the pool under register pressure. Helper calls save them
+// before staging AAPCS64 arguments.
+const VALUE_REGS: [u8; 10] = [9, 10, 11, 12, 15, 16, 17, 8, 1, 2];
 
 /// Volatile scratch used to publish exact x64 instruction boundaries. It is
 /// outside the explicit scalar value pool and never aliases the ARM64EC TEB.
@@ -48,8 +51,7 @@ const WIDE_QUOT_SIGN_REG: u8 = 5;
 const WIDE_REM_SIGN_REG: u8 = CAS_STATUS_REG;
 const WIDE_SHIFT_REG: u8 = 26;
 // Atomic read-modify-write ops keep their input live across the exclusive loop.
-// Preserve it outside the cyclic SSA pool so LDAXR cannot overwrite it
-// when result/input slots alias.
+// Preserve a stable copy for the duration of the exclusive retry loop.
 const ATOMIC_RMW_SOURCE_REG: u8 = WIDE_SHIFT_REG;
 const ATOMIC_CMPXCHG_EXPECTED_REG: u8 = WIDE_SHIFT_REG;
 const ATOMIC_CMPXCHG_NEW_REG: u8 = ALU_FLAGS_TMP_REG;
@@ -58,7 +60,7 @@ const ATOMIC_PAIR_EXPECTED_HIGH_REG: u8 = 20;
 const ATOMIC_PAIR_NEW_LOW_REG: u8 = 21;
 const ATOMIC_PAIR_NEW_HIGH_REG: u8 = 22;
 const PCMP_HELPER_TARGET_REG: u8 = 16;
-const HELPER_SAVED_PAIRS: [(u8, u8); 4] = [(8, 9), (10, 11), (12, 15), (16, 17)];
+const HELPER_SAVED_PAIRS: [(u8, u8); 5] = [(8, 9), (10, 11), (12, 15), (16, 17), (1, 2)];
 
 /// Scalar register pairs used for the current XMM lowering frontier. The Rust
 /// backend does not have NEON/vector-register emission yet, so 128-bit vector
@@ -741,6 +743,8 @@ pub enum LowerError {
     MissingResult(&'static str),
     #[error("SSA ref {0} has no assigned host register")]
     MissingValue(Ref),
+    #[error("no free scalar register for SSA ref {0}")]
+    ScalarRegisterPressure(Ref),
     #[error("constant 0x{0:x} is not encodable by the current constant-emission slice")]
     ConstantOutOfRange(u64),
     #[error("immediate 0x{0:x} is not encodable by the current ADD/SUB immediate slice")]
@@ -857,7 +861,6 @@ impl Lowerer {
             return Err(LowerError::MissingEntryBlock(func.entry));
         }
 
-        let mut values = HashMap::<Ref, u8>::new();
         let mut vec_values = HashMap::<Ref, (u8, u8)>::new();
         let mut constants = HashMap::<Ref, u64>::new();
         let mut flags = HashSet::<Ref>::new();
@@ -871,6 +874,7 @@ impl Lowerer {
         block_order.push(entry_block);
         block_order.extend(func.blocks.iter().filter(|block| block.id != func.entry));
 
+        let mut values = ScalarRegisters::new(&block_order)?;
         for block in block_order {
             let mut nzcv_live = false;
             let label = labels
@@ -894,6 +898,7 @@ impl Lowerer {
                         branch_via_frame: self.branch_via_frame,
                     },
                 )?;
+                values.statement += 1;
             }
         }
 
@@ -919,7 +924,7 @@ fn lower_stmt(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
     labels: &HashMap<u32, Label>,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     vec_values: &mut HashMap<Ref, (u8, u8)>,
     constants: &mut HashMap<Ref, u64>,
     flags: &mut HashSet<Ref>,
@@ -929,20 +934,18 @@ fn lower_stmt(
     match &stmt.op {
         Op::Constant(c) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Constant"))?;
-            let reg = value_reg(result);
+            let reg = values.allocate(result)?;
             emit_u64_constant(asm, reg, c.value);
-            values.insert(result, reg);
             constants.insert(result, c.value);
         }
         Op::LoadReg(load) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadReg"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             emit_load_reg(asm, load.size, dst, load.reg);
-            values.insert(result, dst);
         }
         Op::StoreReg(store) => {
-            let value = *values
-                .get(&store.value)
+            let value = values
+                .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             emit_store_reg(asm, store.size, value, store.reg);
         }
@@ -1005,15 +1008,15 @@ fn lower_stmt(
         }
         Op::LoadVec(load) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadVec"))?;
-            let addr = *values
-                .get(&load.addr)
+            let addr = values
+                .get(load.addr)
                 .ok_or(LowerError::MissingValue(load.addr))?;
             let (lo, hi) = alloc_vec_pair(vec_values, result)?;
             emit_load_vec_mem(asm, lo, hi, addr);
         }
         Op::StoreVec(store) => {
-            let addr = *values
-                .get(&store.addr)
+            let addr = values
+                .get(store.addr)
                 .ok_or(LowerError::MissingValue(store.addr))?;
             let (lo, hi) = vec_pair(vec_values, store.value)?;
             emit_store_vec_mem(asm, lo, hi, addr);
@@ -1021,7 +1024,7 @@ fn lower_stmt(
         Op::VecMaskMsb(mask) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("VecMaskMsb"))?;
             let src = vec_pair(vec_values, mask.src_xmm)?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             emit_save_for_helper_call(asm);
             asm.mov_x(0, src.0);
             asm.mov_x(1, src.1);
@@ -1033,7 +1036,6 @@ fn lower_stmt(
             asm.blr_x(PCMP_HELPER_TARGET_REG);
             emit_restore_after_helper_call(asm);
             asm.mov_x(dst, 0);
-            values.insert(result, dst);
         }
         Op::WriteFlagsFp(write) => {
             let (lhs_lo, _) = vec_pair(vec_values, write.lhs)?;
@@ -1066,8 +1068,8 @@ fn lower_stmt(
         }
         Op::XmmFromGpr(x) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("XmmFromGpr"))?;
-            let src = *values
-                .get(&x.value)
+            let src = values
+                .get(x.value)
                 .ok_or(LowerError::MissingValue(x.value))?;
             let (lo, hi) = alloc_vec_pair(vec_values, result)?;
             match x.size {
@@ -1083,7 +1085,7 @@ fn lower_stmt(
         Op::GprFromXmm(x) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("GprFromXmm"))?;
             let (lo, _) = vec_pair(vec_values, x.value)?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             match x.size {
                 OpSize::I8 | OpSize::I16 => {
                     emit_u64_constant(asm, FLAG_ALIGN_LHS_REG, x.size.mask());
@@ -1092,7 +1094,6 @@ fn lower_stmt(
                 OpSize::I32 => asm.uxtw_x(dst, lo),
                 OpSize::I64 => asm.mov_x(dst, lo),
             }
-            values.insert(result, dst);
         }
         Op::BinOp(bin) => {
             lower_binop(stmt, asm, values, constants, bin, exit.return_via_epilogue)?;
@@ -1102,12 +1103,11 @@ fn lower_stmt(
         }
         Op::LoadMem(load) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadMem"))?;
-            let addr = *values
-                .get(&load.addr)
+            let addr = values
+                .get(load.addr)
                 .ok_or(LowerError::MissingValue(load.addr))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             emit_load_mem(asm, load.size, dst, addr);
-            values.insert(result, dst);
         }
         Op::Compare(compare) => {
             lower_compare(stmt, asm, values, compare)?;
@@ -1126,30 +1126,29 @@ fn lower_stmt(
             *nzcv_live = true;
         }
         Op::StoreMem(store) => {
-            let addr = *values
-                .get(&store.addr)
+            let addr = values
+                .get(store.addr)
                 .ok_or(LowerError::MissingValue(store.addr))?;
-            let value = *values
-                .get(&store.value)
+            let value = values
+                .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             emit_store_mem(asm, store.size, value, addr);
         }
         Op::LoadMemTSO(load) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadMemTSO"))?;
-            let addr = *values
-                .get(&load.addr)
+            let addr = values
+                .get(load.addr)
                 .ok_or(LowerError::MissingValue(load.addr))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             emit_load_mem(asm, load.size, dst, addr);
             asm.fence(prisma_ir::FenceKind::Mfence);
-            values.insert(result, dst);
         }
         Op::StoreMemTSO(store) => {
-            let addr = *values
-                .get(&store.addr)
+            let addr = values
+                .get(store.addr)
                 .ok_or(LowerError::MissingValue(store.addr))?;
-            let value = *values
-                .get(&store.value)
+            let value = values
+                .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             asm.fence(prisma_ir::FenceKind::Mfence);
             emit_store_mem(asm, store.size, value, addr);
@@ -1177,15 +1176,13 @@ fn lower_stmt(
         Op::Cpuid(_) => lower_cpuid(asm),
         Op::Xgetbv(_) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Xgetbv"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_xgetbv(asm, dst);
-            values.insert(result, dst);
         }
         Op::Rdtsc(_) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Rdtsc"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             asm.mrs_cntvct(dst);
-            values.insert(result, dst);
         }
         Op::Syscall(_) => {
             lower_syscall(asm, exit.return_via_epilogue);
@@ -1199,8 +1196,8 @@ fn lower_stmt(
             }
         }
         Op::TrapIf(trap) => {
-            let condition = *values
-                .get(&trap.condition)
+            let condition = values
+                .get(trap.condition)
                 .ok_or(LowerError::MissingValue(trap.condition))?;
             let ok = asm.create_label();
             asm.cbz_x_label(condition, ok);
@@ -1209,9 +1206,9 @@ fn lower_stmt(
         }
         Op::Extend(extend) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Extend"))?;
-            let dst = value_reg(result);
-            let src = *values
-                .get(&extend.value)
+            let dst = values.allocate(result)?;
+            let src = values
+                .get(extend.value)
                 .ok_or(LowerError::MissingValue(extend.value))?;
             lower_extend(
                 asm,
@@ -1221,16 +1218,14 @@ fn lower_stmt(
                 extend.to_size,
                 extend.is_signed,
             );
-            values.insert(result, dst);
         }
         Op::Truncate(trunc) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Truncate"))?;
-            let dst = value_reg(result);
-            let src = *values
-                .get(&trunc.value)
+            let dst = values.allocate(result)?;
+            let src = values
+                .get(trunc.value)
                 .ok_or(LowerError::MissingValue(trunc.value))?;
             lower_truncate(asm, dst, src, trunc.to_size);
-            values.insert(result, dst);
         }
         Op::Fence(fence) => match fence.kind {
             prisma_ir::FenceKind::Mfence
@@ -1257,15 +1252,13 @@ fn lower_stmt(
         }
         Op::ReadFlag(flag_read) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("ReadFlag"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_read_flag(asm, flags, flag_read, dst)?;
-            values.insert(result, dst);
         }
         Op::LoadCarry(_) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadCarry"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             asm.ldr_x_unsigned(dst, abi::K_STATE_PTR_REG, CF_OFFSET);
-            values.insert(result, dst);
         }
         Op::ReadCarryOut(read) => {
             let result = stmt
@@ -1274,7 +1267,7 @@ fn lower_stmt(
             if !flags.contains(&read.flags) {
                 return Err(LowerError::MissingValue(read.flags));
             }
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             // ARM64 C is set on add, inverted (C = NOT borrow) on sub, so x86 CF
             // is `cset <carry-set>` after an add and `cset <carry-clear>` after a
             // sub. In this codebase `Nc` encodes carry-set (0x2) and `Cc` encodes
@@ -1285,36 +1278,34 @@ fn lower_stmt(
                 prisma_ir::CondCode::Nc
             };
             asm.cset_x(dst, cc);
-            values.insert(result, dst);
         }
         Op::StoreCarry(store) => {
-            let value = *values
-                .get(&store.value)
+            let value = values
+                .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             lower_store_carry(asm, value);
             *nzcv_live = false;
         }
         Op::LoadRflags(_) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadRflags"))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             asm.ldr_x_unsigned(dst, abi::K_STATE_PTR_REG, RFLAGS_OFFSET);
-            values.insert(result, dst);
         }
         Op::StoreRflags(store) => {
-            let value = *values
-                .get(&store.value)
+            let value = values
+                .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             lower_store_rflags(asm, value);
             *nzcv_live = false;
         }
         Op::StoreRflagsFromNzcv(store) => {
             let pf = if let Some(r) = store.pf {
-                Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+                Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
             } else {
                 None
             };
             let af = if let Some(r) = store.af {
-                Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+                Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
             } else {
                 None
             };
@@ -1322,74 +1313,69 @@ fn lower_stmt(
         }
         Op::StoreRflagsFromBits(store) => {
             let pf = if let Some(r) = store.pf {
-                Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+                Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
             } else {
                 None
             };
             let af = if let Some(r) = store.af {
-                Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+                Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
             } else {
                 None
             };
-            let zf = *values
-                .get(&store.zf)
+            let zf = values
+                .get(store.zf)
                 .ok_or(LowerError::MissingValue(store.zf))?;
-            let sf = *values
-                .get(&store.sf)
+            let sf = values
+                .get(store.sf)
                 .ok_or(LowerError::MissingValue(store.sf))?;
-            let of = *values
-                .get(&store.of)
+            let of = values
+                .get(store.of)
                 .ok_or(LowerError::MissingValue(store.of))?;
             lower_store_rflags_from_bits(asm, pf, af, zf, sf, of);
             *nzcv_live = false;
         }
         Op::Lzcnt(lzcnt) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Lzcnt"))?;
-            let src = *values
-                .get(&lzcnt.value)
+            let src = values
+                .get(lzcnt.value)
                 .ok_or(LowerError::MissingValue(lzcnt.value))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_lzcnt(asm, dst, src, lzcnt.size);
-            values.insert(result, dst);
         }
         Op::Tzcnt(tzcnt) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Tzcnt"))?;
-            let src = *values
-                .get(&tzcnt.value)
+            let src = values
+                .get(tzcnt.value)
                 .ok_or(LowerError::MissingValue(tzcnt.value))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_tzcnt(asm, dst, src, tzcnt.size);
-            values.insert(result, dst);
         }
         Op::Popcnt(popcnt) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Popcnt"))?;
-            let src = *values
-                .get(&popcnt.value)
+            let src = values
+                .get(popcnt.value)
                 .ok_or(LowerError::MissingValue(popcnt.value))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_popcnt(asm, dst, src, popcnt.size);
-            values.insert(result, dst);
         }
         Op::Bswap(bswap) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Bswap"))?;
-            let src = *values
-                .get(&bswap.value)
+            let src = values
+                .get(bswap.value)
                 .ok_or(LowerError::MissingValue(bswap.value))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_bswap(asm, dst, src, bswap.size);
-            values.insert(result, dst);
         }
         Op::Crc32c(crc) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Crc32c"))?;
-            let crc_reg = *values
-                .get(&crc.crc)
+            let crc_reg = values
+                .get(crc.crc)
                 .ok_or(LowerError::MissingValue(crc.crc))?;
-            let data_reg = *values
-                .get(&crc.data)
+            let data_reg = values
+                .get(crc.data)
                 .ok_or(LowerError::MissingValue(crc.data))?;
-            let dst = value_reg(result);
+            let dst = values.allocate(result)?;
             lower_crc32c(asm, dst, crc_reg, data_reg, crc.data_size);
-            values.insert(result, dst);
         }
         Op::Jump(jump) => {
             let target = labels
@@ -1420,8 +1406,8 @@ fn lower_stmt(
             lower_select(asm, values, select, stmt)?;
         }
         Op::JumpReg(jump) => {
-            let target = *values
-                .get(&jump.target)
+            let target = values
+                .get(jump.target)
                 .ok_or(LowerError::MissingValue(jump.target))?;
             if exit.branch_via_frame {
                 lower_jump_reg_exit(asm, target);
@@ -1447,8 +1433,8 @@ fn lower_stmt(
             }
         }
         Op::CallReg(call) => {
-            let target = *values
-                .get(&call.target)
+            let target = values
+                .get(call.target)
                 .ok_or(LowerError::MissingValue(call.target))?;
             if exit.branch_via_frame {
                 lower_call_reg_exit(asm, target, call.return_guest_pc)?;
@@ -1590,19 +1576,19 @@ const KSTATE_XCR0_EAX: u64 = 0x7;
 
 fn lower_select(
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     select: &prisma_ir::Select,
     stmt: &Stmt,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("Select"))?;
-    let true_value = *values
-        .get(&select.true_value)
+    let true_value = values
+        .get(select.true_value)
         .ok_or(LowerError::MissingValue(select.true_value))?;
-    let false_value = *values
-        .get(&select.false_value)
+    let false_value = values
+        .get(select.false_value)
         .ok_or(LowerError::MissingValue(select.false_value))?;
 
-    let result_reg = value_reg(result);
+    let result_reg = values.allocate_reusing(result, &[select.true_value, select.false_value])?;
     let true_label = asm.create_label();
     let end_label = asm.create_label();
 
@@ -1613,7 +1599,6 @@ fn lower_select(
     asm.mov_x(result_reg, true_value);
     asm.bind_label(end_label);
 
-    values.insert(result, result_reg);
     Ok(())
 }
 
@@ -1641,14 +1626,14 @@ fn lower_crc32c(asm: &mut Arm64Assembler, dst: u8, crc: u8, data: u8, data_size:
 
 fn lower_write_flags_count_zero(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     count_zero: &prisma_ir::WriteFlagsCountZero,
 ) -> Result<(), LowerError> {
-    let src = *values
-        .get(&count_zero.src)
+    let src = values
+        .get(count_zero.src)
         .ok_or(LowerError::MissingValue(count_zero.src))?;
-    let result = *values
-        .get(&count_zero.result)
+    let result = values
+        .get(count_zero.result)
         .ok_or(LowerError::MissingValue(count_zero.result))?;
 
     let z_bit = FLAG_ALIGN_LHS_REG;
@@ -1681,11 +1666,11 @@ fn lower_write_flags_count_zero(
 
 fn lower_write_flags_popcnt(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     popcnt: &prisma_ir::WriteFlagsPopcnt,
 ) -> Result<(), LowerError> {
-    let src = *values
-        .get(&popcnt.src)
+    let src = values
+        .get(popcnt.src)
         .ok_or(LowerError::MissingValue(popcnt.src))?;
 
     let z_bit = FLAG_ALIGN_LHS_REG;
@@ -1708,7 +1693,7 @@ fn lower_write_flags_popcnt(
 fn lower_binop(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     constants: &HashMap<Ref, u64>,
     bin: &prisma_ir::BinOp,
     return_via_epilogue: bool,
@@ -1842,15 +1827,15 @@ fn lower_xgetbv(asm: &mut Arm64Assembler, dst: u8) {
 fn lower_add_sub(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     constants: &HashMap<Ref, u64>,
     bin: &prisma_ir::BinOp,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("BinOp"))?;
-    let lhs = *values
-        .get(&bin.lhs)
+    let lhs = values
+        .get(bin.lhs)
         .ok_or(LowerError::MissingValue(bin.lhs))?;
-    let dst = value_reg(result);
+    let dst = values.allocate_reusing(result, &[bin.lhs, bin.rhs])?;
     if let Some(rhs) = constants.get(&bin.rhs) {
         if let Ok(imm12) = u16::try_from(*rhs) {
             if imm12 < 4096 {
@@ -1860,8 +1845,8 @@ fn lower_add_sub(
                     _ => unreachable!("called only for Add/Sub"),
                 }
             } else {
-                let rhs = *values
-                    .get(&bin.rhs)
+                let rhs = values
+                    .get(bin.rhs)
                     .ok_or(LowerError::MissingValue(bin.rhs))?;
                 match bin.op {
                     BinOpKind::Add => asm.add_x(dst, lhs, rhs),
@@ -1870,8 +1855,8 @@ fn lower_add_sub(
                 }
             }
         } else {
-            let rhs = *values
-                .get(&bin.rhs)
+            let rhs = values
+                .get(bin.rhs)
                 .ok_or(LowerError::MissingValue(bin.rhs))?;
             match bin.op {
                 BinOpKind::Add => asm.add_x(dst, lhs, rhs),
@@ -1880,8 +1865,8 @@ fn lower_add_sub(
             }
         }
     } else {
-        let rhs = *values
-            .get(&bin.rhs)
+        let rhs = values
+            .get(bin.rhs)
             .ok_or(LowerError::MissingValue(bin.rhs))?;
         match bin.op {
             BinOpKind::Add => asm.add_x(dst, lhs, rhs),
@@ -1889,25 +1874,24 @@ fn lower_add_sub(
             _ => unreachable!("called only for Add/Sub"),
         }
     }
-    values.insert(result, dst);
     Ok(())
 }
 
 fn lower_reg_binop(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     bin: &prisma_ir::BinOp,
     return_via_epilogue: bool,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("BinOp"))?;
-    let lhs = *values
-        .get(&bin.lhs)
+    let lhs = values
+        .get(bin.lhs)
         .ok_or(LowerError::MissingValue(bin.lhs))?;
-    let rhs = *values
-        .get(&bin.rhs)
+    let rhs = values
+        .get(bin.rhs)
         .ok_or(LowerError::MissingValue(bin.rhs))?;
-    let dst = value_reg(result);
+    let dst = values.allocate_reusing(result, &[bin.lhs, bin.rhs])?;
     match bin.op {
         BinOpKind::And => asm.and_x(dst, lhs, rhs),
         BinOpKind::Or => asm.orr_x(dst, lhs, rhs),
@@ -1933,25 +1917,24 @@ fn lower_reg_binop(
         }
         _ => unreachable!("called only for register-register binops"),
     }
-    values.insert(result, dst);
     Ok(())
 }
 
 fn lower_mod_binop(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     bin: &prisma_ir::BinOp,
     return_via_epilogue: bool,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("BinOp"))?;
-    let lhs = *values
-        .get(&bin.lhs)
+    let lhs = values
+        .get(bin.lhs)
         .ok_or(LowerError::MissingValue(bin.lhs))?;
-    let rhs = *values
-        .get(&bin.rhs)
+    let rhs = values
+        .get(bin.rhs)
         .ok_or(LowerError::MissingValue(bin.rhs))?;
-    let dst = value_reg(result);
+    let dst = values.allocate_reusing(result, &[bin.lhs, bin.rhs])?;
     emit_divisor_zero_sigfpe_guard(asm, rhs, return_via_epilogue);
     match bin.op {
         BinOpKind::UMod => asm.udiv_x(MOD_QUOTIENT_REG, lhs, rhs),
@@ -1959,7 +1942,6 @@ fn lower_mod_binop(
         _ => unreachable!("called only for modulo binops"),
     }
     asm.msub_x(dst, MOD_QUOTIENT_REG, rhs, lhs);
-    values.insert(result, dst);
     Ok(())
 }
 
@@ -1986,21 +1968,21 @@ fn emit_sigfpe_placeholder_return(asm: &mut Arm64Assembler, return_via_epilogue:
 fn lower_wide_div(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     div: &prisma_ir::WideDiv,
     return_via_epilogue: bool,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("WideDiv"))?;
-    let high = *values
-        .get(&div.high)
+    let high = values
+        .get(div.high)
         .ok_or(LowerError::MissingValue(div.high))?;
-    let low = *values
-        .get(&div.low)
+    let low = values
+        .get(div.low)
         .ok_or(LowerError::MissingValue(div.low))?;
-    let divisor = *values
-        .get(&div.divisor)
+    let divisor = values
+        .get(div.divisor)
         .ok_or(LowerError::MissingValue(div.divisor))?;
-    let dst = value_reg(result);
+    let dst = values.allocate(result)?;
 
     emit_divisor_zero_sigfpe_guard(asm, divisor, return_via_epilogue);
     asm.mov_x(WIDE_REM_REG, high);
@@ -2047,7 +2029,6 @@ fn lower_wide_div(
         }
     }
 
-    values.insert(result, dst);
     Ok(())
 }
 
@@ -2144,37 +2125,36 @@ fn lower_wide_udiv_core(asm: &mut Arm64Assembler, quotient_dst: u8) {
 fn lower_compare(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     compare: &prisma_ir::Compare,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("Compare"))?;
-    let lhs = *values
-        .get(&compare.lhs)
+    let lhs = values
+        .get(compare.lhs)
         .ok_or(LowerError::MissingValue(compare.lhs))?;
-    let rhs = *values
-        .get(&compare.rhs)
+    let rhs = values
+        .get(compare.rhs)
         .ok_or(LowerError::MissingValue(compare.rhs))?;
-    let dst = value_reg(result);
+    let dst = values.allocate_reusing(result, &[compare.lhs, compare.rhs])?;
     let (lhs, rhs) = align_flag_operands(asm, compare.size, lhs, rhs);
     asm.cmp_x(lhs, rhs);
     asm.cset_x(dst, compare.cc);
-    values.insert(result, dst);
     Ok(())
 }
 
 fn lower_cmp_flags(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     flags: &mut HashSet<Ref>,
     cmp: &prisma_ir::CmpFlags,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("CmpFlags"))?;
-    let lhs = *values
-        .get(&cmp.lhs)
+    let lhs = values
+        .get(cmp.lhs)
         .ok_or(LowerError::MissingValue(cmp.lhs))?;
-    let rhs = *values
-        .get(&cmp.rhs)
+    let rhs = values
+        .get(cmp.rhs)
         .ok_or(LowerError::MissingValue(cmp.rhs))?;
     let (lhs, rhs) = align_flag_operands(asm, cmp.size, lhs, rhs);
     asm.cmp_x(lhs, rhs);
@@ -2184,14 +2164,14 @@ fn lower_cmp_flags(
 
 fn lower_alu_flags(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     alu: &prisma_ir::AluFlags,
 ) -> Result<(), LowerError> {
-    let lhs = *values
-        .get(&alu.lhs)
+    let lhs = values
+        .get(alu.lhs)
         .ok_or(LowerError::MissingValue(alu.lhs))?;
-    let rhs = *values
-        .get(&alu.rhs)
+    let rhs = values
+        .get(alu.rhs)
         .ok_or(LowerError::MissingValue(alu.rhs))?;
     let (lhs, rhs) = align_flag_operands(asm, alu.size, lhs, rhs);
     match alu.op {
@@ -2214,14 +2194,14 @@ fn lower_alu_flags(
 
 fn lower_alu_flags_preserve_carry(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     alu: &prisma_ir::AluFlagsPreserveCarry,
 ) -> Result<(), LowerError> {
-    let lhs = *values
-        .get(&alu.lhs)
+    let lhs = values
+        .get(alu.lhs)
         .ok_or(LowerError::MissingValue(alu.lhs))?;
-    let rhs = *values
-        .get(&alu.rhs)
+    let rhs = values
+        .get(alu.rhs)
         .ok_or(LowerError::MissingValue(alu.rhs))?;
     let (lhs, rhs) = align_flag_operands(asm, alu.size, lhs, rhs);
     match alu.op {
@@ -2469,13 +2449,13 @@ fn emit_logical_flags_or_xor(asm: &mut Arm64Assembler, lhs: u8, rhs: u8, is_xor:
 fn lower_load_seg_base(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     seg: &prisma_ir::LoadSegBase,
 ) -> Result<(), LowerError> {
     let result = stmt
         .result
         .ok_or(LowerError::MissingResult("LoadSegBase"))?;
-    let dst = value_reg(result);
+    let dst = values.allocate(result)?;
     match seg.seg {
         prisma_ir::SegmentReg::Fs => asm.ldr_x_unsigned(dst, abi::K_STATE_PTR_REG, FS_BASE_OFFSET),
         prisma_ir::SegmentReg::Gs => asm.ldr_x_unsigned(dst, abi::K_STATE_PTR_REG, GS_BASE_OFFSET),
@@ -2484,7 +2464,6 @@ fn lower_load_seg_base(
         | prisma_ir::SegmentReg::Ss
         | prisma_ir::SegmentReg::Ds => emit_u64_constant(asm, dst, 0),
     }
-    values.insert(result, dst);
     Ok(())
 }
 
@@ -2522,17 +2501,17 @@ fn lower_truncate(asm: &mut Arm64Assembler, dst: u8, src: u8, to_size: OpSize) {
 
 fn lower_write_flags(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     flags: &mut HashSet<Ref>,
     write: &prisma_ir::WriteFlags,
     stmt: &Stmt,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("WriteFlags"))?;
-    let lhs = *values
-        .get(&write.lhs)
+    let lhs = values
+        .get(write.lhs)
         .ok_or(LowerError::MissingValue(write.lhs))?;
-    let rhs = *values
-        .get(&write.rhs)
+    let rhs = values
+        .get(write.rhs)
         .ok_or(LowerError::MissingValue(write.rhs))?;
     let (lhs, rhs) = align_flag_operands(asm, write.size, lhs, rhs);
     match write.op {
@@ -2685,11 +2664,11 @@ fn align_flag_operands(asm: &mut Arm64Assembler, size: OpSize, lhs: u8, rhs: u8)
 fn lower_cond_jump(
     asm: &mut Arm64Assembler,
     labels: &HashMap<u32, Label>,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     jump: &prisma_ir::CondJump,
 ) -> Result<(), LowerError> {
-    let cond = *values
-        .get(&jump.cond)
+    let cond = values
+        .get(jump.cond)
         .ok_or(LowerError::MissingValue(jump.cond))?;
     let if_true = labels
         .get(&jump.if_true)
@@ -3048,9 +3027,158 @@ fn block_label(labels: &HashMap<u32, Label>, guest_pc: u64) -> Result<Label, Low
         .ok_or(LowerError::MissingTargetBlock(block_id))
 }
 
+// Keep live values in the existing ARM64EC-compatible register pool.
+struct ScalarRegisters {
+    assigned: HashMap<Ref, u8>,
+    last_use: HashMap<Ref, usize>,
+    pinned: HashMap<Ref, u8>,
+    live_through: [Option<usize>; VALUE_REGS.len()],
+    statement: usize,
+}
+
+impl ScalarRegisters {
+    fn new(blocks: &[&BasicBlock]) -> Result<Self, LowerError> {
+        let mut registers = Self {
+            assigned: HashMap::new(),
+            last_use: HashMap::new(),
+            pinned: HashMap::new(),
+            live_through: [None; VALUE_REGS.len()],
+            statement: 0,
+        };
+        // A scalar read from another block has a control-flow lifetime that
+        // may include a back edge. Reserve its register across the function.
+        let mut definition_blocks = HashMap::new();
+        if blocks.len() > 1 {
+            for block in blocks {
+                for stmt in &block.stmts {
+                    if defines_scalar_register(stmt) {
+                        for reference in stmt.defined_refs() {
+                            definition_blocks.insert(reference, block.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut cross_block = HashSet::new();
+        let statements = blocks
+            .iter()
+            .flat_map(|block| block.stmts.iter().map(|stmt| (block.id, stmt)));
+        for (position, (block_id, stmt)) in statements.enumerate() {
+            let mut op = stmt.op.clone();
+            op.map_refs(|reference| {
+                if !stmt.defined_refs().any(|defined| defined == reference) {
+                    registers.last_use.insert(reference, position);
+                    if definition_blocks
+                        .get(&reference)
+                        .is_some_and(|id| *id != block_id)
+                    {
+                        cross_block.insert(reference);
+                    }
+                }
+                reference
+            });
+        }
+        let mut cross_block: Vec<_> = cross_block.into_iter().collect();
+        cross_block.sort_unstable();
+        for reference in cross_block {
+            let reg = registers.take_slot(reference, usize::MAX, &[])?;
+            registers.pinned.insert(reference, reg);
+        }
+        Ok(registers)
+    }
+
+    fn get(&self, reference: Ref) -> Option<u8> {
+        self.assigned.get(&reference).copied()
+    }
+
+    fn allocate(&mut self, reference: Ref) -> Result<u8, LowerError> {
+        self.allocate_reusing(reference, &[])
+    }
+
+    fn allocate_reusing(&mut self, reference: Ref, operands: &[Ref]) -> Result<u8, LowerError> {
+        let reg = if let Some(&reg) = self.pinned.get(&reference) {
+            reg
+        } else {
+            let end = self
+                .last_use
+                .get(&reference)
+                .copied()
+                .unwrap_or(self.statement);
+            self.take_slot(reference, end, operands)?
+        };
+        self.assigned.insert(reference, reg);
+        Ok(reg)
+    }
+
+    fn take_slot(
+        &mut self,
+        reference: Ref,
+        end: usize,
+        operands: &[Ref],
+    ) -> Result<u8, LowerError> {
+        let preferred = preferred_value_slot(reference);
+        // Keep operands live through their final statement unless the
+        // lowering can safely write its result over a last-use operand.
+        let available =
+            |slot: usize| self.live_through[slot].is_none_or(|last| last < self.statement);
+        let slot = std::iter::once(preferred)
+            .chain(0..PREFERRED_VALUE_REGISTER_COUNT)
+            .find(|&slot| available(slot))
+            .or_else(|| {
+                operands.iter().find_map(|operand| {
+                    if self.last_use.get(operand) != Some(&self.statement)
+                        || self.pinned.contains_key(operand)
+                    {
+                        return None;
+                    }
+                    let reg = self.get(*operand)?;
+                    VALUE_REGS.iter().position(|&candidate| candidate == reg)
+                })
+            })
+            .or_else(|| {
+                (PREFERRED_VALUE_REGISTER_COUNT..VALUE_REGS.len()).find(|&slot| available(slot))
+            })
+            .ok_or(LowerError::ScalarRegisterPressure(reference))?;
+        self.live_through[slot] = Some(end);
+        Ok(VALUE_REGS[slot])
+    }
+}
+
+fn defines_scalar_register(stmt: &Stmt) -> bool {
+    stmt.result.is_some()
+        && !matches!(
+            stmt.op,
+            Op::CmpFlags(_)
+                | Op::WriteFlags(_)
+                | Op::VecConstant(_)
+                | Op::VecBinOp(_)
+                | Op::VecShuffle32x4(_)
+                | Op::VecUnpack(_)
+                | Op::VecShuffleH4(_)
+                | Op::VecCmp(_)
+                | Op::VecShiftImm(_)
+                | Op::LoadVecReg(_)
+                | Op::LoadVec(_)
+                | Op::IntToFpScalar(_)
+                | Op::VecFpScalarBinOp(_)
+                | Op::FpCvtScalar(_)
+                | Op::XmmFromGpr(_)
+                | Op::VecClMul(_)
+                | Op::VecF16Cvt(_)
+                | Op::PcmpStrMask(_)
+        )
+}
+
+fn preferred_value_slot(reference: Ref) -> usize {
+    let slot = reference
+        % u32::try_from(PREFERRED_VALUE_REGISTER_COUNT).expect("value pool length fits u32");
+    usize::try_from(slot).expect("slot is bounded by the value pool")
+}
+
+#[cfg(test)]
 fn value_reg(reference: Ref) -> u8 {
-    let slot = reference % u32::try_from(VALUE_REGS.len()).expect("value pool length fits u32");
-    VALUE_REGS[usize::try_from(slot).expect("slot is bounded by the value pool")]
+    VALUE_REGS[preferred_value_slot(reference)]
 }
 
 fn alloc_vec_pair(
@@ -3239,15 +3367,15 @@ fn lower_vec_shift_imm(
 fn lower_int_to_fp_scalar(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     vec_values: &mut HashMap<Ref, (u8, u8)>,
     convert: &prisma_ir::IntToFpScalar,
 ) -> Result<(), LowerError> {
     if convert.fp_size != prisma_ir::FpSize::F64 {
         return Err(LowerError::UnsupportedOp("IntToFpScalar"));
     }
-    let src = *values
-        .get(&convert.value)
+    let src = values
+        .get(convert.value)
         .ok_or(LowerError::MissingValue(convert.value))?;
     let result = stmt
         .result
@@ -3299,7 +3427,7 @@ fn lower_vec_fp_scalar_bin(
 fn lower_fp_to_int_scalar(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     vec_values: &HashMap<Ref, (u8, u8)>,
     convert: &prisma_ir::FpToIntScalar,
 ) -> Result<(), LowerError> {
@@ -3310,7 +3438,7 @@ fn lower_fp_to_int_scalar(
     let result = stmt
         .result
         .ok_or(LowerError::MissingResult("FpToIntScalar"))?;
-    let dst = value_reg(result);
+    let dst = values.allocate(result)?;
     let limit = match convert.int_size {
         OpSize::I32 => 0x41e0_0000_0000_0000,
         OpSize::I64 => 0x43e0_0000_0000_0000,
@@ -3351,7 +3479,6 @@ fn lower_fp_to_int_scalar(
         },
     );
     asm.bind_label(done);
-    values.insert(result, dst);
     Ok(())
 }
 
@@ -3487,14 +3614,14 @@ fn lower_vec_f16cvt(
 fn lower_pcmpstr_index(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     vec_values: &HashMap<Ref, (u8, u8)>,
     pcmp: &prisma_ir::PcmpStrIndex,
 ) -> Result<(), LowerError> {
     let result = stmt
         .result
         .ok_or(LowerError::MissingResult("PcmpStrIndex"))?;
-    let dst = value_reg(result);
+    let dst = values.allocate(result)?;
     emit_pcmpstr_helper_call(
         asm,
         values,
@@ -3503,14 +3630,13 @@ fn lower_pcmpstr_index(
         pcmpstr_index_helper,
     )?;
     asm.mov_x(dst, 0);
-    values.insert(result, dst);
     Ok(())
 }
 
 fn lower_pcmpstr_mask(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     vec_values: &mut HashMap<Ref, (u8, u8)>,
     pcmp: &prisma_ir::PcmpStrMask,
 ) -> Result<(), LowerError> {
@@ -3529,14 +3655,14 @@ fn lower_pcmpstr_mask(
 fn lower_pcmpstr_flags(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     vec_values: &HashMap<Ref, (u8, u8)>,
     pcmp: &prisma_ir::PcmpStrFlags,
 ) -> Result<(), LowerError> {
     let result = stmt
         .result
         .ok_or(LowerError::MissingResult("PcmpStrFlags"))?;
-    let dst = value_reg(result);
+    let dst = values.allocate(result)?;
     emit_pcmpstr_helper_call(
         asm,
         values,
@@ -3545,7 +3671,6 @@ fn lower_pcmpstr_flags(
         pcmpstr_flags_helper,
     )?;
     asm.mov_x(dst, 0);
-    values.insert(result, dst);
     Ok(())
 }
 
@@ -3590,7 +3715,7 @@ fn pcmp_parts_flags(pcmp: &prisma_ir::PcmpStrFlags) -> PcmpStrParts {
 
 fn emit_pcmpstr_helper_call(
     asm: &mut Arm64Assembler,
-    values: &HashMap<Ref, u8>,
+    values: &ScalarRegisters,
     vec_values: &HashMap<Ref, (u8, u8)>,
     parts: PcmpStrParts,
     helper: PcmpStrHelper,
@@ -3600,22 +3725,18 @@ fn emit_pcmpstr_helper_call(
     let mut len_mode = 0u64;
     let lhs_len = if let Some(r) = parts.lhs_len {
         len_mode |= PCMP_LEN_LHS_EXPLICIT;
-        Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+        Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
     } else {
         None
     };
     let rhs_len = if let Some(r) = parts.rhs_len {
         len_mode |= PCMP_LEN_RHS_EXPLICIT;
-        Some(*values.get(&r).ok_or(LowerError::MissingValue(r))?)
+        Some(values.get(r).ok_or(LowerError::MissingValue(r))?)
     } else {
         None
     };
 
     emit_save_for_helper_call(asm);
-    asm.mov_x(0, lhs_lo);
-    asm.mov_x(1, lhs_hi);
-    asm.mov_x(2, rhs_lo);
-    asm.mov_x(3, rhs_hi);
     if let Some(reg) = lhs_len {
         asm.mov_x(4, reg);
     } else {
@@ -3626,6 +3747,10 @@ fn emit_pcmpstr_helper_call(
     } else {
         emit_u64_constant(asm, 5, 0);
     }
+    asm.mov_x(0, lhs_lo);
+    asm.mov_x(1, lhs_hi);
+    asm.mov_x(2, rhs_lo);
+    asm.mov_x(3, rhs_hi);
     emit_u64_constant(asm, 6, len_mode);
     emit_u64_constant(asm, 7, u64::from(parts.imm8));
     emit_u64_constant(asm, PCMP_HELPER_TARGET_REG, helper as usize as u64);
@@ -3691,27 +3816,25 @@ fn emit_load_vec_mem(asm: &mut Arm64Assembler, lo: u8, hi: u8, addr: u8) {
 fn lower_atomic_cmpxchg(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     cas: &prisma_ir::AtomicCmpxchg,
 ) -> Result<(), LowerError> {
     let result = stmt
         .result
         .ok_or(LowerError::MissingResult("AtomicCmpxchg"))?;
-    let addr = *values
-        .get(&cas.addr)
+    let addr = values
+        .get(cas.addr)
         .ok_or(LowerError::MissingValue(cas.addr))?;
-    let expected = *values
-        .get(&cas.expected)
+    let expected = values
+        .get(cas.expected)
         .ok_or(LowerError::MissingValue(cas.expected))?;
-    let new_value = *values
-        .get(&cas.new_value)
+    let new_value = values
+        .get(cas.new_value)
         .ok_or(LowerError::MissingValue(cas.new_value))?;
-    let loaded = value_reg(result);
+    let loaded = values.allocate(result)?;
 
     asm.mov_x(ATOMIC_CMPXCHG_EXPECTED_REG, expected);
     asm.mov_x(ATOMIC_CMPXCHG_NEW_REG, new_value);
-    values.insert(cas.expected, ATOMIC_CMPXCHG_EXPECTED_REG);
-    values.insert(cas.new_value, ATOMIC_CMPXCHG_NEW_REG);
     emit_rebase_addr(asm, addr);
     let retry = asm.create_label();
     let fail = asm.create_label();
@@ -3735,56 +3858,52 @@ fn lower_atomic_cmpxchg(
     asm.clrex();
     asm.bind_label(done);
 
-    values.insert(result, loaded);
     Ok(())
 }
 
 fn lower_atomic_xadd(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     xadd: &prisma_ir::AtomicXadd,
 ) -> Result<(), LowerError> {
     const NEW_VALUE: u8 = FLAG_ALIGN_LHS_REG;
     let result = stmt.result.ok_or(LowerError::MissingResult("AtomicXadd"))?;
-    let addr = *values
-        .get(&xadd.addr)
+    let addr = values
+        .get(xadd.addr)
         .ok_or(LowerError::MissingValue(xadd.addr))?;
-    let value = *values
-        .get(&xadd.value)
+    let value = values
+        .get(xadd.value)
         .ok_or(LowerError::MissingValue(xadd.value))?;
-    let old = value_reg(result);
+    let old = values.allocate(result)?;
 
     emit_rebase_addr(asm, addr);
     asm.mov_x(ATOMIC_RMW_SOURCE_REG, value);
-    values.insert(xadd.value, ATOMIC_RMW_SOURCE_REG);
     let retry = asm.create_label();
     asm.bind_label(retry);
     emit_atomic_load_acquire(asm, xadd.size, old, MEM_ADDR_SCRATCH);
     asm.add_x(NEW_VALUE, old, ATOMIC_RMW_SOURCE_REG);
     emit_atomic_store_release(asm, xadd.size, CAS_STATUS_REG, NEW_VALUE, MEM_ADDR_SCRATCH);
     asm.cbnz_x_label(CAS_STATUS_REG, retry);
-    values.insert(result, old);
     Ok(())
 }
 
 fn lower_atomic_xchg(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     xchg: &prisma_ir::AtomicXchg,
 ) -> Result<(), LowerError> {
     let result = stmt.result.ok_or(LowerError::MissingResult("AtomicXchg"))?;
-    let addr = *values
-        .get(&xchg.addr)
+    let addr = values
+        .get(xchg.addr)
         .ok_or(LowerError::MissingValue(xchg.addr))?;
-    let value = *values
-        .get(&xchg.value)
+    let value = values
+        .get(xchg.value)
         .ok_or(LowerError::MissingValue(xchg.value))?;
-    let old = value_reg(result);
+    let old = values.allocate(result)?;
 
     asm.mov_x(ATOMIC_RMW_SOURCE_REG, value);
-    values.insert(xchg.value, ATOMIC_RMW_SOURCE_REG);
     emit_rebase_addr(asm, addr);
     let retry = asm.create_label();
     asm.bind_label(retry);
@@ -3797,48 +3916,42 @@ fn lower_atomic_xchg(
         MEM_ADDR_SCRATCH,
     );
     asm.cbnz_x_label(CAS_STATUS_REG, retry);
-    values.insert(result, old);
     Ok(())
 }
 
 fn lower_atomic_cmpxchg_pair(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
-    values: &mut HashMap<Ref, u8>,
+    values: &mut ScalarRegisters,
     cas: &prisma_ir::AtomicCmpxchgPair,
 ) -> Result<(), LowerError> {
     let old_low_ref = stmt
         .result
         .ok_or(LowerError::MissingResult("AtomicCmpxchgPair"))?;
-    let addr = *values
-        .get(&cas.addr)
+    let addr = values
+        .get(cas.addr)
         .ok_or(LowerError::MissingValue(cas.addr))?;
-    let expected_low = *values
-        .get(&cas.expected_low)
+    let expected_low = values
+        .get(cas.expected_low)
         .ok_or(LowerError::MissingValue(cas.expected_low))?;
-    let expected_high = *values
-        .get(&cas.expected_high)
+    let expected_high = values
+        .get(cas.expected_high)
         .ok_or(LowerError::MissingValue(cas.expected_high))?;
-    let new_low = *values
-        .get(&cas.new_low)
+    let new_low = values
+        .get(cas.new_low)
         .ok_or(LowerError::MissingValue(cas.new_low))?;
-    let new_high = *values
-        .get(&cas.new_high)
+    let new_high = values
+        .get(cas.new_high)
         .ok_or(LowerError::MissingValue(cas.new_high))?;
-    let old_low = value_reg(old_low_ref);
-    let old_high = value_reg(cas.old_high);
+    let old_low = values.allocate(old_low_ref)?;
+    let old_high = values.allocate(cas.old_high)?;
 
-    // LDAXP writes both result registers before the comparisons. Preserve all
-    // four live inputs outside the cyclic scalar pool so allocator wrap cannot
-    // replace an expected or replacement operand with the observed value.
+    // Keep these copies private to the exclusive loop. Later IR statements
+    // still read the original SSA registers.
     asm.mov_x(ATOMIC_PAIR_EXPECTED_LOW_REG, expected_low);
     asm.mov_x(ATOMIC_PAIR_EXPECTED_HIGH_REG, expected_high);
     asm.mov_x(ATOMIC_PAIR_NEW_LOW_REG, new_low);
     asm.mov_x(ATOMIC_PAIR_NEW_HIGH_REG, new_high);
-    values.insert(cas.expected_low, ATOMIC_PAIR_EXPECTED_LOW_REG);
-    values.insert(cas.expected_high, ATOMIC_PAIR_EXPECTED_HIGH_REG);
-    values.insert(cas.new_low, ATOMIC_PAIR_NEW_LOW_REG);
-    values.insert(cas.new_high, ATOMIC_PAIR_NEW_HIGH_REG);
 
     emit_rebase_addr(asm, addr);
     let retry = asm.create_label();
@@ -3863,8 +3976,6 @@ fn lower_atomic_cmpxchg_pair(
     asm.clrex();
     asm.bind_label(done);
 
-    values.insert(old_low_ref, old_low);
-    values.insert(cas.old_high, old_high);
     Ok(())
 }
 
@@ -6186,7 +6297,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_cmpxchg_preserves_new_value_when_result_register_wraps_to_same_slot() {
+    fn atomic_cmpxchg_keeps_source_distinct_after_register_wrap() {
         let mut stmts = vec![
             Stmt::new(
                 Some(0),
@@ -6229,16 +6340,141 @@ mod tests {
             }),
         ));
 
-        assert_eq!(value_reg(0), value_reg(8), "test requires allocator wrap");
         let code = Lowerer::new().lower_function(&function(stmts)).unwrap();
         let preserve = mov_x(ATOMIC_CMPXCHG_NEW_REG, value_reg(0));
-        let load_old = ldaxr_x(value_reg(8), MEM_ADDR_SCRATCH);
+        let load_old = ldaxr_x(12, MEM_ADDR_SCRATCH);
         let preserve_index = code.iter().position(|word| *word == preserve).unwrap();
         let load_index = code.iter().position(|word| *word == load_old).unwrap();
         assert!(preserve_index < load_index);
         assert!(code.iter().any(|word| {
             *word == stlxr_x(CAS_STATUS_REG, ATOMIC_CMPXCHG_NEW_REG, MEM_ADDR_SCRATCH)
         }));
+    }
+
+    #[test]
+    fn scalar_register_wrap_preserves_live_operands() {
+        let func = function(vec![
+            Stmt::new(
+                Some(0),
+                Op::LoadReg(prisma_ir::LoadReg {
+                    reg: Gpr::Rcx,
+                    size: OpSize::I64,
+                }),
+            ),
+            Stmt::new(
+                Some(8),
+                Op::LoadReg(prisma_ir::LoadReg {
+                    reg: Gpr::Rdx,
+                    size: OpSize::I64,
+                }),
+            ),
+            Stmt::new(
+                Some(9),
+                Op::BinOp(prisma_ir::BinOp {
+                    op: BinOpKind::Or,
+                    lhs: 0,
+                    rhs: 8,
+                    size: OpSize::I64,
+                }),
+            ),
+            Stmt::new(
+                None,
+                Op::StoreReg(StoreReg {
+                    reg: Gpr::Rcx,
+                    value: 9,
+                    size: OpSize::I64,
+                }),
+            ),
+        ]);
+        let words = Lowerer::new().lower_function(&func).unwrap();
+        assert_eq!(
+            words,
+            [
+                ldr_x_unsigned(9, abi::K_STATE_PTR_REG, 8),
+                ldr_x_unsigned(10, abi::K_STATE_PTR_REG, 16),
+                crate::assembler::orr_x(11, 9, 10),
+                str_x_unsigned(11, abi::K_STATE_PTR_REG, 8),
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_register_pressure_is_reported_without_overwriting_values() {
+        let count = u32::try_from(VALUE_REGS.len()).unwrap();
+        let mut stmts = Vec::new();
+        for reference in 0..=count {
+            stmts.push(Stmt::new(
+                Some(reference),
+                Op::Constant(Constant {
+                    value: u64::from(reference),
+                    size: OpSize::I64,
+                }),
+            ));
+        }
+        for reference in 0..=count {
+            stmts.push(Stmt::new(
+                None,
+                Op::StoreReg(StoreReg {
+                    reg: Gpr::Rax,
+                    value: reference,
+                    size: OpSize::I64,
+                }),
+            ));
+        }
+        assert_eq!(
+            Lowerer::new().lower_function(&function(stmts)),
+            Err(LowerError::ScalarRegisterPressure(count))
+        );
+    }
+
+    #[test]
+    fn scalar_register_stays_reserved_across_blocks() {
+        let func = function_with_blocks(
+            vec![
+                BasicBlock {
+                    id: 0,
+                    stmts: vec![
+                        Stmt::new(
+                            Some(0),
+                            Op::LoadReg(prisma_ir::LoadReg {
+                                reg: Gpr::Rax,
+                                size: OpSize::I64,
+                            }),
+                        ),
+                        Stmt::new(None, Op::Jump(prisma_ir::Jump { target_block: 1 })),
+                    ],
+                },
+                BasicBlock {
+                    id: 1,
+                    stmts: vec![
+                        Stmt::new(
+                            Some(8),
+                            Op::LoadReg(prisma_ir::LoadReg {
+                                reg: Gpr::Rdx,
+                                size: OpSize::I64,
+                            }),
+                        ),
+                        Stmt::new(
+                            None,
+                            Op::StoreReg(StoreReg {
+                                reg: Gpr::Rcx,
+                                value: 0,
+                                size: OpSize::I64,
+                            }),
+                        ),
+                    ],
+                },
+            ],
+            0,
+        );
+        let code = Lowerer::new().lower_function(&func).unwrap();
+        assert_eq!(
+            &code[2..],
+            [
+                ldr_x_unsigned(10, abi::K_STATE_PTR_REG, 16),
+                str_x_unsigned(9, abi::K_STATE_PTR_REG, 8),
+            ]
+        );
     }
 
     #[test]
@@ -6283,7 +6519,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_xadd_preserves_source_when_result_register_wraps_to_same_slot() {
+    fn atomic_xadd_keeps_source_live_for_flags_after_register_wrap() {
         let mut stmts = vec![
             Stmt::new(
                 Some(0),
@@ -6337,12 +6573,11 @@ mod tests {
             ),
         ]);
 
-        assert_eq!(value_reg(0), value_reg(8), "test requires allocator wrap");
         let code = Lowerer::new().lower_function(&function(stmts)).unwrap();
         let preserve = mov_x(ATOMIC_RMW_SOURCE_REG, value_reg(0));
-        let load_old = ldaxr_x(value_reg(8), MEM_ADDR_SCRATCH);
-        let add_new = add_x(FLAG_ALIGN_LHS_REG, value_reg(8), ATOMIC_RMW_SOURCE_REG);
-        let flags = adds_x(ALU_FLAGS_TMP_REG, value_reg(8), ATOMIC_RMW_SOURCE_REG);
+        let load_old = ldaxr_x(11, MEM_ADDR_SCRATCH);
+        let add_new = add_x(FLAG_ALIGN_LHS_REG, 11, ATOMIC_RMW_SOURCE_REG);
+        let flags = adds_x(ALU_FLAGS_TMP_REG, 11, value_reg(0));
         let preserve_index = code.iter().position(|word| *word == preserve).unwrap();
         let load_index = code.iter().position(|word| *word == load_old).unwrap();
         assert!(
@@ -6357,7 +6592,7 @@ mod tests {
     }
 
     #[test]
-    fn atomic_xchg_i8_preserves_source_before_exclusive_load_when_registers_alias() {
+    fn atomic_xchg_i8_keeps_source_distinct_after_register_wrap() {
         let mut stmts = vec![
             Stmt::new(
                 Some(0),
@@ -6392,10 +6627,9 @@ mod tests {
             }),
         ));
 
-        assert_eq!(value_reg(0), value_reg(8), "test requires allocator wrap");
         let code = Lowerer::new().lower_function(&function(stmts)).unwrap();
         let preserve = mov_x(ATOMIC_RMW_SOURCE_REG, value_reg(0));
-        let load_old = crate::assembler::ldaxrb(value_reg(8), MEM_ADDR_SCRATCH);
+        let load_old = crate::assembler::ldaxrb(11, MEM_ADDR_SCRATCH);
         let store_new =
             crate::assembler::stlxrb(CAS_STATUS_REG, ATOMIC_RMW_SOURCE_REG, MEM_ADDR_SCRATCH);
         let retry = crate::assembler::cbnz_x(CAS_STATUS_REG, -8);
@@ -6572,11 +6806,10 @@ mod tests {
             ),
         ]);
 
-        assert_eq!(value_reg(1), value_reg(9), "test requires allocator wrap");
         let code = Lowerer::new().lower_function(&function(stmts)).unwrap();
         let load_index = code
             .iter()
-            .position(|word| *word == ldaxp_x(value_reg(8), value_reg(9), MEM_ADDR_SCRATCH))
+            .position(|word| *word == ldaxp_x(16, 17, MEM_ADDR_SCRATCH))
             .unwrap();
         for preserve in [
             mov_x(ATOMIC_PAIR_EXPECTED_LOW_REG, value_reg(2)),
@@ -6596,7 +6829,7 @@ mod tests {
             MEM_ADDR_SCRATCH,
         )));
         assert!(code.contains(&str_x_unsigned(
-            ATOMIC_PAIR_NEW_LOW_REG,
+            value_reg(1),
             abi::K_STATE_PTR_REG,
             gpr_offset_bytes(Gpr::Rbx),
         )));
