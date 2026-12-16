@@ -5,6 +5,10 @@ el hilo desde aqui. Complementa
 [HANDOFF-migration-2026-08-17.md](HANDOFF-migration-2026-08-17.md), que sigue
 vigente para el contexto tecnico de `F3-WN-019`.
 
+**Actualización del 15 de diciembre** · Consultar primero el
+[plan de cierre y las pruebas actuales](PLAN-cierre-2026-12-15.md).
+Las cifras anteriores a esa fecha son cortes históricos.
+
 ## 1. Decisiones de Danny (2026-11-23)
 
 1. **`AGENTS.md` es la fuente autoritativa de las reglas operativas.**
