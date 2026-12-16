@@ -876,7 +876,7 @@ impl Lowerer {
 
         let mut values = ScalarRegisters::new(&block_order)?;
         for block in block_order {
-            let mut nzcv_live = false;
+            let mut nzcv_live = NzcvState::Stale;
             let label = labels
                 .get(&block.id)
                 .copied()
@@ -928,7 +928,7 @@ fn lower_stmt(
     vec_values: &mut HashMap<Ref, (u8, u8)>,
     constants: &mut HashMap<Ref, u64>,
     flags: &mut HashSet<Ref>,
-    nzcv_live: &mut bool,
+    nzcv_live: &mut NzcvState,
     exit: ExitAbi,
 ) -> Result<(), LowerError> {
     match &stmt.op {
@@ -1055,7 +1055,7 @@ fn lower_stmt(
                 emit_restore_after_helper_call(asm);
                 lower_store_rflags(asm, 0);
             }
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::IntToFpScalar(convert) => {
             lower_int_to_fp_scalar(stmt, asm, values, vec_values, convert)?;
@@ -1111,19 +1111,19 @@ fn lower_stmt(
         }
         Op::Compare(compare) => {
             lower_compare(stmt, asm, values, compare)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::CmpFlags(cmp) => {
             lower_cmp_flags(stmt, asm, values, flags, cmp)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::AluFlags(alu) => {
             lower_alu_flags(asm, values, alu)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::AluFlagsPreserveCarry(alu) => {
             lower_alu_flags_preserve_carry(asm, values, alu)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::StoreMem(store) => {
             let addr = values
@@ -1156,19 +1156,19 @@ fn lower_stmt(
         }
         Op::AtomicCmpxchg(cas) => {
             lower_atomic_cmpxchg(stmt, asm, values, cas)?;
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::AtomicXchg(xchg) => {
             lower_atomic_xchg(stmt, asm, values, xchg)?;
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::AtomicXadd(xadd) => {
             lower_atomic_xadd(stmt, asm, values, xadd)?;
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::AtomicCmpxchgPair(cas) => {
             lower_atomic_cmpxchg_pair(stmt, asm, values, cas)?;
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::LoadSegBase(seg) => {
             lower_load_seg_base(stmt, asm, values, seg)?;
@@ -1235,20 +1235,24 @@ fn lower_stmt(
             }
         },
         Op::GuestPc(guest_pc) => {
+            // A comparison used to implement SETcc or CMOVcc is local to that instruction.
+            if matches!(nzcv_live, NzcvState::Local) {
+                *nzcv_live = NzcvState::Stale;
+            }
             emit_u64_constant(asm, GUEST_PC_SCRATCH_REG, guest_pc.pc);
             asm.str_x_unsigned(GUEST_PC_SCRATCH_REG, abi::K_STATE_PTR_REG, NEXT_PC_OFFSET);
         }
         Op::WriteFlags(write_flags) => {
             lower_write_flags(asm, values, flags, write_flags, stmt)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::WriteFlagsPopcnt(popcnt) => {
             lower_write_flags_popcnt(asm, values, popcnt)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::WriteFlagsCountZero(count_zero) => {
             lower_write_flags_count_zero(asm, values, count_zero)?;
-            *nzcv_live = true;
+            *nzcv_live = NzcvState::Local;
         }
         Op::ReadFlag(flag_read) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("ReadFlag"))?;
@@ -1284,7 +1288,7 @@ fn lower_stmt(
                 .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             lower_store_carry(asm, value);
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::LoadRflags(_) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadRflags"))?;
@@ -1296,7 +1300,7 @@ fn lower_stmt(
                 .get(store.value)
                 .ok_or(LowerError::MissingValue(store.value))?;
             lower_store_rflags(asm, value);
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::StoreRflagsFromNzcv(store) => {
             let pf = if let Some(r) = store.pf {
@@ -1310,6 +1314,12 @@ fn lower_stmt(
                 None
             };
             lower_store_rflags_from_nzcv(asm, store.carry, pf, af);
+            // ARM HI/LS require C = !CF. Only a published subtraction guarantees this.
+            if store.carry == RflagsCarryMode::InvertArmCarry {
+                *nzcv_live = NzcvState::Published;
+            } else {
+                *nzcv_live = NzcvState::Stale;
+            }
         }
         Op::StoreRflagsFromBits(store) => {
             let pf = if let Some(r) = store.pf {
@@ -1332,7 +1342,7 @@ fn lower_stmt(
                 .get(store.of)
                 .ok_or(LowerError::MissingValue(store.of))?;
             lower_store_rflags_from_bits(asm, pf, af, zf, sf, of);
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::Lzcnt(lzcnt) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("Lzcnt"))?;
@@ -1489,7 +1499,7 @@ fn lower_stmt(
                 true,
                 exit,
             );
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         Op::RepStos(rep) => {
             lower_rep_string(
@@ -1501,7 +1511,7 @@ fn lower_stmt(
                 false,
                 exit,
             );
-            *nzcv_live = false;
+            *nzcv_live = NzcvState::Stale;
         }
         _ => return Err(LowerError::UnsupportedOp("unsupported")),
     }
@@ -2228,10 +2238,16 @@ fn lower_alu_flags_preserve_carry(
     Ok(())
 }
 
-fn ensure_nzcv_live(asm: &mut Arm64Assembler, nzcv_live: &mut bool) {
-    if !*nzcv_live {
+enum NzcvState {
+    Stale,
+    Local,
+    Published,
+}
+
+fn ensure_nzcv_live(asm: &mut Arm64Assembler, nzcv_live: &mut NzcvState) {
+    if matches!(nzcv_live, NzcvState::Stale) {
         lower_restore_nzcv_from_rflags(asm);
-        *nzcv_live = true;
+        *nzcv_live = NzcvState::Published;
     }
 }
 
@@ -7318,6 +7334,70 @@ mod tests {
             .windows(restore.len())
             .any(|window| window == restore.as_slice()));
         assert!(code.contains(&cmp_x(value_reg(0), value_reg(1))));
+    }
+
+    #[test]
+    fn fused_ja_reloads_unpublished_or_non_inverted_carry() {
+        for (carry, must_restore) in [
+            (None, true),
+            (Some(RflagsCarryMode::ArmCarry), true),
+            (Some(RflagsCarryMode::Preserve), true),
+            (Some(RflagsCarryMode::Clear), true),
+            (Some(RflagsCarryMode::InvertArmCarry), false),
+        ] {
+            let mut stmts = vec![
+                Stmt::new(
+                    Some(0),
+                    Op::Constant(Constant {
+                        value: 1,
+                        size: OpSize::I64,
+                    }),
+                ),
+                Stmt::new(
+                    Some(1),
+                    Op::Constant(Constant {
+                        value: 2,
+                        size: OpSize::I64,
+                    }),
+                ),
+                Stmt::new(
+                    Some(2),
+                    Op::CmpFlags(CmpFlags {
+                        lhs: 0,
+                        rhs: 1,
+                        size: OpSize::I64,
+                    }),
+                ),
+            ];
+            if let Some(carry) = carry {
+                stmts.push(Stmt::new(
+                    None,
+                    Op::StoreRflagsFromNzcv(StoreRflagsFromNzcv {
+                        carry,
+                        pf: None,
+                        af: None,
+                    }),
+                ));
+            }
+            stmts.push(Stmt::new(None, Op::GuestPc(GuestPc { pc: 2 })));
+            stmts.push(Stmt::new(
+                None,
+                Op::CondJumpRel(CondJumpRel {
+                    cc: CondCode::Ugt,
+                    target_guest_pc: 8,
+                    fallthrough_guest_pc: 4,
+                }),
+            ));
+            let code = Lowerer::new()
+                .with_branch_exits()
+                .lower_function(&function(stmts))
+                .unwrap();
+            let restore = restore_nzcv_from_rflags_words();
+            let restored = code
+                .windows(restore.len())
+                .any(|window| window == restore.as_slice());
+            assert_eq!(restored, must_restore, "{carry:?}");
+        }
     }
 
     #[test]

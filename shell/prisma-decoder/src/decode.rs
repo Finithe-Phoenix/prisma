@@ -4497,6 +4497,7 @@ fn decode_group3(
                         size,
                     }),
                 ));
+                push_alu_flags(stmts, BinOpKind::Sub, zero_ref, value_ref, size);
                 Ok(2)
             } else {
                 let (addr_ref, used) =
@@ -4532,6 +4533,7 @@ fn decode_group3(
                         size,
                     }),
                 ));
+                push_alu_flags(stmts, BinOpKind::Sub, zero_ref, value_ref, size);
                 Ok(1 + used)
             }
         }
@@ -8363,6 +8365,8 @@ fn decode_popcnt(
         None,
         Op::WriteFlagsPopcnt(prisma_ir::WriteFlagsPopcnt { src, size }),
     ));
+    let clear = push_constant_ref(stmts, 0, OpSize::I64);
+    push_store_rflags_from_nzcv(stmts, RflagsCarryMode::Clear, Some(clear), Some(clear));
     Ok(1 + used)
 }
 
@@ -8414,6 +8418,7 @@ fn decode_lzcnt(
         None,
         Op::WriteFlagsCountZero(prisma_ir::WriteFlagsCountZero { src, result, size }),
     ));
+    push_store_rflags_from_nzcv(stmts, RflagsCarryMode::ArmCarry, None, None);
     Ok(1 + used)
 }
 
@@ -8465,6 +8470,7 @@ fn decode_tzcnt(
         None,
         Op::WriteFlagsCountZero(prisma_ir::WriteFlagsCountZero { src, result, size }),
     ));
+    push_store_rflags_from_nzcv(stmts, RflagsCarryMode::ArmCarry, None, None);
     Ok(1 + used)
 }
 
@@ -15958,6 +15964,21 @@ mod tests {
                         size: OpSize::I64,
                     }),
                 ),
+                Stmt::new(
+                    Some(4),
+                    Op::Constant(Constant {
+                        value: 0,
+                        size: OpSize::I64
+                    })
+                ),
+                Stmt::new(
+                    None,
+                    Op::StoreRflagsFromNzcv(StoreRflagsFromNzcv {
+                        carry: RflagsCarryMode::Clear,
+                        pf: Some(4),
+                        af: Some(4),
+                    })
+                ),
             ]
         );
     }
@@ -15966,9 +15987,10 @@ mod tests {
     fn decode_lzcnt_tzcnt_write_exact_count_zero_flags() {
         let lzcnt = decode_one(b"\xF3\x48\x0F\xBD\xC1", 0).unwrap();
         assert_eq!(lzcnt.bytes_consumed, 5);
+        assert_rflags_publish(&lzcnt.stmts, RflagsCarryMode::ArmCarry);
         assert!(matches!(lzcnt.stmts[1].op, Op::Lzcnt(_)));
         assert_eq!(
-            lzcnt.stmts.last().unwrap(),
+            &lzcnt.stmts[3],
             &Stmt::new(
                 None,
                 Op::WriteFlagsCountZero(prisma_ir::WriteFlagsCountZero {
@@ -15981,9 +16003,10 @@ mod tests {
 
         let tzcnt = decode_one(b"\xF3\x48\x0F\xBC\xC1", 0).unwrap();
         assert_eq!(tzcnt.bytes_consumed, 5);
+        assert_rflags_publish(&tzcnt.stmts, RflagsCarryMode::ArmCarry);
         assert!(matches!(tzcnt.stmts[1].op, Op::Tzcnt(_)));
         assert_eq!(
-            tzcnt.stmts.last().unwrap(),
+            &tzcnt.stmts[3],
             &Stmt::new(
                 None,
                 Op::WriteFlagsCountZero(prisma_ir::WriteFlagsCountZero {
@@ -17494,10 +17517,18 @@ mod tests {
 
         let d = decode_one(b"\x48\xF7\x18\x10", 0).unwrap();
         assert!(d.bytes_consumed >= 2);
-        assert!(matches!(d.stmts.last().unwrap().op, Op::StoreMem(_)));
+        assert_rflags_publish(&d.stmts, RflagsCarryMode::InvertArmCarry);
+        assert!(matches!(
+            without_flag_side_effects(&d.stmts).last().unwrap().op,
+            Op::StoreMem(_)
+        ));
 
         let d = decode_one(b"\xF7\x18\x10", 0).unwrap();
-        assert!(matches!(d.stmts.last().unwrap().op, Op::StoreMem(_)));
+        assert_rflags_publish(&d.stmts, RflagsCarryMode::InvertArmCarry);
+        assert!(matches!(
+            without_flag_side_effects(&d.stmts).last().unwrap().op,
+            Op::StoreMem(_)
+        ));
     }
 
     #[test]
@@ -17676,9 +17707,10 @@ mod tests {
     fn decode_group3_neg_byte() {
         // F6 /3: NEG r/m8 -> dst = 0 - dst
         let d = decode_one(b"\xF6\xD8", 0).unwrap();
+        assert_rflags_publish(&d.stmts, RflagsCarryMode::InvertArmCarry);
         assert_eq!(d.bytes_consumed, 2);
         assert_eq!(
-            d.stmts,
+            without_flag_side_effects(&d.stmts),
             vec![
                 Stmt::new(
                     Some(0),
@@ -18404,9 +18436,10 @@ mod tests {
     #[test]
     fn decode_group3_neg_rexw() {
         let d = decode_one(b"\x48\xF7\xD8", 0).unwrap();
+        assert_rflags_publish(&d.stmts, RflagsCarryMode::InvertArmCarry);
         assert_eq!(d.bytes_consumed, 3);
         assert!(matches!(
-            d.stmts.last().unwrap().op,
+            d.stmts[3].op,
             Op::StoreReg(StoreReg {
                 size: OpSize::I64,
                 ..

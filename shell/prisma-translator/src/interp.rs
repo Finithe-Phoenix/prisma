@@ -146,7 +146,7 @@ fn flags_from_rflags(rflags: u64) -> Flags {
     Flags {
         n: rflags & (1 << 7) != 0,
         z: rflags & (1 << 6) != 0,
-        c: rflags & 1 != 0,
+        c: rflags & 1 == 0, // ARM unsigned conditions use C = !CF.
         v: rflags & (1 << 11) != 0,
     }
 }
@@ -970,6 +970,45 @@ pub fn interpret_block(stmts: &[Stmt], regs: &mut GuestRegs) -> BlockOutcome {
                     vals.insert(d, mask(get(&vals, t.value), t.to_size));
                 }
             }
+            Op::Popcnt(op) => {
+                if let Some(d) = stmt.result {
+                    vals.insert(
+                        d,
+                        u64::from(mask(get(&vals, op.value), op.size).count_ones()),
+                    );
+                }
+            }
+            Op::Lzcnt(op) => {
+                if let Some(d) = stmt.result {
+                    let value = mask(get(&vals, op.value), op.size);
+                    let count = value.leading_zeros() - (64 - op.size.bit_width());
+                    vals.insert(d, u64::from(count));
+                }
+            }
+            Op::Tzcnt(op) => {
+                if let Some(d) = stmt.result {
+                    let value = mask(get(&vals, op.value), op.size);
+                    vals.insert(
+                        d,
+                        u64::from(value.trailing_zeros().min(op.size.bit_width())),
+                    );
+                }
+            }
+            Op::WriteFlagsPopcnt(op) => {
+                flags = Flags {
+                    z: mask(get(&vals, op.src), op.size) == 0,
+                    ..Flags::default()
+                };
+                nzcv_live = true;
+            }
+            Op::WriteFlagsCountZero(op) => {
+                flags = Flags {
+                    c: mask(get(&vals, op.src), op.size) == 0,
+                    z: mask(get(&vals, op.result), op.size) == 0,
+                    ..Flags::default()
+                };
+                nzcv_live = true;
+            }
             Op::Compare(c) => {
                 if let Some(d) = stmt.result {
                     let f = sub_flags(get(&vals, c.lhs), get(&vals, c.rhs), c.size);
@@ -1041,13 +1080,16 @@ pub fn interpret_block(stmts: &[Stmt], regs: &mut GuestRegs) -> BlockOutcome {
                 store_rflags(regs, get(&vals, s.value));
                 nzcv_live = false;
             }
-            Op::StoreRflagsFromNzcv(s) => store_rflags_from_flags(
-                regs,
-                flags,
-                s.carry,
-                s.pf.map(|r| get(&vals, r)),
-                s.af.map(|r| get(&vals, r)),
-            ),
+            Op::StoreRflagsFromNzcv(s) => {
+                store_rflags_from_flags(
+                    regs,
+                    flags,
+                    s.carry,
+                    s.pf.map(|r| get(&vals, r)),
+                    s.af.map(|r| get(&vals, r)),
+                );
+                nzcv_live = false;
+            }
             Op::StoreRflagsFromBits(s) => {
                 store_rflags_from_bits(
                     regs,
@@ -1059,10 +1101,8 @@ pub fn interpret_block(stmts: &[Stmt], regs: &mut GuestRegs) -> BlockOutcome {
                 );
                 nzcv_live = false;
             }
-            // Fused blocks publish the precise x86 PC before every decoded
-            // instruction for exception recovery. The marker has no guest
-            // architectural effect in the reference interpreter.
-            Op::GuestPc(_) => {}
+            // Only persisted guest flags survive an instruction boundary.
+            Op::GuestPc(_) => nzcv_live = false,
             Op::Select(s) => {
                 if !nzcv_live {
                     flags = flags_from_rflags(regs.rflags);
@@ -1139,6 +1179,61 @@ mod tests {
     }
 
     #[test]
+    fn add_then_ja_uses_guest_carry_in_fused_and_split_blocks() {
+        let add = decode_one(b"\x00\xc8", 0).unwrap(); // add al, cl
+        let ja = prisma_decoder::decode_one_at(b"\x77\x04", 0, 2).unwrap();
+        let mut fused = add.stmts.clone();
+        fused.push(Stmt::new(None, Op::GuestPc(GuestPc { pc: 2 })));
+        fused.extend(ja.stmts.clone());
+        for (al, target) in [(1, 8), (254, 4), (255, 4)] {
+            let mut regs = GuestRegs::default();
+            regs.gpr[Gpr::Rax as usize] = al;
+            regs.gpr[Gpr::Rcx as usize] = 2;
+            let mut split = regs.clone();
+            assert_eq!(
+                interpret_block(&fused, &mut regs),
+                BlockOutcome::Branch(target)
+            );
+            assert_eq!(
+                interpret_block(&add.stmts, &mut split),
+                BlockOutcome::Fallthrough
+            );
+            assert_eq!(
+                interpret_block(&ja.stmts, &mut split),
+                BlockOutcome::Branch(target)
+            );
+        }
+    }
+
+    #[test]
+    fn count_instructions_publish_guest_flags_even_for_zero_input() {
+        for (opcode, input, result, flags) in [
+            (0xb8, 0, 0, 0x40),
+            (0xb8, 0x81, 2, 0),
+            (0xbd, 0, 32, 1),
+            (0xbd, 1 << 31, 0, 0x40),
+            (0xbc, 0, 32, 1),
+            (0xbc, 1, 0, 0x40),
+        ] {
+            let decoded = decode_one(&[0xf3, 0x0f, opcode, 0xc1], 0).unwrap();
+            let mut regs = GuestRegs {
+                rflags: 0x8d5,
+                cf: 1,
+                ..GuestRegs::default()
+            };
+            regs.gpr[Gpr::Rcx as usize] = input | (1 << 32);
+            assert_eq!(
+                interpret_block(&decoded.stmts, &mut regs),
+                BlockOutcome::Fallthrough
+            );
+            assert_eq!(regs.gpr[Gpr::Rax as usize], result);
+            let defined = if opcode == 0xb8 { 0x8d5 } else { 0x41 };
+            assert_eq!(regs.rflags & defined, flags);
+            assert_eq!(regs.cf, flags & 1);
+        }
+    }
+
+    #[test]
     fn decoded_bts_register_sets_the_bit_and_preserves_old_bit_in_carry() {
         let decoded = decode_one(b"\x48\x0F\xAB\xD1", 0).expect("decode bts rcx, rdx");
         let mut regs = GuestRegs::default();
@@ -1179,8 +1274,8 @@ mod tests {
         let decoded = decode_one(b"\xF2\x0F\x70\xC0\x00", 0).expect("decode pshuflw xmm0, xmm0, 0");
         let mut regs = GuestRegs::default();
         regs.xmm[0] = vec_bytes(&[
-            0x00, 0x01, 0x10, 0x11, 0x20, 0x21, 0x30, 0x31, 0x40, 0x41, 0x50, 0x51, 0x60,
-            0x61, 0x70, 0x71,
+            0x00, 0x01, 0x10, 0x11, 0x20, 0x21, 0x30, 0x31, 0x40, 0x41, 0x50, 0x51, 0x60, 0x61,
+            0x70, 0x71,
         ]);
         assert_eq!(
             interpret_block(&decoded.stmts, &mut regs),
@@ -1189,8 +1284,8 @@ mod tests {
         assert_eq!(
             regs.xmm[0],
             vec_bytes(&[
-                0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x40, 0x41, 0x50, 0x51,
-                0x60, 0x61, 0x70, 0x71,
+                0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x40, 0x41, 0x50, 0x51, 0x60, 0x61,
+                0x70, 0x71,
             ])
         );
     }
