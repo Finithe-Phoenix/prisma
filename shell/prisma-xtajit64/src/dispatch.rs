@@ -1,6 +1,6 @@
 #[cfg(not(all(windows, target_arch = "arm64ec")))]
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::fmt;
 #[cfg(any(test, target_arch = "arm64ec"))]
 use std::sync::atomic::AtomicU64;
@@ -414,7 +414,9 @@ impl Default for DispatchLimits {
             // dispatch can retain its translator/cache without weakening
             // shutdown responsiveness.
             max_blocks: 1_000_000,
-            max_fetch_bytes: 4_096,
+            // An x86 instruction cannot exceed 15 bytes. Avoid a page-sized
+            // ReadProcessMemory allocation for every single-instruction step.
+            max_fetch_bytes: 15,
             // Keep fusion deliberately shallow while the exact GuestPc state
             // barrier is validated against the Go runtime under Wine.
             max_instructions_per_block: 1,
@@ -2243,6 +2245,8 @@ pub(super) fn take_morestack_events(
 #[cfg(any(test, target_arch = "arm64ec"))]
 #[derive(Debug)]
 struct JitCache {
+    // Keep executable mappings in the linear owner. Index only stable slots.
+    slots: BTreeMap<u64, usize>,
     buffers: Vec<(u64, Vec<u8>, prisma_runtime::jit_memory::ExecBuffer)>,
     bytes: usize,
     recent_rips: [u64; RECENT_JIT_RIP_COUNT],
@@ -2254,6 +2258,7 @@ struct JitCache {
 impl Default for JitCache {
     fn default() -> Self {
         Self {
+            slots: BTreeMap::new(),
             buffers: Vec::new(),
             bytes: 0,
             recent_rips: [0; RECENT_JIT_RIP_COUNT],
@@ -2290,9 +2295,9 @@ impl JitCache {
     }
 
     fn get(&self, guest_rip: u64, code: &[u8]) -> Option<&prisma_runtime::jit_memory::ExecBuffer> {
-        self.buffers.iter().find_map(|(rip, cached, buffer)| {
-            (*rip == guest_rip && exact_jit_code_match(cached, code)).then_some(buffer)
-        })
+        let index = *self.slots.get(&guest_rip)?;
+        let (rip, cached, buffer) = &self.buffers[index];
+        (*rip == guest_rip && exact_jit_code_match(cached, code)).then_some(buffer)
     }
 
     fn checked_total(&self, capacity: usize) -> Result<usize, ExecError> {
@@ -2367,17 +2372,15 @@ impl PrismaExecutor {
             drop(code);
             return Ok(entry);
         }
-        let stale = cache
-            .buffers
-            .iter()
-            .position(|(rip, _, _)| *rip == guest_rip)
-            .map(|index| cache.buffers.swap_remove(index));
-        if let Some((_, _, stale_buffer)) = &stale {
-            cache.bytes = cache.bytes.saturating_sub(stale_buffer.capacity());
+        let slot = cache.slots.get(&guest_rip).copied();
+        let previous_total = cache.bytes;
+        if let Some(index) = slot {
+            cache.bytes -= cache.buffers[index].2.capacity();
         }
         let new_total = match cache.checked_total(buffer.capacity()) {
             Ok(new_total) => new_total,
             Err(error) => {
+                cache.bytes = previous_total;
                 drop(cache);
                 drop(buffer);
                 drop(code);
@@ -2385,8 +2388,16 @@ impl PrismaExecutor {
             }
         };
         let entry = buffer.as_ptr();
+        let candidate = (guest_rip, code, buffer);
+        let stale = if let Some(index) = slot {
+            Some(std::mem::replace(&mut cache.buffers[index], candidate))
+        } else {
+            let index = cache.buffers.len();
+            cache.buffers.push(candidate);
+            cache.slots.insert(guest_rip, index);
+            None
+        };
         cache.bytes = new_total;
-        cache.buffers.push((guest_rip, code, buffer));
         drop(cache);
         drop(stale);
         Ok(entry)
@@ -2609,7 +2620,7 @@ struct CachedDispatchTranslation {
 #[derive(Debug, Default)]
 struct DispatchTranslationCache {
     entries: BTreeMap<u64, CachedDispatchTranslation>,
-    insertion_order: VecDeque<(u64, u64)>,
+    insertion_order: BTreeMap<u64, u64>,
     bytes: usize,
     next_generation: u64,
 }
@@ -2630,6 +2641,9 @@ impl DispatchTranslationCache {
         }
 
         if let Some(previous) = self.entries.remove(&rip) {
+            // A self-modifying instruction can be replaced indefinitely
+            // without reaching the byte or entry budget.
+            self.insertion_order.remove(&previous.generation);
             self.bytes = self.bytes.saturating_sub(previous.bytes);
         }
         self.next_generation = self.next_generation.wrapping_add(1);
@@ -2643,7 +2657,7 @@ impl DispatchTranslationCache {
                 generation,
             },
         );
-        self.insertion_order.push_back((rip, generation));
+        self.insertion_order.insert(generation, rip);
         self.bytes = self.bytes.saturating_add(entry_bytes);
         self.evict_to_limits();
     }
@@ -2652,7 +2666,7 @@ impl DispatchTranslationCache {
         while self.entries.len() > MAX_DISPATCH_CACHE_ENTRIES
             || self.bytes > MAX_DISPATCH_CACHE_BYTES
         {
-            let Some((rip, generation)) = self.insertion_order.pop_front() else {
+            let Some((generation, rip)) = self.insertion_order.pop_first() else {
                 self.clear();
                 break;
             };
@@ -3232,6 +3246,25 @@ mod tests {
         drop(cache);
         assert_eq!(entry_count, 32);
         assert_eq!(bytes, summed_capacity);
+    }
+
+    #[test]
+    fn jit_replacement_preserves_slots_and_rejects_old_code() {
+        let executor = PrismaExecutor::default();
+        for value in [3_u8, 1, 4, 2, 5] {
+            let rip = if value == 5 { 1 } else { u64::from(value) };
+            let mut buffer = prisma_runtime::jit_memory::ExecBuffer::alloc(1).unwrap();
+            assert!(buffer.write(&[value]));
+            executor.publish_entry(rip, vec![value], buffer).unwrap();
+        }
+        assert!(executor.cached_entry(1, &[1]).is_none());
+        assert!(executor.cached_entry(1, &[5]).is_some());
+        for value in 2_u8..=4 {
+            assert!(executor.cached_entry(u64::from(value), &[value]).is_some());
+        }
+        let cache = executor.cache.lock().unwrap();
+        assert_eq!(cache.slots.len(), 4);
+        assert_eq!(cache.buffers.len(), 4);
     }
 
     #[test]
@@ -4106,6 +4139,7 @@ mod tests {
 
     #[test]
     fn default_wine_dispatch_keeps_exact_guest_instruction_boundaries() {
+        assert_eq!(DispatchLimits::default().max_fetch_bytes, 15);
         assert_eq!(DispatchLimits::default().max_blocks, 1_000_000);
         assert_eq!(DispatchLimits::default().max_instructions_per_block, 1);
     }
@@ -4230,6 +4264,28 @@ mod tests {
             [0xb8, 0x2b, 0, 0, 0]
         );
         drop(cache);
+    }
+
+    #[test]
+    fn repeated_rewrites_keep_only_live_eviction_records() {
+        let mut cache = DispatchTranslationCache::default();
+        let mut translator = Translator::for_dispatch();
+        let source = [0x48, 0x89, 0xd8];
+        let block = translate_dispatch_block(&mut translator, 0x1000, &source, 1).unwrap();
+        for _ in 0..1000 {
+            cache.insert(0x1000, &source, &block);
+        }
+        assert_eq!(cache.insertion_order.len(), 1);
+        assert_eq!(cache.bytes, source.len() + block.code.len());
+        cache.insert(0x2000, &source, &block);
+        cache.insert(0x1000, &source, &block);
+        cache.bytes = MAX_DISPATCH_CACHE_BYTES + 1;
+        cache.evict_to_limits();
+        assert!(cache.get(0x2000, &source).is_none());
+        assert!(cache.get(0x1000, &source).is_some());
+        cache.clear();
+        assert!(cache.insertion_order.is_empty());
+        assert_eq!(cache.bytes, 0);
     }
 
     #[test]
