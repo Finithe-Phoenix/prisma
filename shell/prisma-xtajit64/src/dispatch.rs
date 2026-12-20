@@ -2913,7 +2913,12 @@ fn translate_dispatch_block(
     bytes: &[u8],
     max_instructions: usize,
 ) -> Result<BlockTranslation, TranslateError> {
-    if max_instructions == 1 {
+    // Wine's x64 ntdll stubs select SYSCALL or INT 2E at runtime. Both
+    // take two bytes and use the same Win64 service table and argument ABI.
+    // Normalize only here so the cache still checks the original guest bytes.
+    let int_2e = bytes.starts_with(&[0xcd, 0x2e]);
+    if max_instructions == 1 || int_2e {
+        let bytes = if int_2e { &[0x0f, 0x05][..] } else { bytes };
         let (translation, ended_at_terminator) =
             translator.translate_dispatch_instruction(rip, bytes)?;
         return Ok(BlockTranslation {
@@ -4142,6 +4147,24 @@ mod tests {
         assert_eq!(DispatchLimits::default().max_fetch_bytes, 15);
         assert_eq!(DispatchLimits::default().max_blocks, 1_000_000);
         assert_eq!(DispatchLimits::default().max_instructions_per_block, 1);
+    }
+
+    #[test]
+    fn wine_int_2e_uses_syscall_exit_and_stops_before_ret() {
+        let mut translator = Translator::for_dispatch();
+        let rip = 0x1000;
+        let syscall = translate_dispatch_block(&mut translator, rip, &[0x0f, 0x05], 1).unwrap();
+        for limit in [1, 4] {
+            let fallback =
+                translate_dispatch_block(&mut translator, rip, &[0xcd, 0x2e, 0xc3], limit).unwrap();
+            assert_eq!(fallback.code, syscall.code);
+            assert_eq!(fallback.guest_bytes, 2);
+            assert_eq!(fallback.instruction_count, 1);
+            assert!(fallback.ended_at_terminator);
+        }
+        let trap = translate_dispatch_block(&mut translator, rip, &[0xcd, 0x80], 1).unwrap();
+        assert_ne!(trap.code, syscall.code);
+        assert!(translate_dispatch_block(&mut translator, rip, &[0xcd], 1).is_err());
     }
 
     #[test]
