@@ -1567,22 +1567,30 @@ const KSTATE_CPUID_VENDOR_EDX: u64 = 0x4965_6E69;
 const KSTATE_CPUID_VENDOR_ECX: u64 = 0x6C65_746E;
 const KSTATE_CPUID_LEAF1_EAX: u64 = 0x0002_06A7;
 const KSTATE_CPUID_LEAF1_EBX: u64 = 0x0000_0800;
-const KSTATE_CPUID_LEAF1_ECX: u64 = (1u64 << 0)
+const BASE_LEAF1_ECX: u64 = (1u64 << 0)
     | (1u64 << 1)
     | (1u64 << 9)
-    | (1u64 << 12)
     | (1u64 << 13)
     | (1u64 << 19)
     | (1u64 << 20)
     | (1u64 << 22)
-    | (1u64 << 23)
-    | (1u64 << 27)
-    | (1u64 << 28)
-    | (1u64 << 29);
+    | (1u64 << 23);
+
+// Wine's ARM64EC context preserves XMM registers only. Advertising AVX
+// selects YMM paths in guest libraries even for ordinary memory copies.
+const fn guest_vector_features(arm64ec: bool) -> (u64, u64) {
+    if arm64ec {
+        (BASE_LEAF1_ECX, 0x3)
+    } else {
+        let fma_osxsave_avx_f16c = (1 << 12) | (1 << 27) | (1 << 28) | (1 << 29);
+        (BASE_LEAF1_ECX | fma_osxsave_avx_f16c, 0x7)
+    }
+}
+const KSTATE_CPUID_LEAF1_ECX: u64 = guest_vector_features(cfg!(target_arch = "arm64ec")).0;
 const KSTATE_CPUID_LEAF1_EDX: u64 =
     (1u64 << 0) | (1u64 << 4) | (1u64 << 8) | (1u64 << 15) | (1u64 << 25) | (1u64 << 26);
 const KSTATE_CPUID_LEAF7_EBX: u64 = (1u64 << 3) | (1u64 << 8);
-const KSTATE_XCR0_EAX: u64 = 0x7;
+const KSTATE_XCR0_EAX: u64 = guest_vector_features(cfg!(target_arch = "arm64ec")).1;
 
 fn lower_select(
     asm: &mut Arm64Assembler,
@@ -8116,6 +8124,16 @@ mod tests {
     }
 
     #[test]
+    fn arm64ec_cpuid_and_xcr0_agree_on_xmm_only_state() {
+        let (ecx, xcr0) = super::guest_vector_features(true);
+        let avx_family = (1 << 12) | (1 << 27) | (1 << 28) | (1 << 29);
+        assert_eq!(ecx & avx_family, 0);
+        assert_eq!(xcr0, 3);
+        assert_ne!(ecx & (1 << 20), 0);
+        assert_eq!(super::guest_vector_features(false), (ecx | avx_family, 7));
+    }
+
+    #[test]
     fn lowers_cpuid_leaf1_advertises_sse42_and_pclmul() {
         let func = function(vec![Stmt::new(None, Op::Cpuid(prisma_ir::Cpuid))]);
         let code = Lowerer::new().lower_function(&func).unwrap();
@@ -8124,7 +8142,10 @@ mod tests {
 
         assert_ne!(KSTATE_CPUID_LEAF1_ECX & (1 << 20), 0, "SSE4.2 bit");
         assert_ne!(KSTATE_CPUID_LEAF1_ECX & (1 << 1), 0, "PCLMULQDQ bit");
-        assert_ne!(KSTATE_CPUID_LEAF1_ECX & (1 << 29), 0, "F16C bit");
+        assert_eq!(
+            KSTATE_CPUID_LEAF1_ECX & (1 << 29) != 0,
+            !cfg!(target_arch = "arm64ec")
+        );
         assert!(code.contains(&movk_x(FLAG_ALIGN_RHS_REG, leaf1_ecx_hi, 16)));
     }
 
