@@ -2247,6 +2247,7 @@ pub(super) fn take_morestack_events(
 struct JitCache {
     // Keep executable mappings in the linear owner. Index only stable slots.
     slots: BTreeMap<u64, usize>,
+    bodies: BTreeMap<u64, usize>,
     buffers: Vec<(u64, Vec<u8>, prisma_runtime::jit_memory::ExecBuffer)>,
     bytes: usize,
     recent_rips: [u64; RECENT_JIT_RIP_COUNT],
@@ -2259,6 +2260,7 @@ impl Default for JitCache {
     fn default() -> Self {
         Self {
             slots: BTreeMap::new(),
+            bodies: BTreeMap::new(),
             buffers: Vec::new(),
             bytes: 0,
             recent_rips: [0; RECENT_JIT_RIP_COUNT],
@@ -2295,9 +2297,22 @@ impl JitCache {
     }
 
     fn get(&self, guest_rip: u64, code: &[u8]) -> Option<&prisma_runtime::jit_memory::ExecBuffer> {
-        let index = *self.slots.get(&guest_rip)?;
-        let (rip, cached, buffer) = &self.buffers[index];
-        (*rip == guest_rip && exact_jit_code_match(cached, code)).then_some(buffer)
+        // wrap_block depends only on code. The guest RIP lives in the active
+        // frame, so byte-identical bodies can share a single RX mapping.
+        let index = *self
+            .slots
+            .get(&guest_rip)
+            .or_else(|| self.bodies.get(&Self::body_key(code)))?;
+        let (_, cached, buffer) = &self.buffers[index];
+        // A fingerprint selects a candidate, never authorizes execution.
+        exact_jit_code_match(cached, code).then_some(buffer)
+    }
+
+    fn body_key(code: &[u8]) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut hasher = DefaultHasher::new();
+        hasher.write(code);
+        hasher.finish()
     }
 
     fn checked_total(&self, capacity: usize) -> Result<usize, ExecError> {
@@ -2388,15 +2403,22 @@ impl PrismaExecutor {
             }
         };
         let entry = buffer.as_ptr();
+        let key = JitCache::body_key(&code);
         let candidate = (guest_rip, code, buffer);
-        let stale = if let Some(index) = slot {
-            Some(std::mem::replace(&mut cache.buffers[index], candidate))
+        let index = slot.unwrap_or(cache.buffers.len());
+        let stale = if slot.is_some() {
+            let old = std::mem::replace(&mut cache.buffers[index], candidate);
+            let old_key = JitCache::body_key(&old.1);
+            if cache.bodies.get(&old_key) == Some(&index) {
+                cache.bodies.remove(&old_key);
+            }
+            Some(old)
         } else {
-            let index = cache.buffers.len();
             cache.buffers.push(candidate);
             cache.slots.insert(guest_rip, index);
             None
         };
+        cache.bodies.insert(key, index);
         cache.bytes = new_total;
         drop(cache);
         drop(stale);
@@ -3270,6 +3292,39 @@ mod tests {
         let cache = executor.cache.lock().unwrap();
         assert_eq!(cache.slots.len(), 4);
         assert_eq!(cache.buffers.len(), 4);
+    }
+
+    #[test]
+    fn identical_bodies_use_one_mapping_and_verify_candidate_bytes() {
+        let executor = PrismaExecutor::default();
+        let code = [1, 2, 3, 4];
+        let buffer = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
+        let capacity = buffer.capacity();
+        let first = executor.publish_entry(1, code.to_vec(), buffer).unwrap();
+        for rip in 2..=1000 {
+            assert_eq!(executor.cached_entry(rip, &code), Some(first));
+        }
+        let second = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
+        assert_eq!(
+            executor.publish_entry(2, code.to_vec(), second).unwrap(),
+            first
+        );
+        {
+            let mut cache = executor.cache.lock().unwrap();
+            assert_eq!(cache.buffers.len(), 1);
+            assert_eq!(cache.bytes, capacity);
+            assert_eq!(cache.slots.len(), 1);
+            assert_eq!(cache.bodies.len(), 1);
+            // Force a collision without relying on a particular hash algorithm.
+            cache.bodies.insert(JitCache::body_key(&[0; 4]), 0);
+            assert!(cache.get(3, &[0; 4]).is_none());
+            cache.bodies.remove(&JitCache::body_key(&[0; 4]));
+        }
+        let next = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
+        let replacement = executor.publish_entry(1, vec![7; 4], next).unwrap();
+        assert!(executor.cached_entry(2, &code).is_none());
+        assert_eq!(executor.cached_entry(2, &[7; 4]), Some(replacement));
+        assert_eq!(executor.cache.lock().unwrap().bodies.len(), 1);
     }
 
     #[test]
