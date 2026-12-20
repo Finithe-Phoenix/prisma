@@ -1179,6 +1179,73 @@ mod tests {
     }
 
     #[test]
+    fn double_shift_immediate_matches_concatenated_operands_and_status_bits() {
+        for width in [32_u32, 64] {
+            let mask = (1_u128 << width) - 1;
+            let sign = 1_u128 << (width - 1);
+            for opcode in [0xa4, 0xac] {
+                for imm in [0_u8, 1, 13, 31, 32, 63, 64, 65, 255] {
+                    let bytes = [0x48, 0x0f, opcode, 0xc8, imm];
+                    let decoded = decode_one(&bytes[usize::from(width == 32)..], 0).unwrap();
+                    for (a, b) in [
+                        (0, 0),
+                        (u64::MAX, 0),
+                        (1, 1),
+                        (0x8123_4567_8123_4567, 0xfedc_ba98_fedc_ba98),
+                    ] {
+                        let mut regs = GuestRegs {
+                            rflags: 0x8d7,
+                            cf: 1,
+                            ..GuestRegs::default()
+                        };
+                        regs.gpr[Gpr::Rax as usize] = a;
+                        regs.gpr[Gpr::Rcx as usize] = b;
+                        let dst = u128::from(a) & mask;
+                        let src = u128::from(b) & mask;
+                        let count = u32::from(imm) % width;
+                        let expected = if opcode == 0xa4 {
+                            (((dst << width) | src) << count) >> width & mask
+                        } else {
+                            (((src << width) | dst) >> count) & mask
+                        };
+                        assert_eq!(
+                            interpret_block(&decoded.stmts, &mut regs),
+                            BlockOutcome::Fallthrough
+                        );
+                        assert_eq!(u128::from(regs.gpr[Gpr::Rax as usize]), expected);
+                        assert_eq!(regs.gpr[Gpr::Rcx as usize], b);
+                        if count == 0 {
+                            assert_eq!(regs.rflags, 0x8d7);
+                            assert_eq!(regs.cf, 1);
+                            continue;
+                        }
+                        let bit = if opcode == 0xa4 {
+                            width - count
+                        } else {
+                            count - 1
+                        };
+                        let cf = u64::from(dst & (1 << bit) != 0);
+                        assert_eq!(regs.cf, cf);
+                        let pf = u64::from((expected & 255).count_ones() % 2 == 0);
+                        assert_eq!(
+                            regs.rflags & 0xc5,
+                            cf | pf << 2
+                                | u64::from(expected == 0) << 6
+                                | u64::from(expected & sign != 0) << 7
+                        );
+                        if count == 1 {
+                            assert_eq!(
+                                regs.rflags >> 11 & 1,
+                                u64::from((expected ^ dst) & sign != 0)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn add_then_ja_uses_guest_carry_in_fused_and_split_blocks() {
         let add = decode_one(b"\x00\xc8", 0).unwrap(); // add al, cl
         let ja = prisma_decoder::decode_one_at(b"\x77\x04", 0, 2).unwrap();

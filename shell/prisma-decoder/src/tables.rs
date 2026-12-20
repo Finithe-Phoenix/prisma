@@ -275,6 +275,7 @@ pub enum TwoByteOpcode {
     Cpuid,
     /// BT/BTS/BTR/BTC r/m16|r/m32|r/m64, r16|r32|r64
     /// (0F A3/AB/B3/BB /r).
+    DoubleShiftImm,
     BtRmReg,
     /// MOVZX r64, r/m8 (0F B6)
     MovzxI8,
@@ -481,6 +482,7 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0xBDu8 => TwoByteOpcode::Lzcnt,
         0xBCu8 => TwoByteOpcode::Tzcnt,
         0xB0u8 | 0xB1u8 => TwoByteOpcode::Cmpxchg,
+        0xA4u8 | 0xACu8 => TwoByteOpcode::DoubleShiftImm,
         0xA3u8 | 0xABu8 | 0xB3u8 | 0xBBu8 => TwoByteOpcode::BtRmReg,
         0xBAu8 => TwoByteOpcode::BtGroup,
         0xC7u8 => TwoByteOpcode::Cmpxchg8b16b,

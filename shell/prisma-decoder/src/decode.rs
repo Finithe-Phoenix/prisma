@@ -1186,6 +1186,9 @@ fn decode_two_byte(
                 decode_bsf_bsr(prefixes, op2, bytes, start, false, stmts)
             }
         }
+        tables::TwoByteOpcode::DoubleShiftImm => {
+            decode_double_shift_imm(prefixes, op2, bytes, start, stmts)
+        }
         tables::TwoByteOpcode::BtRmReg => decode_bt_rm_reg(prefixes, op2, bytes, start, stmts),
         tables::TwoByteOpcode::BtGroup => decode_bt_group_imm8(prefixes, op2, bytes, start, stmts),
         tables::TwoByteOpcode::Bswap => decode_bswap(prefixes, op2, stmts),
@@ -1755,6 +1758,89 @@ fn decode_pmovmskb(
         }),
     ));
     Ok(1 + used)
+}
+
+fn decode_double_shift_imm(
+    prefixes: &PrefixSet,
+    opcode: u8,
+    bytes: &[u8],
+    cursor: usize,
+    stmts: &mut Vec<Stmt>,
+) -> Result<usize, crate::DecodeError> {
+    let size = operand_size(prefixes, true);
+    let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
+    if prefixes.lock || prefixes.rep.is_some() || modrm.mod_ != 3 || size == OpSize::I16 {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let imm = *bytes.get(cursor + 2).ok_or(crate::DecodeError::Truncated)?;
+    let width = u64::from(size.bit_width());
+    let count = u64::from(imm) & (width - 1);
+    let reg = map_reg(modrm.rm, &prefixes.rex, false);
+    let dst = alloc_ref(stmts);
+    stmts.push(Stmt::new(Some(dst), Op::LoadReg(LoadReg { reg, size })));
+    if count == 0 {
+        // An unchanged 32-bit destination still zeroes the high half.
+        stmts.push(Stmt::new(
+            None,
+            Op::StoreReg(StoreReg {
+                reg,
+                value: dst,
+                size,
+            }),
+        ));
+        return Ok(3);
+    }
+    let src = alloc_ref(stmts);
+    stmts.push(Stmt::new(
+        Some(src),
+        Op::LoadReg(LoadReg {
+            reg: map_reg(modrm.reg, &prefixes.rex, true),
+            size,
+        }),
+    ));
+    let (out_shift, in_shift, carry_bit) = if opcode == 0xa4 {
+        (BinOpKind::Shl, BinOpKind::Shr, width - count)
+    } else {
+        (BinOpKind::Shr, BinOpKind::Shl, count - 1)
+    };
+    let amount = push_constant_ref(stmts, count, size);
+    let rest = push_constant_ref(stmts, width - count, size);
+    let kept = push_binop_ref(stmts, out_shift, dst, amount, size);
+    let incoming = push_binop_ref(stmts, in_shift, src, rest, size);
+    let result = push_binop_ref(stmts, BinOpKind::Or, kept, incoming, size);
+    stmts.push(Stmt::new(
+        None,
+        Op::StoreReg(StoreReg {
+            reg,
+            value: result,
+            size,
+        }),
+    ));
+
+    let cf = push_shifted_bit_ref(stmts, dst, carry_bit, size);
+    stmts.push(Stmt::new(None, Op::StoreCarry(StoreCarry { value: cf })));
+    let of = if count == 1 {
+        let changed = push_binop_ref(stmts, BinOpKind::Xor, dst, result, size);
+        push_shifted_bit_ref(stmts, changed, width - 1, size)
+    } else {
+        // OF is undefined for larger counts. Keep the incoming bit.
+        push_preserved_flag_ref(stmts, 11)
+    };
+    let zero = push_constant_ref(stmts, 0, size);
+    let zf = push_compare_ref(stmts, CondCode::Eq, result, zero, size);
+    let sf = push_shifted_bit_ref(stmts, result, width - 1, size);
+    let pf = push_even_parity_low_byte_ref(stmts, result, size);
+    stmts.push(Stmt::new(
+        None,
+        Op::StoreRflagsFromBits(StoreRflagsFromBits {
+            pf: Some(pf),
+            af: None,
+            zf,
+            sf,
+            of,
+        }),
+    ));
+    Ok(3)
 }
 
 fn decode_shift_d_imm(
@@ -14050,6 +14136,42 @@ mod tests {
                 "opcode {opcode:#x} stores rax"
             );
             assert_rflags_publish(&d.stmts, rflags_carry_mode_for_alu(op).unwrap());
+        }
+    }
+
+    #[test]
+    fn double_shift_immediate_requires_registers_and_a_full_count() {
+        let d = decode_one(b"\x4d\x0f\xa4\xd1\x0d", 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
+        assert!(matches!(
+            d.stmts[0].op,
+            Op::LoadReg(LoadReg { reg: Gpr::R9, .. })
+        ));
+        assert!(matches!(
+            d.stmts[1].op,
+            Op::LoadReg(LoadReg { reg: Gpr::R10, .. })
+        ));
+        assert!(matches!(
+            d.stmts.last().unwrap().op,
+            Op::StoreRflagsFromBits(StoreRflagsFromBits {
+                pf: Some(_),
+                af: None,
+                ..
+            })
+        ));
+        assert_eq!(
+            decode_one(b"\x0f\xac\xc8", 0),
+            Err(crate::DecodeError::Truncated)
+        );
+        for bytes in [
+            &b"\x0f\xa4\x08\x01"[..],
+            b"\x66\x0f\xac\xc8\x01",
+            b"\xf0\x0f\xa4\xc8\x01",
+        ] {
+            assert!(matches!(
+                decode_one(bytes, 0),
+                Err(crate::DecodeError::UnsupportedOpcode(_))
+            ));
         }
     }
 
