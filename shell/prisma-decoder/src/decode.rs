@@ -6714,6 +6714,47 @@ fn emit_rcl_rcr_imm(stmts: &mut Vec<Stmt>, is_rcr: bool, dst_reg: Gpr, imm: u8, 
     emit_rcl_rcr_reg_count(stmts, is_rcr, dst_reg, raw_count, size);
 }
 
+fn emit_shl64_cl_flags(stmts: &mut Vec<Stmt>, value: Ref, cl: Ref, result: Ref) {
+    let size = OpSize::I64;
+    let mask = push_constant_ref(stmts, 63, size);
+    let count = push_binop_ref(stmts, BinOpKind::And, cl, mask, size);
+    let zero = push_constant_ref(stmts, 0, size);
+    let one = push_constant_ref(stmts, 1, size);
+    // The last bit shifted out is at (-count) mod 64. Ignore it for count zero.
+    let neg = push_binop_ref(stmts, BinOpKind::Sub, zero, count, size);
+    let bit = push_binop_ref(stmts, BinOpKind::And, neg, mask, size);
+    let out = push_binop_ref(stmts, BinOpKind::Shr, value, bit, size);
+    let mut flags = push_low_bit_ref(stmts, out, size);
+    let changed = push_binop_ref(stmts, BinOpKind::Xor, value, result, size);
+    let of = push_shifted_bit_ref(stmts, changed, 63, size);
+    let sf = push_shifted_bit_ref(stmts, result, 63, size);
+    let zf = push_compare_ref(stmts, CondCode::Eq, result, zero, size);
+    for (flag, position) in [(of, 11), (sf, 7), (zf, 6)] {
+        let shift = push_constant_ref(stmts, position, size);
+        let placed = push_binop_ref(stmts, BinOpKind::Shl, flag, shift, size);
+        flags = push_binop_ref(stmts, BinOpKind::Or, flags, placed, size);
+    }
+    let pf = push_even_parity_low_byte_ref(stmts, result, size);
+    let two = push_constant_ref(stmts, 2, size);
+    let parity = push_binop_ref(stmts, BinOpKind::Shl, pf, two, size);
+    flags = push_binop_ref(stmts, BinOpKind::Or, flags, parity, size);
+
+    // Replace CF/PF/ZF/SF only for nonzero counts and OF only for one.
+    let active = push_compare_ref(stmts, CondCode::Ne, count, zero, size);
+    let status = push_constant_ref(stmts, 0xc5, size);
+    let status_mask = push_binop_ref(stmts, BinOpKind::Mul, active, status, size);
+    let single = push_compare_ref(stmts, CondCode::Eq, count, one, size);
+    let eleven = push_constant_ref(stmts, 11, size);
+    let of_mask = push_binop_ref(stmts, BinOpKind::Shl, single, eleven, size);
+    let write = push_binop_ref(stmts, BinOpKind::Or, status_mask, of_mask, size);
+    let old = alloc_ref(stmts);
+    stmts.push(Stmt::new(Some(old), Op::LoadRflags(LoadRflags)));
+    let diff = push_binop_ref(stmts, BinOpKind::Xor, old, flags, size);
+    let update = push_binop_ref(stmts, BinOpKind::And, diff, write, size);
+    let value = push_binop_ref(stmts, BinOpKind::Xor, old, update, size);
+    stmts.push(Stmt::new(None, Op::StoreRflags(StoreRflags { value })));
+}
+
 fn decode_group2(
     prefixes: &PrefixSet,
     opcode: u8,
@@ -6877,6 +6918,9 @@ fn decode_group2(
                 size,
             }),
         ));
+        if opcode == 0xd3 && size == OpSize::I64 && op == BinOpKind::Shl {
+            emit_shl64_cl_flags(stmts, value, shift, result);
+        }
     } else {
         let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
         debug_assert_eq!(used, modrm_bytes);

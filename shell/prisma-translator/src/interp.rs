@@ -1179,6 +1179,59 @@ mod tests {
     }
 
     #[test]
+    fn shl_r64_cl_sets_flags_for_short_equality_and_preserves_zero_count() {
+        let shl = decode_one(&[0x48, 0xd3, 0xe7], 0).unwrap();
+        let sete = decode_one(&[0x0f, 0x94, 0xc0], 0).unwrap();
+        for old in [2_u64, 0x8d7] {
+            for cl in [240_u64, 0, 1, 2, 31, 32, 63, 64, 65, 255] {
+                for value in [
+                    0x1234_0000_u64,
+                    0x1234_0001,
+                    0,
+                    1,
+                    1 << 62,
+                    1 << 63,
+                    u64::MAX,
+                ] {
+                    let mut regs = GuestRegs {
+                        rflags: old,
+                        cf: old & 1,
+                        ..GuestRegs::default()
+                    };
+                    regs.gpr[Gpr::Rcx as usize] = cl;
+                    regs.gpr[Gpr::Rdi as usize] = value;
+                    let n = cl & 63;
+                    let result = value << n;
+                    let mut expected = old;
+                    if n != 0 {
+                        expected = (old & !0xc5)
+                            | (value >> (64 - n) & 1)
+                            | (u64::from((result & 255).count_ones() % 2 == 0) << 2)
+                            | (u64::from(result == 0) << 6)
+                            | ((result >> 63) << 7);
+                        if n == 1 {
+                            expected = (expected & !0x800) | (((value ^ result) >> 63) << 11);
+                        }
+                    }
+                    assert_eq!(
+                        interpret_block(&shl.stmts, &mut regs),
+                        BlockOutcome::Fallthrough
+                    );
+                    assert_eq!(regs.gpr[Gpr::Rdi as usize], result);
+                    assert_eq!(regs.gpr[Gpr::Rcx as usize], cl);
+                    assert_eq!(regs.rflags, expected, "cl={cl} value={value:x}");
+                    assert_eq!(regs.cf, expected & 1);
+                    assert_eq!(
+                        interpret_block(&sete.stmts, &mut regs),
+                        BlockOutcome::Fallthrough
+                    );
+                    assert_eq!(regs.gpr[Gpr::Rax as usize] & 255, expected >> 6 & 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn double_shift_immediate_matches_concatenated_operands_and_status_bits() {
         for width in [32_u32, 64] {
             let mask = (1_u128 << width) - 1;
