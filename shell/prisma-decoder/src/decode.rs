@@ -1084,6 +1084,9 @@ fn decode_two_byte(
         tables::TwoByteOpcode::MovVecLoad => {
             decode_mov_vec(prefixes, op2, bytes, start, opcode_guest_pc, false, stmts)
         }
+        tables::TwoByteOpcode::MovVecStore if op2 == 0x11 && prefixes.rep.is_some() => {
+            decode_mov_scalar_memory(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::MovVecStore => {
             decode_mov_vec(prefixes, op2, bytes, start, opcode_guest_pc, true, stmts)
         }
@@ -1123,7 +1126,7 @@ fn decode_two_byte(
             if prefixes.rep.is_none() && !prefixes.operand_override {
                 decode_mov_vec(prefixes, op2, bytes, start, opcode_guest_pc, false, stmts)
             } else {
-                decode_mov_scalar_load(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+                decode_mov_scalar_memory(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
             }
         }
         tables::TwoByteOpcode::Ucomi => {
@@ -2248,7 +2251,7 @@ fn decode_movq_store(
     Ok(1 + used)
 }
 
-fn decode_mov_scalar_load(
+fn decode_mov_scalar_memory(
     prefixes: &PrefixSet,
     opcode: u8,
     bytes: &[u8],
@@ -2274,6 +2277,31 @@ fn decode_mov_scalar_load(
     let (addr, actual_used) =
         emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
     debug_assert_eq!(actual_used, used);
+    let xmm_index = map_xmm_index(modrm.reg, &prefixes.rex, true);
+    if opcode == 0x11 {
+        let vector = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(vector),
+            Op::LoadVecReg(LoadVecReg { xmm_index }),
+        ));
+        let scalar = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(scalar),
+            Op::GprFromXmm(GprFromXmm {
+                value: vector,
+                size,
+            }),
+        ));
+        stmts.push(Stmt::new(
+            None,
+            Op::StoreMem(StoreMem {
+                addr,
+                value: scalar,
+                size,
+            }),
+        ));
+        return Ok(1 + used);
+    }
     let scalar = alloc_ref(stmts);
     stmts.push(Stmt::new(Some(scalar), Op::LoadMem(LoadMem { addr, size })));
     let vector = alloc_ref(stmts);
@@ -2287,7 +2315,7 @@ fn decode_mov_scalar_load(
     stmts.push(Stmt::new(
         None,
         Op::StoreVecReg(StoreVecReg {
-            xmm_index: map_xmm_index(modrm.reg, &prefixes.rex, true),
+            xmm_index,
             value: vector,
         }),
     ));
@@ -13015,6 +13043,61 @@ mod tests {
                 }
             ]
         ));
+    }
+
+    #[test]
+    fn scalar_store_uses_only_the_low_lane_at_the_requested_address() {
+        // MOVSD [rsp+8], xmm0 in decimal.NewFromFloat.
+        let d = decode_one_at(b"\xf2\x0f\x11\x44\x24\x08", 0, 0x1_4041_9045).unwrap();
+        assert_eq!(d.bytes_consumed, 6);
+        assert!(matches!(
+            d.stmts.as_slice(),
+            [
+                Stmt { result: Some(base), op: Op::LoadReg(LoadReg { reg: Gpr::Rsp, .. }) },
+                Stmt { result: Some(offset), op: Op::Constant(Constant { value: 8, .. }) },
+                Stmt { result: Some(dst), op: Op::BinOp(BinOp { op: BinOpKind::Add, lhs, rhs, .. }) },
+                Stmt { result: Some(vector), op: Op::LoadVecReg(LoadVecReg { xmm_index: 0 }) },
+                Stmt { result: Some(bits), op: Op::GprFromXmm(GprFromXmm { value, size: OpSize::I64 }) },
+                Stmt { result: None, op: Op::StoreMem(StoreMem { addr, value: stored, size: OpSize::I64 }) }
+            ] if base == lhs && offset == rhs && vector == value && bits == stored && dst == addr
+        ));
+        let single = decode_one_at(b"\xf3\x44\x0f\x11\x0d\xf0\xff\xff\xff", 0, 0x1000).unwrap();
+        assert_eq!(single.bytes_consumed, 9);
+        assert!(matches!(
+            single.stmts.as_slice(),
+            [
+                Stmt {
+                    result: Some(0),
+                    op: Op::Constant(Constant { value: 0xff9, .. })
+                },
+                Stmt {
+                    result: Some(1),
+                    op: Op::LoadVecReg(LoadVecReg { xmm_index: 9 })
+                },
+                Stmt {
+                    result: Some(2),
+                    op: Op::GprFromXmm(GprFromXmm {
+                        value: 1,
+                        size: OpSize::I32
+                    })
+                },
+                Stmt {
+                    result: None,
+                    op: Op::StoreMem(StoreMem {
+                        addr: 0,
+                        value: 2,
+                        size: OpSize::I32
+                    })
+                }
+            ]
+        ));
+        for invalid in [
+            b"\xf2\x0f\x11\xc1".as_slice(),
+            b"\xf0\xf3\x0f\x11\x08",
+            b"\xf2\x0f\x11\x44\x24",
+        ] {
+            assert!(decode_one(invalid, 0).is_err());
+        }
     }
 
     #[test]
