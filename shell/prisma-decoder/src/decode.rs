@@ -361,7 +361,9 @@ pub fn decode_one_at(
         tables::OneByteOpcode::LegacyInvalidImm8 => {
             decode_legacy_invalid_imm8(&prefixes, opcode, bytes, cursor, &mut stmts)?
         }
-        tables::OneByteOpcode::Movsxd => decode_movsxd(&prefixes, bytes, cursor, &mut stmts)?,
+        tables::OneByteOpcode::Movsxd => {
+            decode_movsxd(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
+        }
         tables::OneByteOpcode::ImulRmImm => {
             decode_imul_imm(&prefixes, 0x69, bytes, cursor, &mut stmts)?
         }
@@ -8170,6 +8172,7 @@ fn decode_movsxd(
     prefixes: &PrefixSet,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     if prefixes.operand_override {
@@ -8214,7 +8217,11 @@ fn decode_movsxd(
         ));
         (r, 1)
     } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(1 + used as u64);
+        let (addr_ref, actual_used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
+        debug_assert_eq!(actual_used, used);
         let r = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(r),
@@ -15823,6 +15830,32 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn decode_movsxd_relative_to_instruction_end_with_signed_displacement() {
+        for (bytes, offset, pc, expected) in [
+            (
+                &b"\x48\x63\x0d\x6c\x4c\xde\x00"[..],
+                0,
+                0x1_4001_a685,
+                0x1_40df_f2f8,
+            ),
+            (&b"\x90\x63\x05\xf8\xff\xff\xff"[..], 1, 0x2000, 0x1ffe),
+        ] {
+            let d = decode_one_at(bytes, offset, pc).unwrap();
+            assert_eq!(d.bytes_consumed, bytes.len() - offset);
+            assert!(d.stmts.iter().any(|stmt| matches!(stmt.op,
+                Op::Constant(Constant { value, size: OpSize::I64 }) if value == expected
+            )));
+            assert!(d.stmts.iter().any(|stmt| matches!(
+                stmt.op,
+                Op::LoadMem(LoadMem {
+                    size: OpSize::I32,
+                    ..
+                })
+            )));
+        }
     }
 
     #[test]
