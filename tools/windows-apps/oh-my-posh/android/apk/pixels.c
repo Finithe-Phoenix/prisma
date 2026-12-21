@@ -12,6 +12,12 @@ typedef struct {
     const char *menu, *name;
 } Class;
 #define API __declspec(dllimport)
+API Handle CreateFileA(const char *, UInt, UInt, void *, UInt, UInt, Handle);
+API int ReadFile(Handle, void *, UInt, UInt *, void *);
+API int WriteFile(Handle, const void *, UInt, UInt *, void *);
+API int CloseHandle(Handle);
+API int MoveFileExA(const char *, const char *, UInt);
+API int DeleteFileA(const char *);
 API Handle GetModuleHandleA(const char *);
 API __declspec(noreturn) void ExitProcess(UInt);
 API unsigned short RegisterClassA(const Class *);
@@ -32,6 +38,33 @@ static const UInt colors[] = {0x21150f,0xa47148,0xf3bf74,0xfbf7eb,0x99e739,0x67c
 static unsigned char board[12][20];
 static int ink = 6;
 static Handle brushes[8];
+
+static const char file[] = "C:\\Prisma\\Pixels.dat";
+static const char temp[] = "C:\\Prisma\\Pixels.tmp";
+
+static void restore(void)
+{
+    unsigned char cells[sizeof(board)];
+    UInt n = 0;
+    Handle h = CreateFileA(file, 0x80000000, 1, 0, 3, 0, 0);
+    if (h == (Handle)-1) return;
+    int ok = ReadFile(h, cells, sizeof(cells), &n, 0);
+    CloseHandle(h);
+    if (!ok || n != sizeof(cells)) return;
+    for (UInt i=0; i<n; i++) if (cells[i] >= 8) return;
+    for (UInt i=0; i<n; i++) ((unsigned char *)board)[i] = cells[i];
+}
+
+static int save(void)
+{
+    UInt n = 0;
+    Handle h = CreateFileA(temp, 0x40000000, 0, 0, 2, 0, 0);
+    if (h == (Handle)-1) return 0;
+    int ok = WriteFile(h, board, sizeof(board), &n, 0);
+    if (CloseHandle(h) && ok && n == sizeof(board) && MoveFileExA(temp, file, 9)) return 1;
+    DeleteFileA(temp);
+    return 0;
+}
 
 static void box(Handle dc, int x, int y, int w, int h, int color)
 {
@@ -58,7 +91,10 @@ static Result window(Handle hwnd, UInt msg, Result wp, Result lp)
     if (msg == 0x202) {
         int x = lp & 65535, y = (lp >> 16) & 65535;
         if (x>=605 && y>=17 && y<369) ink = (y-17)/44;
-        if (x>=20 && y>=18 && x<600 && y<366) board[(y-18)/29][(x-20)/29] = ink;
+        if (x>=20 && y>=18 && x<600 && y<366) {
+            board[(y-18)/29][(x-20)/29] = ink;
+            if (!save()) { PostQuitMessage(24); return 0; }
+        }
         InvalidateRect(hwnd, 0, 0);
         return 0;
     }
@@ -86,9 +122,10 @@ void mainCRTStartup(void)
             if (y>=9) c = (x+y)%6 ? 4 : 1;
             board[y][x] = c;
         }
+    restore();
     if (!CreateWindowExA(0,cls.name,"Prisma Pixels",0x90000000u,32,32,640,384,
                          0,0,cls.instance,0)) ExitProcess(22);
     while ((ret = GetMessageA(message,0,0,0)) > 0) DispatchMessageA(message);
     for (int i=0; i<8; i++) DeleteObject(brushes[i]);
-    ExitProcess(ret ? 23 : 0);
+    ExitProcess(ret ? 23 : (UInt)message[2]);
 }

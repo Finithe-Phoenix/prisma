@@ -46,7 +46,7 @@ internal object WineFiles {
     }
 
     fun importConsole(input: java.io.InputStream, program: File, cancelled: () -> Boolean) {
-        val tmp = File(program.parentFile, "import.tmp")
+        val tmp = File.createTempFile("import-", ".tmp", program.parentFile)
         try {
             tmp.outputStream().use { out ->
                 val buf = ByteArray(65536)

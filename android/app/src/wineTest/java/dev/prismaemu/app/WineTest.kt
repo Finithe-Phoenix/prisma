@@ -21,6 +21,43 @@ class WineTest : Instrumentation() {
             val context = targetContext
             val runner = WineRunner(context, { false }) { }
             val result = when (mode) {
+                "persistent" -> {
+                    val base = java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "qa-").toFile()
+                    try {
+                        fun commands(vararg lines: String): String {
+                            val deadline = android.os.SystemClock.elapsedRealtime() + 80000
+                            val session = WineRunner(context, { android.os.SystemClock.elapsedRealtime() > deadline }) { }
+                            session.workspace = WineWorkspace(base, true)
+                            var text = ""
+                            val shell = WineTerminal { text = it }
+                            session.terminal = shell
+                            for (line in lines) check(shell.send(line))
+                            check(shell.send("exit"))
+                            session.run("terminal", 1, null, "")
+                            return text
+                        }
+                        commands("cd /d C:\\Prisma", "echo México>prueba.txt",
+                            "reg add HKCU\\Software\\PrismaTest /v Prueba /d confirmado /f")
+                        val workspace = WineWorkspace(base, true)
+                        check(workspace.initialized()) { "Missing persistent prefix" }
+                        check(File(workspace.drive, "Prisma/prueba.txt").isFile)
+                        val document = File(workspace.drive, "Prisma/prueba.txt")
+                        check(WineTerminal.decode(document.readBytes(), document.length().toInt()).trim() == "México")
+                        context.assets.open("pixels.exe").use { workspace.importProgram(it, "Pix.exe") { false } }
+                        val reopened = WineWorkspace(base, true)
+                        check(reopened.programs() == listOf("Pix.exe"))
+                        check(WineFiles.graphical(reopened.file("Pix.exe")))
+                        val text = commands("cd /d C:\\", "dir /b", "cd Prisma", "type prueba.txt",
+                            "dir /b Apps", "reg query HKCU\\Software\\PrismaTest /v Prueba")
+                        for (expected in listOf("windows", "México", "Pix.exe", "confirmado")) {
+                            check(text.contains(expected, true)) { "Missing $expected in ${text.takeLast(500)}" }
+                        }
+                        check(File(context.filesDir, "report.txt").readText().contains("1 reused"))
+                        "Windows, file, app and registry survived two cmd.exe sessions"
+                    } finally {
+                        WineFiles.remove(base)
+                    }
+                }
                 "window" -> {
                     val imported = File(context.noBackupFilesDir, "test-window.exe")
                     var clicked = false

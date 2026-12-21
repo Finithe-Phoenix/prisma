@@ -11,6 +11,68 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class WineFilesTest {
+    @Test fun persistentDriveSurvivesCleanupAndDiagnostics() {
+        val base = temp.newFolder()
+        val daily = WineWorkspace(base, true)
+        daily.prepare()
+        val doc = File(daily.drive, "prueba.txt")
+        doc.writeText("saved")
+        File(daily.prefix, "frame").writeText("old")
+        daily.finish()
+        val test = WineWorkspace(base, false)
+        test.prepare()
+        test.finish()
+        assertFalse(test.prefix.exists())
+        assertFalse(File(daily.prefix, "frame").exists())
+        assertTrue(doc.readText() == "saved")
+        assertFalse(daily.initialized())
+        daily.markInitialized()
+        assertFalse(daily.initialized())
+    }
+
+    @Test fun restoresProgramsThroughPrivateBaseAliasButRejectsGuestDirectoryLinks() {
+        val storage = temp.newFolder()
+        val alias = File(temp.newFolder(), "private")
+        Files.createSymbolicLink(alias.toPath(), storage.toPath())
+        val daily = WineWorkspace(alias, true)
+        daily.prepare()
+        File(daily.drive, "Prisma/Apps/app.exe").writeText("sample")
+        val reopened = WineWorkspace(alias, true)
+        assertTrue(reopened.programs() == listOf("app.exe"))
+        assertTrue(reopened.file("app.exe").readText() == "sample")
+        val parent = File(daily.drive, "Prisma")
+        val outside = File(storage, "other")
+        assertTrue(parent.renameTo(outside))
+        Files.createSymbolicLink(parent.toPath(), outside.toPath())
+        assertTrue(reopened.programs().isEmpty())
+        assertTrue(runCatching { reopened.file("app.exe") }.isFailure)
+    }
+
+    @Test fun terminalEncodingAndLimits() {
+        val value = "dir C:\\México\\año\r\n"
+        assertTrue(WineTerminal.decode(WineTerminal.encode(value), value.length) == value)
+        val shell = WineTerminal {}
+        assertFalse(shell.send("a\nb"))
+        assertFalse(shell.send("a".repeat(1025)))
+        assertFalse(shell.send("東京"))
+        repeat(8) { assertTrue(shell.send("dir")) }
+        assertFalse(shell.send("overflow"))
+    }
+
+    @Test fun importNamesAreIsolated() {
+        val space = WineWorkspace(temp.newFolder(), true)
+        val data = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0, 0x5a4d).putInt(60, 64).putInt(64, 0x4550)
+            .putShort(68, 0x8664.toShort()).putShort(84, 240).putShort(86, 2)
+            .putShort(88, 0x20b).putShort(156, 2).array()
+        fun add(name: String) = space.importProgram(data.inputStream(), name) { false }
+        assertTrue(add("Paint.exe") == "Paint.exe")
+        assertTrue(add("paint.exe") == "paint-2.exe")
+        assertTrue(add("NUL.exe") == "_NUL.exe")
+        assertFalse(add("../test.exe").contains('/'))
+        assertTrue(space.programs().size == 4)
+        assertTrue(runCatching { space.file("../Paint.exe") }.isFailure)
+    }
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun removesPrefixWithoutWalkingDriveLinks() {

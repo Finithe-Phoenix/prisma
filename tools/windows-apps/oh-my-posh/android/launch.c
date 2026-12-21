@@ -69,7 +69,7 @@ int main(int argc, char **argv)
 #ifdef PRISMA_APK
     if (argc < 2 || argc > 3) return 64;
     if (strcmp(argv[1], "init") && strcmp(argv[1], "version") && strcmp(argv[1], "run") &&
-        strcmp(argv[1], "cmd")) return 64;
+        strcmp(argv[1], "cmd") && strcmp(argv[1], "terminal")) return 64;
     if (argc == 3 && strcmp(argv[1], "run")) return 64;
     cpu_set_t mask;
     if (!sched_getaffinity(0, sizeof(mask), &mask)) {
@@ -134,10 +134,15 @@ int main(int argc, char **argv)
             execl(ld, ld, wine, "wineboot.exe", "--init", (char *)NULL);
         else if (!strcmp(argv[1], "version"))
             execl(ld, ld, wine, "C:\\oh-my-posh.exe", "version", (char *)NULL);
+        else if (!strcmp(argv[1], "terminal"))
+            execl(ld, ld, wine, "cmd.exe", "/d", (char *)NULL);
         else if (!strcmp(argv[1], "cmd"))
             execl(ld, ld, wine, "cmd.exe", "/c", "ver", (char *)NULL);
         else
-            execl(ld, ld, wine, "C:\\program.exe", argc == 3 ? argv[2] : NULL, (char *)NULL);
+        {
+            const char *exe = getenv("PRISMA_EXE");
+            execl(ld, ld, wine, exe ? exe : "C:\\program.exe", argc == 3 ? argv[2] : NULL, (char *)NULL);
+        }
 #else
         if (!strcmp(argv[1], "init"))
             execl("bin/wine", "wine", "wineboot.exe", "--init", (char *)NULL);

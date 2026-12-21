@@ -12,7 +12,7 @@ imports() {
     printf '%s\n' "LIBRARY $name.dll" EXPORTS "$@" > "$name.def"
     llvm-dlltool-17 -m i386:x86-64 -d "$name.def" -l "$name.lib"
 }
-imports kernel32 GetModuleHandleA ExitProcess
+imports kernel32 GetModuleHandleA ExitProcess CreateFileA ReadFile WriteFile CloseHandle MoveFileExA DeleteFileA
 imports user32 RegisterClassA CreateWindowExA DefWindowProcA GetMessageA DispatchMessageA \
     PostQuitMessage InvalidateRect BeginPaint EndPaint FillRect
 imports gdi32 CreateSolidBrush DeleteObject
