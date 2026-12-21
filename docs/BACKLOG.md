@@ -685,7 +685,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
 - [x] (f76125e0) F3-ND-017: Verify Wine backups and launch persistent programs from Android shortcuts.
 - [x] (f76125e0) F3-ND-018: Sync small documents on demand across the signed Linux and Wine tablet apps.
 - [x] (81bbbd93) F3-LX-001: Provision and verify a separate Parrot ARM64 user environment on SM-X910.
-- [~|codex] F3-LX-002: Accelerate the Parrot ARM64 display, modernize tablet UI and validate desktop applications.
+- [x] (920f9326) F3-LX-002: Accelerate the Parrot ARM64 display, modernize tablet UI and validate desktop applications.
 
 ### F3-XS — X server / display
 
