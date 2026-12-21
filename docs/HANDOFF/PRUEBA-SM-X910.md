@@ -4,6 +4,9 @@ Se verificó una Samsung SM-X910 mediante ADB autorizado, Android 17, API 37,
 ARM64 y páginas de 4096 bytes. La tableta ejecutó la traducción. Windows
 controló las pruebas por USB y WSL compiló y revisó la evidencia.
 
+La [prueba gráfica posterior](VENTANAS-SM-X910.md) cubre el selector, los
+controles táctiles y el cierre de una ventana Win32.
+
 ## Tres rutas con distinto alcance
 
 | Ruta | Qué se comprobó | Límite |

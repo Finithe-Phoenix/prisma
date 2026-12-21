@@ -86,3 +86,17 @@ El APK de pruebas incorpora un [invitado x64 independiente](console.c)
 compilado con Clang, llvm-dlltool y lld-link 17. El modo failure comprueba
 el mensaje de error y el código 7. El modo console exige la salida
 PRISMA X64! y código 0. Ambos usan el lector de importación de la app.
+
+## Ventana GDI experimental
+
+[Prueba de pantalla y límites](../../../../../docs/HANDOFF/VENTANAS-SM-X910.md).
+[window-guest.sh](window-guest.sh) compila un invitado GUI x64 en assets.
+El selector clasifica el subsistema del PE. Solo una ejecución gráfica
+activa la ruta de presentación de [win32u](display.patch).
+El [puente](prisma_display.h) entrega la superficie DIB de 32 bits al proceso
+Android con una sustitución atómica en el prefijo. La cabecera GDI1 contiene
+el HWND, las dimensiones y el desplazamiento del cliente. WineDisplay valida
+el tamaño, convierte BGRX a ARGB y acota la cola de entrada a 16 eventos.
+El hilo propietario de la ventana recibe el clic o WM_CLOSE. El modo window
+de WineTest comprueba el recorrido de ida y vuelta y la eliminación del
+prefijo. Este perfil no requiere servidor X externo.

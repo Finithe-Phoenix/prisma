@@ -27,10 +27,10 @@ exportaciones, la liberación del bloqueo y la eliminación de los prefijos.
 ### Ejecución de Windows en Android
 
 El [APK experimental](../tools/windows-apps/oh-my-posh/android/apk/README.md)
-integra Wine 11.14 y Prisma. El perfil es de consola sin red, una CPU y
+integra Wine 11.14 y Prisma. El perfil admite consola y [una ventana GDI](HANDOFF/VENTANAS-SM-X910.md) sin red, una CPU y
 una unidad C nueva por ejecución. Se probaron un segundo PE x64,
-cmd.exe, la cancelación y la recuperación. Falta validar la interacción
-táctil y trabajar en persistencia, terminal interactiva y ventanas.
+cmd.exe, la cancelación y la recuperación. Se verificó el clic por toque y el repintado.
+Quedan la persistencia, la terminal interactiva, fuentes, teclado y múltiples ventanas.
 
 ---
 

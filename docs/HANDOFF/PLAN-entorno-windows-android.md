@@ -33,7 +33,7 @@ cambiaría el consumo de memoria, la distribución y los criterios de prueba.
 La [Galaxy Tab S9 Ultra](PRUEBA-SM-X910.md) ejecutó tres ciclos completos
 desde Prisma Wine. El paquete experimental integra Wine y el proveedor con
 una CPU por sesión. Sigue abierto el fallo intermitente tras cancelar sin
-afinidad de CPU. Falta validar el uso táctil con el cable desconectado.
+afinidad de CPU. Se probó la [primera ventana GDI](VENTANAS-SM-X910.md) mediante toques por ADB. Falta la prueba sin cable.
 
 | Área | Evidencia actual | Trabajo pendiente |
 |---|---|---|
@@ -41,7 +41,7 @@ afinidad de CPU. Falta validar el uso táctil con el cable desconectado.
 | Lanzamiento | WineRunner inicia procesos de la app, recoge ambos canales y comprueba el cierre del servidor. Se probaron la cancelación y el error de invitado. | Integrar la terminal interactiva y comprobar recuperación tras la muerte del proceso de Android. |
 | Espacios | [ContainerStore](../../android/app/src/main/java/dev/prismaemu/app/ContainerStore.kt) contiene ejemplos en memoria. [Container](../../shell/orchestrator/src/container.rs) crea directorios y guarda configuración. | Reemplazar la instalación simulada y los métodos de arranque y parada pendientes. |
 | Archivos | [El importador](../../android/app/src/main/java/dev/prismaemu/app/PrismaDashboard.kt) copia el archivo elegido a `drive_c/program.exe` y pide ejecutarlo. | Evitar que una segunda importación sobrescriba la primera. Separar importar, instalar y abrir. |
-| Ventanas | [DemoHub](../../android/app/src/main/java/dev/prismaemu/app/DemoHub.kt) distingue las simulaciones de la prueba del traductor. El [Dockerfile de Wine](../../docker/Dockerfile.wine-arm64) deshabilita X, Wayland, OpenGL, Vulkan y las principales salidas de audio. | Crear un perfil gráfico verificable conservando la variante de consola para diagnóstico. |
+| Ventanas | [Prisma Pixels](VENTANAS-SM-X910.md) x64 funciona con GDI local, toque y cierre. | Añadir fuentes, teclado, arrastre y pruebas con más aplicaciones. |
 
 Estas evidencias tienen prioridad sobre las casillas históricas de ROADMAP.
 El plan conserva el orden del [backlog](../BACKLOG.md).
@@ -105,12 +105,10 @@ no debe ver los datos del primero. Eliminar una app conserva los documentos.
 
 ### 4. Mostrar la primera ventana · F3-XS-001/003/005 y F3-WN-013
 
-- Mantener la variante de consola y añadir una variante gráfica que compile
-  el controlador de pantalla elegido. Probar primero una ventana Win32 propia
-  x64 con texto, ratón, teclado y redibujado. Medir una salida X11 de
-  diagnóstico antes de integrar la superficie en Android.
-- Llevar la imagen a una superficie de la app. Traducir enfoque, DPI, teclado
-  virtual, acentos, puntero, portapapeles autorizado y cambio de orientación.
+- F3-XS-008 comprobó el primer editor x64 con una superficie GDI, clic y
+  repintado en la app. Se mantiene la consola y se evitan servicios externos.
+- Ampliar la entrada con teclado virtual, acentos, arrastre y portapapeles
+  autorizado. Comprobar foco, DPI, fuentes, rotación y múltiples ventanas.
 - Verificar la arquitectura de Notepad XP antes de probarlo. Si el binario es
   x86 de 32 bits, validar WoW64 por separado. Mantener una prueba x64 de
   editor para que el desarrollo de ventanas pueda avanzar.

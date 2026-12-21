@@ -691,7 +691,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
 - [ ] F3-XS-005: Input mapping: touch / mouse / gamepad.
 - [ ] F3-XS-006: On-screen gamepad overlay.
 - [ ] F3-XS-007: Virtual mouse cursor in touchscreen mode.
-- [~|codex] F3-XS-008: Present a Wine GDI window inside the offline Android APK and verify touch, repaint and close on ARM64.
+- [x] (77a78fcb) F3-XS-008: Present a Wine GDI window inside the offline Android APK and verify touch, repaint and close on ARM64.
 
 ---
 
