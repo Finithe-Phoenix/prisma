@@ -22,6 +22,7 @@ case $MODE in
 esac
 printf 'version\n' >>"$EVENTS"
 case $MODE in
+  wineerr) echo '01ac:err:module:missing entry' >&2 ;;
   panic) echo 'panic: invalid state' >&2 ;;
   fatal) echo 'fatal error: invalid state' >&2 ;;
   error) echo 'prisma-error: translation-decode' >&2 ;;
@@ -60,6 +61,7 @@ check_case() {
 check_case success 0 3
 check_case missing 1 1
 check_case builtin 1 1
+check_case wineerr 1 1
 check_case panic 1 1
 check_case fatal 1 1
 check_case stop 7 1
@@ -71,4 +73,43 @@ check_case both 187 1
 check_case boot 8 1
 check_case replaced 1 1
 check_case wait 9 1
+printf 'Prisma provider' >"$tmp/provider.dll"
+for mode in success both boot; do
+  evidence="$tmp/$mode"
+  mkdir "$evidence"
+  result=0
+  MODE="$mode" bash -c 'source "$1"; run_posh_cycles "$2" fixture.exe "$2/provider.dll" "$3"' \
+    bash "$runner" "$tmp" "$evidence" >"$tmp/output" 2>&1 || result=$?
+  [[ $result == "$(cat "$evidence/result.exit")" ]]
+  case $mode in
+    success)
+      [[ $result == 0 ]]
+      for i in 1 2 3; do
+        for f in init launch stop wait; do grep -qx 0 "$evidence/$i.$f.exit"; done
+        printf '30.6.3\n' | cmp - "$evidence/$i.stdout"
+        grep -q ': native' "$evidence/$i.stderr"
+        grep -qx 'processes=0 fds=0 maps=0' "$evidence/$i.after"
+        cmp "$evidence/$i.before" "$evidence/$i.after"
+        sha256sum "$tmp/provider.dll" | cut -d' ' -f1 | cmp - "$evidence/$i.provider"
+      done ;;
+    both) [[ $result == 187 && $(cat "$evidence/1.wait.exit") == 9 && ! -f $evidence/2.before ]] ;;
+    boot) [[ $result == 8 && ! -f $evidence/1.launch.exit ]] ;;
+  esac
+done
+checker=$(realpath "$(dirname "$0")/check-wine-results.sh")
+evidence="$tmp/success"
+printf '0\n' >"$evidence/kit.exit"
+(cd "$tmp" && cp provider.dll xtajit64.dll && sha256sum xtajit64.dll > inputs.sha256)
+echo '{}' >"$tmp/prisma-wine-build.json"
+cp "$tmp/inputs.sha256" "$tmp/prisma-wine-build.json" "$evidence/"
+bash "$checker" "$tmp" "$evidence"
+for field in 1.provider 2.launch.exit 3.stdout 3.stderr 1.after 1.start kit.exit inputs.sha256; do
+  cp "$evidence/$field" "$tmp/original"
+  echo 'corrupt' >"$evidence/$field"
+  if bash "$checker" "$tmp" "$evidence" >"$tmp/output" 2>&1; then
+    echo "accepted invalid evidence for $field" >&2
+    exit 1
+  fi
+  cp "$tmp/original" "$evidence/$field"
+done
 echo 'Wine cycle runner tests passed'
