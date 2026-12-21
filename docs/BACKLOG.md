@@ -683,6 +683,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
       display its rendered prompt, stop it and verify a clean second launch.
 - [x] (d890c30f) F3-ND-016: Persist the daily Wine drive, registry and imported apps and expose them in an interactive Android cmd.exe session.
 - [~|codex] F3-ND-017: Verify Wine backups and launch persistent programs from Android shortcuts.
+- [~|codex] F3-ND-018: Sync small documents on demand across the signed Linux and Wine tablet apps.
 - [~|codex] F3-LX-001: Provision and verify a separate Parrot ARM64 user environment on SM-X910.
 
 ### F3-XS — X server / display
