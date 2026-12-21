@@ -53,7 +53,8 @@ impl ProviderOwnedMappingGuard {
         // SAFETY: JIT allocation runs synchronously on Wine's current
         // simulation thread, whose CHPE area outlives this scoped guard.
         let area = unsafe { current_wine_cpu_area() }.map_err(|_| {
-            ExecError::Alloc(std::io::Error::other(
+            ExecError::Alloc(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
                 "Wine CHPE CPU area unavailable during provider JIT allocation",
             ))
         })?;
@@ -499,7 +500,7 @@ impl std::error::Error for DispatchError {}
 
 #[cfg(any(test, all(windows, target_arch = "arm64ec")))]
 impl DispatchError {
-    pub(super) const fn diagnostic_marker(&self) -> &'static [u8] {
+    pub(super) fn diagnostic_marker(&self) -> &'static [u8] {
         match self {
             Self::InvalidLimits => b"prisma-error: invalid-limits\n",
             Self::MemoryRead { .. } => b"prisma-error: memory-read\n",
@@ -509,7 +510,17 @@ impl DispatchError {
                 TranslateError::Truncated { .. } => b"prisma-error: translation-truncated\n",
             },
             Self::Execution { source, .. } => match source {
-                ExecError::Alloc(_) => b"prisma-error: execution-alloc\n",
+                ExecError::Alloc(error) => match (error.raw_os_error(), error.kind()) {
+                    (Some(_), _) => b"prisma-error: execution-alloc-os\n",
+                    (_, std::io::ErrorKind::NotConnected) => {
+                        b"prisma-error: execution-alloc-context\n"
+                    }
+                    (_, std::io::ErrorKind::WouldBlock) => b"prisma-error: execution-alloc-busy\n",
+                    (_, std::io::ErrorKind::InvalidInput) => {
+                        b"prisma-error: execution-alloc-size\n"
+                    }
+                    _ => b"prisma-error: execution-alloc-budget\n",
+                },
                 ExecError::Write => b"prisma-error: execution-write\n",
                 ExecError::Protect(_) => b"prisma-error: execution-protect\n",
                 ExecError::WrongArch => b"prisma-error: execution-wrong-arch\n",
@@ -914,7 +925,8 @@ pub trait BlockExecutor {
 }
 
 #[cfg(any(test, target_arch = "arm64ec"))]
-const MAX_JIT_CACHE_BYTES: usize = 128 * 1024 * 1024;
+// Wine simulation threads share this RX budget independently of their IR caches.
+const MAX_JIT_CACHE_BYTES: usize = 96 * 1024 * 1024;
 // Historical Go allocator probes are confined to regression tests.
 #[cfg(test)]
 const RECENT_JIT_RIP_COUNT: usize = 32;
@@ -2166,6 +2178,8 @@ const fn should_record_stack_event(event: MorestackEvent) -> bool {
 #[derive(Debug)]
 struct JitCache {
     // The vector owns the mappings. Repair both indices after swap_remove.
+    // Each live invocation pins an RX address, including aliases at other RIPs.
+    active: Vec<usize>,
     order: std::collections::VecDeque<u64>,
     slots: BTreeMap<u64, usize>,
     bodies: BTreeMap<u64, usize>,
@@ -2183,6 +2197,7 @@ struct JitCache {
 impl Default for JitCache {
     fn default() -> Self {
         Self {
+            active: Vec::new(),
             order: std::collections::VecDeque::new(),
             slots: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -2245,11 +2260,15 @@ impl JitCache {
         hasher.finish()
     }
 
-    fn evict_oldest(&mut self) -> prisma_runtime::jit_memory::ExecBuffer {
-        let rip = self
-            .order
-            .pop_front()
-            .expect("eviction requires a live slot");
+    fn pinned(&self, rip: u64) -> bool {
+        let slot = self.slots[&rip];
+        self.active
+            .contains(&(self.buffers[slot].2.as_ptr() as usize))
+    }
+
+    fn evict_oldest(&mut self) -> Option<prisma_runtime::jit_memory::ExecBuffer> {
+        let index = self.order.iter().position(|rip| !self.pinned(*rip))?;
+        let rip = self.order.remove(index)?;
         let slot = self.slots.remove(&rip).expect("indexed JIT mapping");
         let (old_rip, code, buffer) = self.buffers.swap_remove(slot);
         debug_assert_eq!(old_rip, rip);
@@ -2265,7 +2284,7 @@ impl JitCache {
                 self.bodies.insert(moved_key, slot);
             }
         }
-        buffer
+        Some(buffer)
     }
 
     fn checked_total(&self, capacity: usize) -> Result<usize, ExecError> {
@@ -2274,7 +2293,7 @@ impl JitCache {
         })?;
         if new_total > MAX_JIT_CACHE_BYTES {
             return Err(ExecError::Alloc(std::io::Error::other(
-                "ARM64EC JIT cache reached its 128 MiB limit",
+                "ARM64EC JIT cache reached its byte limit",
             )));
         }
         Ok(new_total)
@@ -2299,42 +2318,100 @@ fn exact_jit_code_match(left: &[u8], right: &[u8]) -> bool {
     true
 }
 
-/// Per-thread owner of executable translations.
-///
-/// RX pages stay immutable. Eviction releases whole mappings after the
-/// cache lock is released. `ThreadTerm` drops all remaining mappings.
+/// Process-wide cache shared by the Wine simulation threads.
+/// RX mappings stay immutable and are released outside the cache lock.
 #[derive(Debug, Default)]
 pub struct PrismaExecutor {
     #[cfg(any(test, target_arch = "arm64ec"))]
     cache: Mutex<JitCache>,
-    #[cfg(any(test, target_arch = "arm64ec"))]
-    executing: AtomicUsize,
 }
 
 #[cfg(any(test, target_arch = "arm64ec"))]
-struct ExecutionLease<'a>(&'a AtomicUsize);
+struct PinnedEntry<'a> {
+    executor: &'a PrismaExecutor,
+    ptr: *const u8,
+}
 
 #[cfg(any(test, target_arch = "arm64ec"))]
-impl Drop for ExecutionLease<'_> {
+impl Drop for PinnedEntry<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut cache = self
+            .executor
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = cache
+            .active
+            .iter()
+            .position(|&addr| addr == self.ptr as usize)
+            .expect("every live JIT entry has a pin");
+        cache.active.swap_remove(index);
     }
 }
 
 #[cfg(any(test, target_arch = "arm64ec"))]
 impl PrismaExecutor {
-    fn enter_execution(&self) -> ExecutionLease<'_> {
-        self.executing.fetch_add(1, Ordering::AcqRel);
-        ExecutionLease(&self.executing)
+    fn pin(&self, cache: &mut JitCache, ptr: *const u8) -> PinnedEntry<'_> {
+        cache.active.push(ptr as usize);
+        PinnedEntry {
+            executor: self,
+            ptr,
+        }
+    }
+
+    fn lookup(&self, rip: u64, code: &[u8]) -> Option<PinnedEntry<'_>> {
+        let mut cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ptr = cache.get(rip, code)?.as_ptr();
+        let entry = self.pin(&mut cache, ptr);
+        drop(cache);
+        Some(entry)
     }
 
     #[cfg(test)]
     fn cached_entry(&self, guest_rip: u64, code: &[u8]) -> Option<*const u8> {
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(guest_rip, code)
-            .map(prisma_runtime::jit_memory::ExecBuffer::as_ptr)
+        self.lookup(guest_rip, code).map(|entry| entry.ptr)
+    }
+
+    fn allocate_with_retry(
+        &self,
+        size: usize,
+        mut allocate: impl FnMut(usize) -> std::io::Result<prisma_runtime::jit_memory::ExecBuffer>,
+    ) -> Result<prisma_runtime::jit_memory::ExecBuffer, ExecError> {
+        let first = match allocate(size) {
+            Ok(buffer) => return Ok(buffer),
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                return Err(ExecError::Alloc(error));
+            }
+            Err(error) => error,
+        };
+        // VirtualAlloc can run out of mappings before the cache byte limit.
+        // Retire one whole buffer at a time, with no heap allocation on this path.
+        let mut released = 0;
+        for _ in 0..16 {
+            let retired = {
+                let mut cache = self
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(buffer) = cache.evict_oldest() else {
+                    break;
+                };
+                drop(cache);
+                buffer
+            };
+            released += retired.capacity();
+            drop(retired);
+            if released >= size {
+                break;
+            }
+        }
+        if released == 0 {
+            return Err(ExecError::Alloc(first));
+        }
+        allocate(size).map_err(ExecError::Alloc)
     }
 
     fn publish_entry(
@@ -2342,7 +2419,7 @@ impl PrismaExecutor {
         guest_rip: u64,
         code: Vec<u8>,
         buffer: prisma_runtime::jit_memory::ExecBuffer,
-    ) -> Result<*const u8, ExecError> {
+    ) -> Result<PinnedEntry<'_>, ExecError> {
         self.publish_with_limit(guest_rip, code, buffer, MAX_JIT_CACHE_BYTES)
     }
 
@@ -2352,7 +2429,7 @@ impl PrismaExecutor {
         code: Vec<u8>,
         buffer: prisma_runtime::jit_memory::ExecBuffer,
         limit: usize,
-    ) -> Result<*const u8, ExecError> {
+    ) -> Result<PinnedEntry<'_>, ExecError> {
         let mut retired = Vec::new();
         let mut cache = self
             .cache
@@ -2362,6 +2439,7 @@ impl PrismaExecutor {
             .get(guest_rip, &code)
             .map(prisma_runtime::jit_memory::ExecBuffer::as_ptr)
         {
+            let entry = self.pin(&mut cache, entry);
             drop(cache);
             drop(buffer);
             drop(code);
@@ -2371,14 +2449,14 @@ impl PrismaExecutor {
         let available = limit.checked_sub(buffer.capacity()).ok_or_else(|| {
             ExecError::Alloc(std::io::Error::other("JIT mapping exceeds cache budget"))
         })?;
-        // Production owns one executor per Wine thread. A concurrent or
-        // nested invocation may still be running a pointer from this cache.
-        if (cache.bytes > available || cache.slots.contains_key(&guest_rip))
-            && self.executing.load(Ordering::Acquire) > 1
-        {
-            return Err(ExecError::Alloc(std::io::Error::other(
-                "cannot retire an active JIT mapping",
-            )));
+        let busy = || {
+            ExecError::Alloc(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "JIT mapping in use",
+            ))
+        };
+        if cache.slots.contains_key(&guest_rip) && cache.pinned(guest_rip) {
+            return Err(busy());
         }
         while cache.bytes > available {
             if let Some(&slot) = cache.slots.get(&guest_rip) {
@@ -2386,7 +2464,7 @@ impl PrismaExecutor {
                     break;
                 }
             }
-            retired.push(cache.evict_oldest());
+            retired.push(cache.evict_oldest().ok_or_else(busy)?);
         }
         let slot = cache.slots.get(&guest_rip).copied();
         let previous_total = cache.bytes;
@@ -2422,6 +2500,7 @@ impl PrismaExecutor {
         };
         cache.bodies.insert(key, index);
         cache.bytes = new_total;
+        let entry = self.pin(&mut cache, entry);
         drop(cache);
         drop(stale);
         drop(retired);
@@ -2503,21 +2582,13 @@ impl BlockExecutor for PrismaExecutor {
             use prisma_runtime::executor::wrap_block;
             use prisma_runtime::jit_memory::ExecBuffer;
 
-            let _lease = self.enter_execution();
-            let cached_entry = {
-                let cache = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache.get(guest_rip, &code).map(ExecBuffer::as_ptr)
-            };
-            let entry = if let Some(entry) = cached_entry {
+            let entry = if let Some(entry) = self.lookup(guest_rip, &code) {
                 drop(code);
                 entry
             } else {
                 let callable = wrap_block(&code);
                 let provider_allocation = ProviderOwnedMappingGuard::enter()?;
-                let mut buffer = ExecBuffer::alloc(callable.len()).map_err(ExecError::Alloc)?;
+                let mut buffer = self.allocate_with_retry(callable.len(), ExecBuffer::alloc)?;
                 drop(provider_allocation);
                 if !buffer.write(&callable) {
                     return Err(ExecError::Write);
@@ -2549,7 +2620,7 @@ impl BlockExecutor for PrismaExecutor {
                 let active_jit_frame = ActiveJitFrameGuard::enter(frame, guest_rip);
                 // SAFETY: `entry` and `frame` stay live for this exact invocation.
                 let register_mask =
-                    unsafe { execute_arm64_jit(entry, frame as *mut CpuStateFrame) };
+                    unsafe { execute_arm64_jit(entry.ptr, frame as *mut CpuStateFrame) };
                 drop(active_jit_frame);
                 register_mask
             };
@@ -3281,7 +3352,7 @@ mod tests {
             let entry = executor
                 .publish_entry(guest_rip, code.clone(), buffer)
                 .unwrap();
-            assert_eq!(executor.cached_entry(guest_rip, &code), Some(entry));
+            assert_eq!(executor.cached_entry(guest_rip, &code), Some(entry.ptr));
         }
         let cache = executor.cache.lock().unwrap();
         let entry_count = cache.buffers.len();
@@ -3321,13 +3392,19 @@ mod tests {
         let code = [1, 2, 3, 4];
         let buffer = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
         let capacity = buffer.capacity();
-        let first = executor.publish_entry(1, code.to_vec(), buffer).unwrap();
+        let first = executor
+            .publish_entry(1, code.to_vec(), buffer)
+            .unwrap()
+            .ptr;
         for rip in 2..=1000 {
             assert_eq!(executor.cached_entry(rip, &code), Some(first));
         }
         let second = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
         assert_eq!(
-            executor.publish_entry(2, code.to_vec(), second).unwrap(),
+            executor
+                .publish_entry(2, code.to_vec(), second)
+                .unwrap()
+                .ptr,
             first
         );
         {
@@ -3344,7 +3421,7 @@ mod tests {
         let next = prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
         let replacement = executor.publish_entry(1, vec![7; 4], next).unwrap();
         assert!(executor.cached_entry(2, &code).is_none());
-        assert_eq!(executor.cached_entry(2, &[7; 4]), Some(replacement));
+        assert_eq!(executor.cached_entry(2, &[7; 4]), Some(replacement.ptr));
         assert_eq!(executor.cache.lock().unwrap().bodies.len(), 1);
     }
 
@@ -3363,7 +3440,10 @@ mod tests {
                     prisma_runtime::jit_memory::ExecBuffer::alloc(code.len()).unwrap();
                 assert!(candidate.write(&code));
                 barrier.wait();
-                executor.publish_entry(guest_rip, code, candidate).unwrap() as usize
+                executor
+                    .publish_entry(guest_rip, code, candidate)
+                    .unwrap()
+                    .ptr as usize
             })
         });
         let entries: Vec<_> = workers
@@ -3410,7 +3490,7 @@ mod tests {
         assert_eq!(executor.cached_entry(guest_rip, &first_code), None);
         assert_eq!(
             executor.cached_entry(guest_rip, &second_code),
-            Some(second_entry)
+            Some(second_entry.ptr)
         );
         let cache = executor.cache.lock().unwrap();
         assert_eq!(cache.buffers.len(), 1);
@@ -4077,6 +4157,96 @@ mod tests {
     }
 
     #[test]
+    fn jit_pins_protect_only_live_mappings_across_threads_and_aliases() {
+        use prisma_runtime::jit_memory::ExecBuffer;
+        let executor = PrismaExecutor::default();
+        let budget = 2 * ExecBuffer::alloc(1).unwrap().capacity();
+        let publish = |rip, byte| {
+            executor.publish_with_limit(rip, vec![byte], ExecBuffer::alloc(1).unwrap(), budget)
+        };
+        let first = publish(1, 1).unwrap();
+        let alias = executor.lookup(99, &[1]).unwrap();
+        assert_eq!(first.ptr, alias.ptr);
+        drop(first);
+        publish(2, 2).unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let third = publish(3, 3).unwrap();
+                    assert!(executor.cached_entry(2, &[2]).is_none());
+                    assert!(publish(4, 4).is_err());
+                    assert!(publish(1, 9).is_err());
+                    let mut attempts = 0;
+                    assert!(executor
+                        .allocate_with_retry(1, |_| {
+                            attempts += 1;
+                            Err(std::io::Error::from_raw_os_error(8))
+                        })
+                        .is_err());
+                    assert_eq!(attempts, 1);
+                    drop(third);
+                })
+                .join()
+                .unwrap();
+        });
+        assert_eq!(executor.cached_entry(1, &[1]), Some(alias.ptr));
+        drop(alias);
+        publish(4, 4).unwrap();
+        assert!(executor.cached_entry(1, &[1]).is_none());
+        assert_eq!(executor.cache.lock().unwrap().active.len(), 0);
+    }
+
+    #[test]
+    fn jit_allocation_retries_once_only_after_releasing_idle_mappings() {
+        use prisma_runtime::jit_memory::ExecBuffer;
+        use std::io::{Error, ErrorKind};
+
+        let executor = PrismaExecutor::default();
+        let fail = || Error::from_raw_os_error(8);
+        for rip in 0..4_u8 {
+            executor
+                .publish_entry(u64::from(rip), vec![rip], ExecBuffer::alloc(1).unwrap())
+                .unwrap();
+        }
+        let page = executor.cache.lock().unwrap().buffers[0].2.capacity();
+        let mut calls = 0;
+        let buffer = executor
+            .allocate_with_retry(page + 1, |size| {
+                calls += 1;
+                if calls == 1 {
+                    return Err(fail());
+                }
+                assert_eq!(executor.cache.lock().unwrap().bytes, 2 * page);
+                ExecBuffer::alloc(size)
+            })
+            .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(buffer.capacity(), 2 * page);
+        drop(buffer);
+        assert!(executor
+            .allocate_with_retry(1, |_| Err(ErrorKind::InvalidInput.into()))
+            .is_err());
+        assert_eq!(executor.cache.lock().unwrap().bytes, 2 * page);
+        calls = 0;
+        let error = executor
+            .allocate_with_retry(1, |_| {
+                calls += 1;
+                Err(fail())
+            })
+            .unwrap_err();
+        assert_eq!(calls, 2);
+        assert_eq!(executor.cache.lock().unwrap().bytes, page);
+        assert_eq!(
+            DispatchError::Execution {
+                rip: 0,
+                source: error
+            }
+            .diagnostic_marker(),
+            b"prisma-error: execution-alloc-os\n"
+        );
+    }
+
+    #[test]
     fn jit_eviction_reclaims_space_and_repairs_moved_slots() {
         use prisma_runtime::jit_memory::ExecBuffer;
         let executor = PrismaExecutor::default();
@@ -4085,15 +4255,8 @@ mod tests {
         let publish = |rip, byte, size| {
             executor.publish_with_limit(rip, vec![byte], ExecBuffer::alloc(size).unwrap(), budget)
         };
-        let _lease = executor.enter_execution();
         for value in 1_u8..=3 {
             publish(u64::from(value), value, 1).unwrap();
-        }
-        {
-            let _other = executor.enter_execution();
-            assert!(publish(4, 4, 1).is_err());
-            assert!(publish(1, 9, 1).is_err());
-            assert!(executor.cached_entry(1, &[1]).is_some());
         }
         assert!(publish(4, 4, budget + 1).is_err());
         assert!(executor.cached_entry(1, &[1]).is_some());
