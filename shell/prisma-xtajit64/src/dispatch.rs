@@ -2165,7 +2165,8 @@ const fn should_record_stack_event(event: MorestackEvent) -> bool {
 #[cfg(any(test, target_arch = "arm64ec"))]
 #[derive(Debug)]
 struct JitCache {
-    // Keep executable mappings in the linear owner. Index only stable slots.
+    // The vector owns the mappings. Repair both indices after swap_remove.
+    order: std::collections::VecDeque<u64>,
     slots: BTreeMap<u64, usize>,
     bodies: BTreeMap<u64, usize>,
     buffers: Vec<(u64, Vec<u8>, prisma_runtime::jit_memory::ExecBuffer)>,
@@ -2182,6 +2183,7 @@ struct JitCache {
 impl Default for JitCache {
     fn default() -> Self {
         Self {
+            order: std::collections::VecDeque::new(),
             slots: BTreeMap::new(),
             bodies: BTreeMap::new(),
             buffers: Vec::new(),
@@ -2243,6 +2245,29 @@ impl JitCache {
         hasher.finish()
     }
 
+    fn evict_oldest(&mut self) -> prisma_runtime::jit_memory::ExecBuffer {
+        let rip = self
+            .order
+            .pop_front()
+            .expect("eviction requires a live slot");
+        let slot = self.slots.remove(&rip).expect("indexed JIT mapping");
+        let (old_rip, code, buffer) = self.buffers.swap_remove(slot);
+        debug_assert_eq!(old_rip, rip);
+        self.bytes -= buffer.capacity();
+        let key = Self::body_key(&code);
+        if self.bodies.get(&key) == Some(&slot) {
+            self.bodies.remove(&key);
+        }
+        if let Some((moved_rip, moved_code, _)) = self.buffers.get(slot) {
+            self.slots.insert(*moved_rip, slot);
+            let moved_key = Self::body_key(moved_code);
+            if self.bodies.get(&moved_key) == Some(&self.buffers.len()) {
+                self.bodies.insert(moved_key, slot);
+            }
+        }
+        buffer
+    }
+
     fn checked_total(&self, capacity: usize) -> Result<usize, ExecError> {
         let new_total = self.bytes.checked_add(capacity).ok_or_else(|| {
             ExecError::Alloc(std::io::Error::other("ARM64EC JIT cache size overflow"))
@@ -2276,17 +2301,33 @@ fn exact_jit_code_match(left: &[u8], right: &[u8]) -> bool {
 
 /// Per-thread owner of executable translations.
 ///
-/// Keeping an executable page associated with one code body prevents QEMU/Wine
-/// from observing a stale translation when `VirtualAlloc` reuses an address.
-/// The enclosing thread context drops the whole bounded cache at `ThreadTerm`.
+/// RX pages stay immutable. Eviction releases whole mappings after the
+/// cache lock is released. `ThreadTerm` drops all remaining mappings.
 #[derive(Debug, Default)]
 pub struct PrismaExecutor {
     #[cfg(any(test, target_arch = "arm64ec"))]
     cache: Mutex<JitCache>,
+    #[cfg(any(test, target_arch = "arm64ec"))]
+    executing: AtomicUsize,
+}
+
+#[cfg(any(test, target_arch = "arm64ec"))]
+struct ExecutionLease<'a>(&'a AtomicUsize);
+
+#[cfg(any(test, target_arch = "arm64ec"))]
+impl Drop for ExecutionLease<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(any(test, target_arch = "arm64ec"))]
 impl PrismaExecutor {
+    fn enter_execution(&self) -> ExecutionLease<'_> {
+        self.executing.fetch_add(1, Ordering::AcqRel);
+        ExecutionLease(&self.executing)
+    }
+
     #[cfg(test)]
     fn cached_entry(&self, guest_rip: u64, code: &[u8]) -> Option<*const u8> {
         self.cache
@@ -2302,6 +2343,17 @@ impl PrismaExecutor {
         code: Vec<u8>,
         buffer: prisma_runtime::jit_memory::ExecBuffer,
     ) -> Result<*const u8, ExecError> {
+        self.publish_with_limit(guest_rip, code, buffer, MAX_JIT_CACHE_BYTES)
+    }
+
+    fn publish_with_limit(
+        &self,
+        guest_rip: u64,
+        code: Vec<u8>,
+        buffer: prisma_runtime::jit_memory::ExecBuffer,
+        limit: usize,
+    ) -> Result<*const u8, ExecError> {
+        let mut retired = Vec::new();
         let mut cache = self
             .cache
             .lock()
@@ -2314,6 +2366,27 @@ impl PrismaExecutor {
             drop(buffer);
             drop(code);
             return Ok(entry);
+        }
+        let limit = limit.min(MAX_JIT_CACHE_BYTES);
+        let available = limit.checked_sub(buffer.capacity()).ok_or_else(|| {
+            ExecError::Alloc(std::io::Error::other("JIT mapping exceeds cache budget"))
+        })?;
+        // Production owns one executor per Wine thread. A concurrent or
+        // nested invocation may still be running a pointer from this cache.
+        if (cache.bytes > available || cache.slots.contains_key(&guest_rip))
+            && self.executing.load(Ordering::Acquire) > 1
+        {
+            return Err(ExecError::Alloc(std::io::Error::other(
+                "cannot retire an active JIT mapping",
+            )));
+        }
+        while cache.bytes > available {
+            if let Some(&slot) = cache.slots.get(&guest_rip) {
+                if cache.bytes - cache.buffers[slot].2.capacity() <= available {
+                    break;
+                }
+            }
+            retired.push(cache.evict_oldest());
         }
         let slot = cache.slots.get(&guest_rip).copied();
         let previous_total = cache.bytes;
@@ -2342,6 +2415,7 @@ impl PrismaExecutor {
             }
             Some(old)
         } else {
+            cache.order.push_back(guest_rip);
             cache.buffers.push(candidate);
             cache.slots.insert(guest_rip, index);
             None
@@ -2350,6 +2424,7 @@ impl PrismaExecutor {
         cache.bytes = new_total;
         drop(cache);
         drop(stale);
+        drop(retired);
         Ok(entry)
     }
 }
@@ -2428,6 +2503,7 @@ impl BlockExecutor for PrismaExecutor {
             use prisma_runtime::executor::wrap_block;
             use prisma_runtime::jit_memory::ExecBuffer;
 
+            let _lease = self.enter_execution();
             let cached_entry = {
                 let cache = self
                     .cache
@@ -3998,6 +4074,53 @@ mod tests {
         assert_eq!(events.map(|event| event.rip), [2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(trace.take_recent(), Some((events, count)));
         assert_eq!(trace.take_recent(), None);
+    }
+
+    #[test]
+    fn jit_eviction_reclaims_space_and_repairs_moved_slots() {
+        use prisma_runtime::jit_memory::ExecBuffer;
+        let executor = PrismaExecutor::default();
+        let page = ExecBuffer::alloc(1).unwrap().capacity();
+        let budget = 3 * page;
+        let publish = |rip, byte, size| {
+            executor.publish_with_limit(rip, vec![byte], ExecBuffer::alloc(size).unwrap(), budget)
+        };
+        let _lease = executor.enter_execution();
+        for value in 1_u8..=3 {
+            publish(u64::from(value), value, 1).unwrap();
+        }
+        {
+            let _other = executor.enter_execution();
+            assert!(publish(4, 4, 1).is_err());
+            assert!(publish(1, 9, 1).is_err());
+            assert!(executor.cached_entry(1, &[1]).is_some());
+        }
+        assert!(publish(4, 4, budget + 1).is_err());
+        assert!(executor.cached_entry(1, &[1]).is_some());
+        publish(4, 4, 1).unwrap();
+        assert!(executor.cached_entry(1, &[1]).is_none());
+        assert!(executor.cached_entry(99, &[1]).is_none());
+        assert!(executor.cached_entry(99, &[3]).is_some());
+        publish(3, 9, page + 1).unwrap();
+        assert!(executor.cached_entry(2, &[2]).is_none());
+        assert!(executor.cached_entry(99, &[3]).is_none());
+        assert!(executor.cached_entry(99, &[9]).is_some());
+        assert!(executor.cached_entry(4, &[4]).is_some());
+        for n in 5_u8..=100 {
+            publish(u64::from(n), n, 1).unwrap();
+            let cache = executor.cache.lock().unwrap();
+            assert!(cache.bytes <= budget);
+            assert_eq!(cache.slots.len(), cache.order.len());
+            assert_eq!(cache.bodies.len(), cache.buffers.len());
+            assert_eq!(
+                cache.bytes,
+                cache.buffers.iter().map(|x| x.2.capacity()).sum()
+            );
+            for (slot, (rip, body, _)) in cache.buffers.iter().enumerate() {
+                assert_eq!(cache.slots[rip], slot);
+                assert_eq!(cache.bodies[&JitCache::body_key(body)], slot);
+            }
+        }
     }
 
     #[test]
