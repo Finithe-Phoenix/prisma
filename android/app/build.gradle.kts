@@ -6,6 +6,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+val probeDir = providers.gradleProperty("prismaProbeDir").orNull?.let { file(it) }
+
 android {
     namespace = "dev.prismaemu.app"
     compileSdk = 35
@@ -26,6 +28,7 @@ android {
         applicationId = "dev.prismaemu.app"
         minSdk = 29  // Android 10 — required for our W^X / MAP_JIT story
         targetSdk = 35
+        buildConfigField("boolean", "PRISMA_PROBE", "false")
         versionCode = 1
         versionName = "0.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -44,10 +47,11 @@ android {
             if (prismaDebugKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("prismaDebug")
             }
-            ndk {
-                // Desktop UI smoke tests run on the x86_64 AVD. Production
-                // execution remains arm64-v8a, where the Prisma DBT runs.
-                abiFilters += "x86_64"
+            if (probeDir != null) {
+                applicationIdSuffix = ".probe"
+                buildConfigField("boolean", "PRISMA_PROBE", "true")
+            } else {
+                ndk { abiFilters += "x86_64" }
             }
         }
         release {
@@ -56,6 +60,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+        }
+    }
+
+    probeDir?.let { dir ->
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/probe/AndroidManifest.xml")
+            jniLibs.srcDir(dir.resolve("jniLibs"))
+            assets.srcDir(dir.resolve("assets"))
         }
     }
 
@@ -68,6 +80,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -94,7 +107,7 @@ tasks.register<Exec>("connectDockerEmulator") {
 }
 
 tasks.whenTaskAdded {
-    if (name.startsWith("install") && name.endsWith("Debug")) {
+    if (probeDir == null && name.startsWith("install") && name.endsWith("Debug")) {
         dependsOn("connectDockerEmulator")
     }
 }

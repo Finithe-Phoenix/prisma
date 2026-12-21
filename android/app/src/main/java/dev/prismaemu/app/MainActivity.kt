@@ -21,6 +21,10 @@ class MainActivity : ComponentActivity() {
             var languageTag by remember { mutableStateOf(languagePreferences.load()) }
             PrismaLocale(languageTag) {
                 PrismaTheme {
+                    if (BuildConfig.PRISMA_PROBE) {
+                        RealExecutionDemo(onDismiss = { finish() })
+                        return@PrismaTheme
+                    }
                     val store = remember { ContainerStore() }
                     PrismaAppShell(
                         store = store,

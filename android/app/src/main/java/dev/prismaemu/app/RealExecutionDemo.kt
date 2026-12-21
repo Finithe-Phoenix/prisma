@@ -23,8 +23,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.Dispatchers
@@ -46,40 +48,57 @@ private data class ProbeCopy(
 )
 
 @Composable
-private fun probeCopy(): ProbeCopy = when (LocalPrismaLanguage.current.tag) {
-    "es" -> ProbeCopy(
-        title = "Ejecución real",
-        ready = "PE x86-64 → ARM64",
-        description = "Ejecuta un PE32+ real mediante el loader, traductor, backend ARM64, memoria JIT y Session de Prisma.",
-        run = "Ejecutar PE real",
-        running = "Ejecutando en ARM64 emulado…",
-        idle = "Aún no se ha ejecutado",
-        real = "EJECUCIÓN CONFIRMADA",
-        unavailable = "WORKER NO DISPONIBLE",
-        failed = "EJECUCIÓN FALLIDA",
-        evidence = "Evidencia producida por el runtime",
-        honestNote = "En esta PC, QEMU emula la CPU ARM64. El PE y el JIT de Prisma sí se ejecutan; estas cifras no representan rendimiento de un teléfono.",
-    )
-    else -> ProbeCopy(
-        title = "Real execution",
-        ready = "x86-64 PE → ARM64",
-        description = "Runs a real PE32+ through Prisma's loader, translator, ARM64 backend, JIT memory, and Session loop.",
-        run = "Run real PE",
-        running = "Running on emulated ARM64…",
-        idle = "Not executed yet",
-        real = "EXECUTION CONFIRMED",
-        unavailable = "WORKER UNAVAILABLE",
-        failed = "EXECUTION FAILED",
-        evidence = "Runtime-produced evidence",
-        honestNote = "On this PC, QEMU emulates the ARM64 CPU. The PE and Prisma JIT really execute; these numbers are not phone performance results.",
-    )
+private fun probeCopy(): ProbeCopy {
+    val desktop = ExecutionProbeClient.desktop
+    val probe = BuildConfig.PRISMA_PROBE
+    return when (LocalPrismaLanguage.current.tag) {
+        "es" -> ProbeCopy(
+            title = if (probe) "Prisma ARM64" else "Ejecución real",
+            ready = "PE x86-64 → ARM64",
+            description = if (probe) {
+                "Prueba local de Oh My Posh 30.6.3. Cada ciclo ejecuta un PE de control y las primeras 18 instrucciones del archivo oficial de Windows."
+            } else "Ejecuta un PE32+ real mediante el loader, traductor, backend ARM64, memoria JIT y Session de Prisma.",
+            run = if (probe) "Ejecutar 3 ciclos" else "Ejecutar PE real",
+            running = if (desktop) "Ejecutando en QEMU…" else "Ejecutando en Android…",
+            idle = "Aún no se ha ejecutado",
+            real = if (probe) "ARRANQUE PARCIAL VERIFICADO" else "EJECUCIÓN CONFIRMADA",
+            unavailable = "MOTOR NO DISPONIBLE",
+            failed = "EJECUCIÓN FALLIDA",
+            evidence = "Evidencia producida por el runtime",
+            honestNote = when {
+                probe -> "La prueba se detiene antes de CPUID. Queda pendiente ejecutar el comando version con Wine."
+                desktop -> "El equipo de escritorio ejecuta el control con QEMU. El resultado corresponde al emulador."
+                else -> "La prueba usa la biblioteca local de Prisma en Android."
+            },
+        )
+        else -> ProbeCopy(
+            title = if (probe) "Prisma ARM64" else "Real execution",
+            ready = "x86-64 PE → ARM64",
+            description = if (probe) {
+                "Local Oh My Posh 30.6.3 test. Each cycle runs a control PE and the first 18 instructions of the official Windows executable."
+            } else "Runs a real PE32+ through Prisma's loader, translator, ARM64 backend, JIT memory, and Session loop.",
+            run = if (probe) "Run 3 cycles" else "Run real PE",
+            running = if (desktop) "Running in QEMU…" else "Running on Android…",
+            idle = "Not executed yet",
+            real = if (probe) "STARTUP PREFIX VERIFIED" else "EXECUTION CONFIRMED",
+            unavailable = "ENGINE UNAVAILABLE",
+            failed = "EXECUTION FAILED",
+            evidence = "Runtime-produced evidence",
+            honestNote = when {
+                probe -> "The test stops before CPUID. The version command under Wine is still pending."
+                desktop -> "The desktop runs the control in QEMU. Results apply to the emulator."
+                else -> "This test uses Prisma’s local Android library."
+            },
+        )
+    }
 }
 
 @Composable
 fun RealExecutionDemo(onDismiss: () -> Unit) {
     val copy = probeCopy()
+    val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var report by remember { mutableStateOf<String?>(null) }
+    var report by rememberSaveable { mutableStateOf<String?>(null) }
     var running by remember { mutableStateOf(false) }
     BackHandler(onBack = onDismiss)
 
@@ -91,7 +110,7 @@ fun RealExecutionDemo(onDismiss: () -> Unit) {
         PrismaTopBar(
             title = copy.title,
             subtitle = copy.ready,
-            statusColor = if (report?.startsWith("REAL|") == true) PrismaSuccess else PrismaPrimary,
+            statusColor = if (report.isVerified()) PrismaSuccess else PrismaPrimary,
             onBack = onDismiss,
         )
         LazyColumn(
@@ -110,7 +129,7 @@ fun RealExecutionDemo(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(PrismaSpacing.Lg),
                     ) {
                         Text(
-                            text = "PE32+  x86-64   →   SSA   →   ARM64   →   QEMU",
+                            text = if (ExecutionProbeClient.desktop) "PE x86-64 → ARM64 · QEMU" else "PE x86-64 → ARM64 · Android",
                             color = PrismaPrimary,
                             style = PrismaTypography.labelMedium,
                             fontFamily = FontFamily.Monospace,
@@ -132,7 +151,7 @@ fun RealExecutionDemo(onDismiss: () -> Unit) {
                                 running = true
                                 report = null
                                 scope.launch {
-                                    report = withContext(Dispatchers.IO) { ExecutionProbeClient.run() }
+                                    report = withContext(Dispatchers.IO) { ExecutionProbeClient.run(context) }
                                     running = false
                                 }
                             },
@@ -173,17 +192,19 @@ fun RealExecutionDemo(onDismiss: () -> Unit) {
     }
 }
 
+private fun String?.isVerified() = this != null && startsWith(if (BuildConfig.PRISMA_PROBE) "BOOTSTRAP|" else "REAL|")
+
 @Composable
 private fun ProbeEvidenceCard(report: String?, copy: ProbeCopy) {
     val status = when {
         report == null -> copy.idle
-        report.startsWith("REAL|") -> copy.real
+        report.isVerified() -> copy.real
         report.startsWith("UNAVAILABLE|") -> copy.unavailable
         else -> copy.failed
     }
     val statusColor = when {
         report == null -> PrismaTextMuted
-        report.startsWith("REAL|") -> PrismaSuccess
+        report.isVerified() -> PrismaSuccess
         report.startsWith("UNAVAILABLE|") -> PrismaWarning
         else -> PrismaError
     }
@@ -229,7 +250,7 @@ private fun ProbeEvidenceCard(report: String?, copy: ProbeCopy) {
                         fontFamily = FontFamily.Monospace,
                     )
                     Text(
-                        text = value.take(36),
+                        text = value,
                         color = PrismaTextPrimary,
                         style = PrismaTypography.labelMedium,
                         fontFamily = FontFamily.Monospace,
