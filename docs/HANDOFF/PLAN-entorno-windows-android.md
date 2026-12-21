@@ -30,26 +30,25 @@ cambiaría el consumo de memoria, la distribución y los criterios de prueba.
 
 ## Punto de partida comprobado
 
-La [Galaxy Tab S9 Ultra](PRUEBA-SM-X910.md) ya ejecutó el arranque parcial
-desde el APK y el comando completo vía Wine en la consola de Android.
-Falta unir ambos recorridos en la app y resolver el fallo intermitente al
-salir después de una cancelación sin afinidad de CPU.
+La [Galaxy Tab S9 Ultra](PRUEBA-SM-X910.md) ejecutó tres ciclos completos
+desde Prisma Wine. El paquete experimental integra Wine y el proveedor con
+una CPU por sesión. Sigue abierto el fallo intermitente tras cancelar sin
+afinidad de CPU. Falta validar el uso táctil con el cable desconectado.
 
 | Área | Evidencia actual | Trabajo pendiente |
 |---|---|---|
-| Motor | [Tres ciclos de Oh My Posh](PLAN-cierre-2026-12-19.md#tres-ciclos-locales-verificados) con código 0 en QEMU ARM64. Wine 11.14 tiene ahora un artefacto local v3 verificado. | Probar la integración real del APK y medirla en dispositivo. |
-| Lanzamiento | [El puente JNI](../../shell/orchestrator/src/jni_bridge.rs) carga un PE y crea módulos sintéticos. [ConsoleSession](../../shell/orchestrator/src/console_session.rs) ya administra procesos y tuberías. | Conectar una sesión de Wine real al ciclo de vida de Android y gestionar todo el árbol de procesos. |
+| Motor | [Prisma Wine](../../tools/windows-apps/oh-my-posh/android/apk/README.md) ejecutó Oh My Posh 30.6.3, cmd.exe y una segunda consola x64 sin red. | Probar otros dispositivos y medir memoria máxima durante sesiones largas. |
+| Lanzamiento | WineRunner inicia procesos de la app, recoge ambos canales y comprueba el cierre del servidor. Se probaron la cancelación y el error de invitado. | Integrar la terminal interactiva y comprobar recuperación tras la muerte del proceso de Android. |
 | Espacios | [ContainerStore](../../android/app/src/main/java/dev/prismaemu/app/ContainerStore.kt) contiene ejemplos en memoria. [Container](../../shell/orchestrator/src/container.rs) crea directorios y guarda configuración. | Reemplazar la instalación simulada y los métodos de arranque y parada pendientes. |
 | Archivos | [El importador](../../android/app/src/main/java/dev/prismaemu/app/PrismaDashboard.kt) copia el archivo elegido a `drive_c/program.exe` y pide ejecutarlo. | Evitar que una segunda importación sobrescriba la primera. Separar importar, instalar y abrir. |
 | Ventanas | [DemoHub](../../android/app/src/main/java/dev/prismaemu/app/DemoHub.kt) distingue las simulaciones de la prueba del traductor. El [Dockerfile de Wine](../../docker/Dockerfile.wine-arm64) deshabilita X, Wayland, OpenGL, Vulkan y las principales salidas de audio. | Crear un perfil gráfico verificable conservando la variante de consola para diagnóstico. |
 
 Estas evidencias tienen prioridad sobre las casillas históricas de ROADMAP.
-El plan conserva el orden de [BACKLOG](../BACKLOG.md). Hasta cerrar
-`F3-WN-019`, las etapas siguientes se mantienen como propuestas.
+El plan conserva el orden del [backlog](../BACKLOG.md).
 
 ## Orden de implementación y criterios de salida
 
-### 1. Ejecutar en el teléfono · F3-WN-019
+### 1. Ejecución local · F3-WN-019 verificado en tableta
 
 1. Verificar arquitectura del dispositivo y del APK, tamaño de página, espacio,
    memoria y versión de Android. Conservar hashes de Wine, DLL, APK y programa.

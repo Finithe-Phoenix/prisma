@@ -6,10 +6,10 @@ v1.0 RELEASED
 > el código fuente directamente (no de memoria ni de los docs históricos). Para
 > el plan hacia adelante ver [ROADMAP.md](ROADMAP.md).
 
-Última actualización: 2026-08-17 America/Mexico_City.
+Ejecución Android actualizada el 2026-12-21. Inventario del 2026-08-17.
 Método: sondeo del core C++ + evidencia versionada del runtime Rust, Android,
 Wine ARM64EC y workflows de ejecución real. Las tablas ISA históricas se
-mantienen; el checkpoint operativo actual está en
+mantienen; el checkpoint de migración está en
 [HANDOFF-migration-2026-08-17.md](HANDOFF/HANDOFF-migration-2026-08-17.md).
 
 ---
@@ -19,22 +19,18 @@ mantienen; el checkpoint operativo actual está en
 **Un JIT x86→ARM64 funcional para un subconjunto amplio del ISA (incluyendo
 SSE..SSE4.1, AVX-128, AVX-256, FMA3, BMI2, AES-NI, SHA-NI, CRC32 y x87), con
 reescritura Rust, app Android Compose y un puente experimental Wine ARM64EC.**
-El provider real ya carga e inicializa, pero todavía no ejecuta el primer `.exe`
-Windows de extremo a extremo: `F3-WN-019` permanece activo.
+La [prueba de Prisma Wine en una Galaxy Tab S9 Ultra](HANDOFF/PRUEBA-SM-X910.md)
+completó tres ciclos de Oh My Posh 30.6.3 x64 bajo el UID de la aplicación.
+Se verificaron la salida exacta, el código 0, el proveedor nativo con 20
+exportaciones, la liberación del bloqueo y la eliminación de los prefijos.
 
-### Checkpoint Windows real
+### Ejecución de Windows en Android
 
-- Fixture oficial: Oh My Posh 30.6.3, x86-64, fijado por versión y SHA-256.
-- Wine 11.14 ARM64/ARM64EC y provider Prisma `xtajit64` con contrato exacto de
-  20 exports.
-- `wineboot`, `ProcessInit` y `ThreadInit` completan.
-- Causa del fallo aislada por desensamblado: el `BaseThreadInitThunk` ARM64
-  ejecutaba el entrypoint x64 con `blr x1`, omitiendo el dispatcher híbrido.
-- El patch local ahora enruta el entrypoint por `__os_arm64x_dispatch_icall` y
-  exige esa secuencia en el binario compilado. La reconstrucción y ejecución
-  real siguen pendientes por el gate de memoria.
-- Gate pendiente: stdout de versión correcto, código 0 y tres ciclos limpios
-  sin procesos, handles, mappings ni temporales sobrevivientes.
+El [APK experimental](../tools/windows-apps/oh-my-posh/android/apk/README.md)
+integra Wine 11.14 y Prisma. El perfil es de consola sin red, una CPU y
+una unidad C nueva por ejecución. Se probaron un segundo PE x64,
+cmd.exe, la cancelación y la recuperación. Falta validar la interacción
+táctil y trabajar en persistencia, terminal interactiva y ventanas.
 
 ---
 
@@ -186,7 +182,7 @@ Windows de extremo a extremo: `F3-WN-019` permanece activo.
 | Fase 0-1 (Fundación + decoder + IR Lean) | abr-nov 2026 | ✅ esencialmente |
 | **Fase 2 (ISA completo + Linux user-mode)** | dic 2026-may 2027 | **🟡 en curso** (ISA amplio; falta syscall layer, coreutils, benchmark) |
 | Fase 2.5 (6 pilares de investigación) | jun-nov 2027 | ⬜ no empezada |
-| **Fase 3 (Wine + Windows real)** ← *el hito* | dic 2027-jul 2028 | **🟡 bring-up experimental** (`F3-WN-019`) |
+| **Fase 3 (Wine + Windows real)** ← *el hito* | dic 2027-jul 2028 | Consola verificada en SM-X910 (`F3-WN-019`), entorno gráfico pendiente |
 | Fase 4-6 (Juegos, beta, v1.0) | 2028-2030 | ⬜ |
 
 Próximos pasos concretos: ver [ROADMAP.md](ROADMAP.md) §2 (Track inmediato).

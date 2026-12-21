@@ -4,14 +4,15 @@ Se verificó una Samsung SM-X910 mediante ADB autorizado, Android 17, API 37,
 ARM64 y páginas de 4096 bytes. La tableta ejecutó la traducción. Windows
 controló las pruebas por USB y WSL compiló y revisó la evidencia.
 
-## Dos rutas con distinto alcance
+## Tres rutas con distinto alcance
 
 | Ruta | Qué se comprobó | Límite |
 |---|---|---|
 | [APK de diagnóstico](PRUEBA-android-arm64.md) | Tres arranques en frío y tres ciclos JNI por arranque. En cada ciclo, el PE de control salió con 42 y el invitado oficial llegó al punto anterior a CPUID. | Son 18 instrucciones del invitado. El botón todavía no inicia Wine. |
-| [Consola de Android](../../tools/windows-apps/oh-my-posh/android/README.md) | Wine 11.14 ARM64 y el proveedor de Prisma ejecutaron el comando x64 completo en la tableta. | El usuario de ADB inició el proceso con glibc privada. Falta integrarlo con la identidad y los permisos del APK. |
+| [Consola de Android](../../tools/windows-apps/oh-my-posh/android/README.md) | Wine 11.14 ARM64 y el proveedor de Prisma ejecutaron el comando x64 completo en la tableta. | El usuario de ADB inició el proceso con glibc privada. Esta ruta se conserva como control. |
+| [Prisma Wine](../../tools/windows-apps/oh-my-posh/android/apk/README.md) | El APK ejecutó el comando completo bajo su UID de Android en tres prefijos nuevos. | Consola local sin red, con una CPU. El selector visual queda por verificar. |
 
-El APK firmado para depuración tiene SHA-256
+El APK de diagnóstico firmado para depuración tiene SHA-256
 `8f1df8efd6d401ee9311ee5a07f3a783d3df98dfc8b8060e2f68f111428a1f72`.
 Android informó tiempos de inicio de 621, 464 y 420 ms. La memoria PSS
 después de cada serie fue de 192380, 193073 y 192259 KiB. Son muestras
@@ -88,8 +89,58 @@ verificación se retiraron las dos carpetas temporales de la tableta y se
 comprobó que el APK de diagnóstico siguiera instalado. El espacio disponible
 volvió a 97 GiB según la lectura redondeada de Android.
 
-F3-WN-019 conserva el requisito de ejecución completa desde la app.
-El siguiente paso es ofrecer desde el APK un proceso con bibliotecas
-empaquetadas, directorio privado y control de cancelación. Se debe repetir
-la prueba con el UID real de la app, recuperar ambos canales y verificar el
-cierre sin depender de ADB para iniciar Wine. La ruta ADB queda como control.
+## Ejecución desde el APK · F3-WN-019
+
+Se instaló **Prisma Wine** en el perfil 0 de la misma SM-X910. El APK
+de depuración dev.prismaemu.app.wine tiene 640647542 bytes y SHA-256
+`d3ebdf85383a25eb3e64d4a92c93a00dafca9caccdf0cdb52c4c2d4829190e9b`.
+El paquete incorpora Wine 11.14, glibc, el proveedor y el ejecutable
+oficial anteriores. Se comprobó que la DLL conserva 20 exportaciones.
+La imagen comprimida contiene 2143 entradas y ocupa 605596681 bytes.
+Su SHA-256 es
+`a808cdbde168871463f26b7d8b31f1f0c4af3853c42176c795654e407f3a2cdd`.
+
+Se forzó una extracción nueva desde la aplicación. Android Instrumentation
+llamó al mismo WineRunner de los botones. El supervisor, el servidor y el
+invitado se observaron bajo el UID 10449 de la app. ADB instaló, activó la
+prueba y recuperó los resultados. El perfil de ejecución no depende de
+un servidor, directorio ni comando de Wine en el PC. La pantalla estaba
+bloqueada. Queda por probar la interacción táctil con el selector y los
+botones con el cable desconectado.
+
+| Ciclo | Preparación de C en ms | Comando en ms | Comprobación de cierre en ms |
+|---|---:|---:|---:|
+| 1 | 12279 | 41587 | 110 |
+| 2 | 11758 | 41571 | 106 |
+| 3 | 11772 | 41572 | 107 |
+
+Cada ciclo pasó el control JNI con salida 42, cargó xtajit64 nativo,
+produjo exactamente 30.6.3 y LF, y terminó con códigos 0 del invitado,
+servidor y espera del bloqueo. Se compararon las huellas del EXE y de la
+DLL antes y después. El validador independiente de WSL confirmó la serie.
+Al terminar no había prefijo ni procesos visibles con el UID de la app.
+
+- Una cancelación durante wineboot devolvió 143 del invitado y 0 del
+  servidor. El supervisor cerró en 8230 ms contando desde el lanzamiento.
+- El lector de importación copió el Oh My Posh incluido y lo ejecutó como
+  program.exe con el argumento version. Devolvió 30.6.3 y código 0.
+- cmd.exe /c ver informó Microsoft Windows 10.0.19045 en 1013 ms tras
+  preparar el prefijo. Es la versión que expone Wine.
+- Un [EXE independiente](../../tools/windows-apps/oh-my-posh/android/apk/console.c)
+  emitió PRISMA FAIL en stderr y terminó con código 7. El servidor salió
+  con 0. La siguiente ejecución emitió PRISMA X64! en stdout y terminó
+  con código 0 en 909 ms, más 11659 ms de inicialización.
+- Se retiró el paquete de instrumentación y se verificó la huella del APK
+  instalado. Se conservan Prisma Wine y el diagnóstico original.
+
+El primer intento falló con SIGSYS en la llamada 99 de glibc. Una segunda
+prueba produjo la versión correcta pero detectó errores al consultar
+interfaces de red. El [perfil local](../../tools/windows-apps/oh-my-posh/android/apk/README.md)
+adapta la biblioteca del APK y desactiva estas consultas. No se modificó
+la política del dispositivo. Se mantienen los avisos de inicialización
+por servicios sin soporte y la restricción experimental a una CPU.
+
+La evidencia de dispositivos se conserva bajo la subcarpeta wine del
+directorio de diagnósticos anterior. En WSL, apkg2.log y apks2.log guardan
+la compilación, las nueve pruebas unitarias, el empaquetado y la firma.
+La carpeta apk/cycles contiene el informe y los dos canales sin convertir.
