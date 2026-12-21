@@ -60,6 +60,8 @@ Se presenta la última superficie GDI del proceso principal. Se admite un
 toque como clic izquierdo y el cierre de la ventana. El funcionamiento se
 verificó con un programa gráfico propio. Siguen pendientes el texto con
 fuentes de Windows, teclado, arrastre, varias ventanas simultáneas,
-persistencia, aceleración gráfica y validación de aplicaciones de terceros.
+aceleración gráfica y validación de aplicaciones de terceros.
 La transferencia por archivos privados está pensada para dibujos de baja
 frecuencia. No se ha medido su rendimiento para animación o vídeo.
+
+La [versión con unidad C persistente](PERSISTENCIA-SM-X910.md) conserva el dibujo entre sesiones.

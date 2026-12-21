@@ -681,7 +681,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
       session with keyboard input, streaming output, resize and stop/restart.
 - [ ] F3-ND-015: Instrumentation test: launch the pinned Oh My Posh fixture,
       display its rendered prompt, stop it and verify a clean second launch.
-- [~|codex] F3-ND-016: Persist the daily Wine drive, registry and imported apps and expose them in an interactive Android cmd.exe session.
+- [x] (d890c30f) F3-ND-016: Persist the daily Wine drive, registry and imported apps and expose them in an interactive Android cmd.exe session.
 
 ### F3-XS — X server / display
 

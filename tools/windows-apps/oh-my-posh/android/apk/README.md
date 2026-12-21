@@ -56,12 +56,15 @@ Usar un directorio de salida nuevo por compilación.
   de glibc requiere revisar el perfil y sus pruebas.
 - [runtime.patch](runtime.patch) resuelve las rutas de instalación privadas.
   El perfil sin red no enumera interfaces ni se suscribe a cambios de ruta.
-  Una CPU por sesión, un prefijo nuevo por ciclo y un canal Unix privado
-  por arranque. El supervisor espera al invitado y al servidor.
-- Solo para pruebas locales con ejecutables de confianza. Wine comparte
-  los derechos de la app. La unidad C se descarta y no hay escritorio,
-  instaladores gráficos, entradas interactivas ni soporte de programas de
-  32 bits. Revisar licencias, fuentes correspondientes, firma y distribución
+  Una CPU por sesión y un canal Unix privado por arranque.
+  El supervisor espera al invitado y al servidor.
+- El perfil diario comparte la unidad C y el registro entre CMD, Prisma Pixels
+  y los EXE de `C:\Prisma\Apps`. Ver [uso y pruebas](../../../../../docs/HANDOFF/PERSISTENCIA-SM-X910.md).
+  Las pruebas de versión crean prefijos temporales por ciclo.
+- Usar solo ejecutables de confianza. Comparten los permisos de la aplicación
+  y pueden cambiar o borrar datos persistentes. Siguen pendientes el escritorio,
+  los instaladores gráficos y los programas de 32 bits.
+  Revisar licencias, fuentes correspondientes, firma y distribución
   antes de entregar compilaciones a terceros.
 
 ## Validación instrumentada
@@ -77,9 +80,11 @@ $target = 'dev.prismaemu.app.wine.test/dev.prismaemu.app.WineTest'
 La prueba llama a WineRunner dentro del proceso de la app. Exigir
 INSTRUMENTATION_CODE igual a -1. Guardar en binario el archivo report.txt
 y las salidas de cada ciclo en files, antes de otra prueba. En WSL ejecutar
-`python3 -B verify.py DIRECTORIO`. Comprobar también la ausencia de prefijo
-y procesos residuales con el UID de la app. Los otros modos son cmd,
-cancel y file. Este último vuelve a importar el ejecutable de prueba por
+`python3 -B verify.py DIRECTORIO`. Comprobar también la ausencia del prefijo
+temporal y de procesos residuales con el UID de la app. Conservar siempre
+no_backup/windows. El modo persistent usa dos sesiones en un espacio de
+prueba separado. Otros modos son window, console, failure, cmd, cancel y file.
+Este último vuelve a importar el ejecutable de prueba por
 el mismo lector que usa el selector y pasa version como argumento literal.
 
 El APK de pruebas incorpora un [invitado x64 independiente](console.c)

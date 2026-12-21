@@ -38,9 +38,9 @@ afinidad de CPU. Se probó la [primera ventana GDI](VENTANAS-SM-X910.md) mediant
 | Área | Evidencia actual | Trabajo pendiente |
 |---|---|---|
 | Motor | [Prisma Wine](../../tools/windows-apps/oh-my-posh/android/apk/README.md) ejecutó Oh My Posh 30.6.3, cmd.exe y una segunda consola x64 sin red. | Probar otros dispositivos y medir memoria máxima durante sesiones largas. |
-| Lanzamiento | WineRunner inicia procesos de la app, recoge ambos canales y comprueba el cierre del servidor. Se probaron la cancelación y el error de invitado. | Integrar la terminal interactiva y comprobar recuperación tras la muerte del proceso de Android. |
-| Espacios | [ContainerStore](../../android/app/src/main/java/dev/prismaemu/app/ContainerStore.kt) contiene ejemplos en memoria. [Container](../../shell/orchestrator/src/container.rs) crea directorios y guarda configuración. | Reemplazar la instalación simulada y los métodos de arranque y parada pendientes. |
-| Archivos | [El importador](../../android/app/src/main/java/dev/prismaemu/app/PrismaDashboard.kt) copia el archivo elegido a `drive_c/program.exe` y pide ejecutarlo. | Evitar que una segunda importación sobrescriba la primera. Separar importar, instalar y abrir. |
+| Lanzamiento | WineRunner controla la sesión y ejecuta cmd.exe interactivo por tuberías. | Integrar PTY y comprobar la recuperación durante una escritura interrumpida. |
+| Espacios | Prisma Wine usa [una unidad C persistente](PERSISTENCIA-SM-X910.md). | Crear varios espacios y sustituir los ejemplos del panel principal. |
+| Archivos | WineWorkspace guarda los EXE importados en `C:\Prisma\Apps` y distingue duplicados. | Separar importar, instalar y abrir. Añadir exportación y restauración. |
 | Ventanas | [Prisma Pixels](VENTANAS-SM-X910.md) x64 funciona con GDI local, toque y cierre. | Añadir fuentes, teclado, arrastre y pruebas con más aplicaciones. |
 
 Estas evidencias tienen prioridad sobre las casillas históricas de ROADMAP.
@@ -199,8 +199,8 @@ aprobar la tarea.
 
 ## Decisión para avanzar
 
-Primero cerrar la ejecución desde el APK. Después conectar la terminal,
-reemplazar el catálogo de ejemplo y demostrar una ventana con un archivo
-persistente. El escritorio se construirá sobre esas sesiones reales.
+El APK ya incluye CMD, programas importados y un editor que guarda en disco.
+El siguiente paso es probar un segundo programa gráfico y separar espacios
+antes de habilitar sesiones simultáneas.
 Estimar fechas tras medir la primera apertura en dispositivo y el coste del
 primer programa gráfico. Los tiempos de QEMU no sirven para predecirlos.
