@@ -8,6 +8,9 @@ plugins {
 
 val probeDir = providers.gradleProperty("prismaProbeDir").orNull?.let { file(it) }
 
+val wineDir = providers.gradleProperty("prismaWineDir").orNull?.let { file(it) }
+require(wineDir == null || probeDir == null)
+
 android {
     namespace = "dev.prismaemu.app"
     compileSdk = 35
@@ -47,7 +50,10 @@ android {
             if (prismaDebugKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("prismaDebug")
             }
-            if (probeDir != null) {
+            if (wineDir != null) {
+                applicationIdSuffix = ".wine"
+                versionNameSuffix = "-wine"
+            } else if (probeDir != null) {
                 applicationIdSuffix = ".probe"
                 buildConfigField("boolean", "PRISMA_PROBE", "true")
             } else {
@@ -63,6 +69,20 @@ android {
         }
     }
 
+    wineDir?.let { dir ->
+        defaultConfig.testInstrumentationRunner = "dev.prismaemu.app.WineTest"
+        sourceSets.getByName("androidTest").java.srcDir("src/wineTest/java")
+        sourceSets.getByName("androidTest").assets.srcDir(dir.resolve("testAssets"))
+        sourceSets.getByName("test").java.srcDir("src/wineUnit/java")
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.jniLibs.keepDebugSymbols += "**/libpw_*.so"
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/wine/AndroidManifest.xml")
+            java.srcDir("src/wine/java")
+            jniLibs.srcDir(dir.resolve("jniLibs"))
+            assets.srcDir(dir.resolve("assets"))
+        }
+    }
     probeDir?.let { dir ->
         sourceSets.getByName("debug").apply {
             manifest.srcFile("src/probe/AndroidManifest.xml")
@@ -107,7 +127,7 @@ tasks.register<Exec>("connectDockerEmulator") {
 }
 
 tasks.whenTaskAdded {
-    if (probeDir == null && name.startsWith("install") && name.endsWith("Debug")) {
+    if (probeDir == null && wineDir == null && name.startsWith("install") && name.endsWith("Debug")) {
         dependsOn("connectDockerEmulator")
     }
 }
