@@ -48,6 +48,28 @@ class WineFilesTest {
         assertTrue(runCatching { reopened.file("app.exe") }.isFailure)
     }
 
+    @Test fun shortcutRejectsMissingOrLinkedPrograms() {
+        val daily = WineWorkspace(temp.newFolder(), true)
+        daily.prepare()
+        val file = File(daily.drive, "Prisma/Apps/Program.exe")
+        file.writeText("test")
+        assertTrue(daily.file(file.name) == file)
+        assertTrue(file.delete())
+        assertTrue(runCatching { daily.file(file.name) }.isFailure)
+        Files.createSymbolicLink(file.toPath(), temp.newFile().toPath())
+        assertTrue(runCatching { daily.file(file.name) }.isFailure)
+    }
+
+    @Test fun explicitSyncProtectsDivergentFiles() {
+        assertTrue(SharedDocuments.change(null, "b", null) == SharedDocuments.Change.RECEIVE)
+        assertTrue(SharedDocuments.change("a", null, "b") == SharedDocuments.Change.SEND)
+        assertTrue(SharedDocuments.change("a", "a", null) == SharedDocuments.Change.SAME)
+        assertTrue(SharedDocuments.change("a", "b", "a") == SharedDocuments.Change.RECEIVE)
+        assertTrue(SharedDocuments.change("a", "b", "b") == SharedDocuments.Change.SEND)
+        assertTrue(SharedDocuments.change("a", "b", null) == SharedDocuments.Change.CONFLICT)
+        assertTrue(SharedDocuments.change("a", "b", "old") == SharedDocuments.Change.CONFLICT)
+    }
+
     @Test fun terminalEncodingAndLimits() {
         val value = "dir C:\\México\\año\r\n"
         assertTrue(WineTerminal.decode(WineTerminal.encode(value), value.length) == value)

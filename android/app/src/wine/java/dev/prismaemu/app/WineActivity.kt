@@ -1,6 +1,8 @@
 package dev.prismaemu.app
 
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Alignment
@@ -51,6 +53,37 @@ class WineActivity : ComponentActivity() {
     private var programs by mutableStateOf(emptyList<String>())
     private var terminal by mutableStateOf<WineTerminal?>(null)
     private var transcript by mutableStateOf("")
+
+    private val shortcuts by lazy { WineShortcuts(this) }
+
+    private fun pin(name: String) {
+        val requested = runCatching { shortcuts.pin(name) }.getOrDefault(false)
+        if (!requested) Toast.makeText(this, "El lanzador no admite fijar este acceso", Toast.LENGTH_LONG).show()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        launchShortcut(intent)
+    }
+
+    private fun launchShortcut(intent: Intent) {
+        val target = shortcuts.target(intent) ?: return
+        if (busy || acquired.get()) {
+            Toast.makeText(this, "Hay una sesión activa. Ciérrala antes de cambiar.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        terminal = null
+        argument = ""
+        when (target) {
+            "terminal" -> openTerminal()
+            "pixels" -> execute("pixels")
+            else -> if (target.startsWith("exe:")) {
+                val name = target.removePrefix("exe:")
+                selected = name
+                execute("run")
+            }
+        }
+    }
 
     private fun refreshPrograms() {
         lifecycleScope.launch {
@@ -167,6 +200,8 @@ class WineActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         refreshPrograms()
+        runCatching { shortcuts.publish() }
+        if (savedInstanceState == null) launchShortcut(intent)
         setContent {
             val mint = Color(0xff75e6c2)
             MaterialTheme(darkColorScheme(primary = mint, background = Color(0xff0b1220))) {
@@ -187,7 +222,10 @@ class WineActivity : ComponentActivity() {
                         Text("Windows x64 en Android · Almacenamiento local")
                         Text("Unidad C: persistente", color = mint, style = MaterialTheme.typography.titleMedium)
                         Text("Los archivos, programas y ajustes de Wine se conservan al cerrar. Desinstalar o borrar los datos de Prisma los elimina.")
-                        Button({ openTerminal() }, enabled = !busy) { Text("Abrir terminal CMD") }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button({ openTerminal() }, enabled = !busy) { Text("Abrir terminal CMD") }
+                            OutlinedButton({ pin("terminal") }, enabled = !busy) { Text("Fijar CMD en Inicio") }
+                        }
                         Column(
                             Modifier.fillMaxWidth().background(Color(0xff172439), RoundedCornerShape(18.dp))
                                 .padding(20.dp),
@@ -202,6 +240,20 @@ class WineActivity : ComponentActivity() {
                                 Text(output, fontFamily = FontFamily.Monospace)
                             }
                         }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton({
+                                val app = packageManager.getLaunchIntentForPackage("dev.prismaemu.linux")
+                                if (app != null && packageManager.checkSignatures(packageName, "dev.prismaemu.linux") ==
+                                    android.content.pm.PackageManager.SIGNATURE_MATCH) startActivity(app)
+                                else output = "Instala la versión correspondiente de Prisma Linux."
+                            }, enabled = !busy) { Text("Abrir Parrot") }
+                            OutlinedButton({
+                                work("Sincronizando documentos") {
+                                    SharedDocuments.sync(applicationContext, daily) { cancelled }
+                                }
+                            }, enabled = !busy) { Text("Sincronizar documentos") }
+                        }
+                        Text("C:\\Compartido y ~/Compartido · Cierra los documentos antes de sincronizar. Hasta 128 archivos de 128 KiB, sin subcarpetas. Los borrados no se propagan.")
                         Text("Mis programas", style = MaterialTheme.typography.titleMedium)
                         Text("C:\\Prisma\\Apps", fontFamily = FontFamily.Monospace, color = mint)
                         Text("Importa solo EXE x64 de confianza, hasta 128 MiB. Comparten los permisos de Prisma.")
@@ -215,12 +267,18 @@ class WineActivity : ComponentActivity() {
                             }
                             OutlinedTextField(argument, { argument = it.take(512) }, enabled = !busy,
                                 singleLine = true, label = { Text("Un argumento opcional") })
-                            Button({ execute("run") }, enabled = !busy && selected.isNotEmpty()) { Text("Ejecutar archivo") }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button({ execute("run") }, enabled = !busy && selected.isNotEmpty()) { Text("Ejecutar archivo") }
+                                OutlinedButton({ pin("exe:$selected") }, enabled = !busy && selected.isNotEmpty()) { Text("Fijar EXE en Inicio") }
+                            }
                         }
                         HorizontalDivider()
                         Text("Prisma Pixels", style = MaterialTheme.typography.titleMedium)
                         Text("El dibujo se guarda en C:\\Prisma\\Pixels.dat al pintar cada casilla.")
-                        Button({ execute("pixels") }, enabled = !busy) { Text("Abrir Prisma Pixels") }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button({ execute("pixels") }, enabled = !busy) { Text("Abrir Prisma Pixels") }
+                            OutlinedButton({ pin("pixels") }, enabled = !busy) { Text("Fijar Pixels en Inicio") }
+                        }
                         HorizontalDivider()
                         Text("Diagnóstico · Oh My Posh 30.6.3", style = MaterialTheme.typography.titleMedium)
                         Text("Las pruebas de versión usan unidades temporales independientes.")

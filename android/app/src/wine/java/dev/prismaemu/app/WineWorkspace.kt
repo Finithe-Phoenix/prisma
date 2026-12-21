@@ -41,7 +41,7 @@ internal class WineWorkspace(private val base: File, val persistent: Boolean) {
     }
 
     fun file(name: String): File {
-        require(name in programs())
+        require(name in programs()) { "El programa ya no está disponible. Vuelve a importarlo." }
         return File(apps, name)
     }
 
