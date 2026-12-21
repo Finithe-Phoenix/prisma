@@ -105,3 +105,25 @@ el tamaño, convierte BGRX a ARGB y acota la cola de entrada a 16 eventos.
 El hilo propietario de la ventana recibe el clic o WM_CLOSE. El modo window
 de WineTest comprueba el recorrido de ida y vuelta y la eliminación del
 prefijo. Este perfil no requiere servidor X externo.
+
+## Aplicaciones y documentos
+
+Consultar [pruebas de accesos y sincronización](../../../../../docs/HANDOFF/ESCRITORIOS-SM-X910.md).
+Los accesos resuelven identificadores locales. Volver a tocar un icono con
+un programa abierto conserva la sesión activa. La opción de fijar un EXE
+guarda su nombre. Si se reemplaza el archivo por otro con el mismo nombre,
+el acceso abrirá la nueva versión. Usar solo archivos de confianza.
+
+### Copia local de desarrollo
+
+Cerrar todas las sesiones del perfil y evitar abrir la aplicación durante
+la copia. Con una compilación depurable, en PowerShell se puede ejecutar
+`backup-wine.ps1 -Adb RUTA_ADB -Serial SERIE_USB -Destination RUTA_NUEVA.tar`.
+El archivo contiene datos privados sin cifrar. Guardarlo fuera del repositorio
+en una ubicación privada. No subirlo a un servicio de sincronización.
+
+En Ubuntu WSL, con permisos privados, ejecutar
+`python3 -B restore-wine.py ARCHIVO.tar DIRECTORIO_NUEVO`. El script comprueba
+el archivo, los hashes de las copias y los archivos esenciales del perfil.
+Rechaza rutas fuera de la carpeta, enlaces desconocidos y destinos existentes.
+No instala la copia en el dispositivo ni reemplaza el perfil original.

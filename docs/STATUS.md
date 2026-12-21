@@ -24,6 +24,13 @@ completó tres ciclos de Oh My Posh 30.6.3 x64 bajo el UID de la aplicación.
 Se verificaron la salida exacta, el código 0, el proveedor nativo con 20
 exportaciones, la liberación del bloqueo y la eliminación de los prefijos.
 
+### Aplicaciones y escritorio en la Galaxy Tab S9 Ultra
+
+La [prueba del 21 de diciembre](HANDOFF/ESCRITORIOS-SM-X910.md) añade
+accesos de Android para Wine, Parrot ARM64 con XFCE y sincronización manual
+entre carpetas privadas. Son dos paquetes de laboratorio firmados con la
+misma clave. Linux comparte el kernel de Android.
+
 ### Ejecución de Windows en Android
 
 El [APK experimental](../tools/windows-apps/oh-my-posh/android/apk/README.md)
