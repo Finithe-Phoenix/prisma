@@ -21,7 +21,25 @@ if ! flock -n 9; then
 fi
 out=$(mktemp -d "$HOME/prisma-logs/$label.XXXXXXXX")
 echo "log=$out"
-trap 'printf "%s\n" "$?" >"$out/exit"' EXIT
+# WSL wall time can jump after the host resumes. Keep both readings so
+# interrupted cycles cannot be mistaken for slow guest execution.
+record_exit() {
+  local rc=$? finished=$EPOCHSECONDS uptime_end
+  printf '%s\n' "$rc" >"$out/exit"
+  if read -r uptime_end _ < /proc/uptime; then
+    LC_ALL=C awk -v start="$uptime_start" -v end="$uptime_end" \
+      -v wall="$((finished - started))" 'BEGIN {
+        elapsed = end - start
+        delta = wall - elapsed
+        printf "uptime_seconds=%.2f\nwall_seconds=%d\n", elapsed, wall
+        printf "clock_jump=%d\n", (delta > 2 || delta < -2)
+      }' >"$out/timing"
+  fi
+  return "$rc"
+}
+started=$EPOCHSECONDS
+read -r uptime_start _ < /proc/uptime
+trap record_exit EXIT
 # Query host commit, not WSL MemFree or the guest commit limit.
 if ! commit=$(timeout 15s powershell.exe -NoProfile -NonInteractive -Command \
   '(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop).PercentCommittedBytesInUse' \
