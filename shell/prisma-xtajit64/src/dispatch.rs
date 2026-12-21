@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -915,13 +915,14 @@ pub trait BlockExecutor {
 
 #[cfg(any(test, target_arch = "arm64ec"))]
 const MAX_JIT_CACHE_BYTES: usize = 128 * 1024 * 1024;
-#[cfg(any(test, target_arch = "arm64ec"))]
+// Historical Go allocator probes are confined to regression tests.
+#[cfg(test)]
 const RECENT_JIT_RIP_COUNT: usize = 32;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 pub const RECENT_MORESTACK_EVENT_COUNT: usize = 8;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const MORESTACK_EVENT_FIELD_COUNT: usize = 13;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const INVALID_MORESTACK_MEMORY: u64 = u64::MAX;
 
 // Exact Go 1.26.0 PCs in the pinned Oh My Posh 30.6.3 fixture. CI #123 proved
@@ -931,32 +932,32 @@ const INVALID_MORESTACK_MEMORY: u64 = u64::MAX;
 // and arm a block-boundary watch on that zero tail after the second loop state
 // so the first translated block after the mutation is captured without
 // increasing the fixed eight-event/912-byte trace.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKCACHE_REFILL_LOOP_STATE_RIP: u64 = 0x0001_4006_7dfa;
 // Call site of stackpoolalloc from stackcacherefill. Remember the palloc
 // sequence at this boundary so a range acquired inside the call can be tied
 // to the mspan returned at the loop-state boundary above. The association is
 // retained by mspan identity across later refills.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKCACHE_REFILL_POOL_CALL_RIP: u64 = 0x0001_4006_7dd1;
 // Empty-list path inside stackpoolalloc. The call allocates the backing manual
 // span, and the return boundary exposes that mspan in RAX after any nested
 // pallocData.allocRange observation. Recording this inner boundary prevents a
 // later refill from misclassifying an existing stackpool span as its creator.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKPOOL_CREATE_CALL_RIP: u64 = 0x0001_4006_7ab6;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKPOOL_CREATE_RETURN_RIP: u64 = 0x0001_4006_7ac0;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKPOOL_CREATED_TAIL_OFFSET: u64 = 0x2000;
 // Fast-path page-cache allocation inside mheap.allocSpan. The call boundary
 // exposes the P-local pageCache and its free bitmap; the return boundary
 // exposes the selected base after the cache bits have been cleared. Preserve
 // this causal source because small manual stack spans do not necessarily enter
 // pallocData.allocRange.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_PAGE_CACHE_ALLOC_CALL_RIP: u64 = 0x0001_4003_df80;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_PAGE_CACHE_ALLOC_RETURN_RIP: u64 = 0x0001_4003_df85;
 // Return boundary of allocToCache, before the caller reloads the pageCache
 // owner from its stack slot and stores the returned base/free/scavenged words.
@@ -965,25 +966,25 @@ const GO_PAGE_CACHE_ALLOC_RETURN_RIP: u64 = 0x0001_4003_df85;
 // page from a later local mutation. This boundary is the direct call
 // continuation; CI #141 showed that the later compiler NOP at 0x14003df5b was
 // not a reliable dispatch observation point.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_PAGE_CACHE_REFILL_RETURN_RIP: u64 = 0x0001_4003_df47;
 // Final initialized return boundary of mheap.allocSpan. RAX contains the
 // returned mspan here, so associate every page-cache allocation with the span
 // it actually backed. This lets the later stackcache alias report the origin
 // of both the manual stack span and the overlapping heap span.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_MHEAP_ALLOC_SPAN_RETURN_RIP: u64 = 0x0001_4003_e4bf;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_STACKALLOC_CACHE_POP_RIP: u64 = 0x0001_4006_83cb;
 // First block after the fast small-scan allocator has selected an object from
 // its mcache span. At this boundary R13 is the object, R10 is the mspan, and
 // RAX still carries the requested byte size.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_MALLOCGC_SMALL_SCAN_FAST_RESULT_RIP: u64 = 0x0001_4002_2175;
 // Return address of the slow allocator call from the same small-scan path. The
 // object and mspan are in RAX/RBX; the caller-saved request, type and mcache
 // remain in the stack slots populated immediately before the call.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_MALLOCGC_SMALL_SCAN_SLOW_RESULT_RIP: u64 = 0x0001_4002_21a5;
 
 // Entry to pallocData.allocRange in the pinned Go 1.26.0 fixture. Capture its
@@ -991,12 +992,12 @@ const GO_MALLOCGC_SMALL_SCAN_SLOW_RESULT_RIP: u64 = 0x0001_4002_21a5;
 // returned mspan. CI #130 proved that waiting until the final tail watch was
 // armed was too late: that refill consumed an existing manual span and did
 // not enter allocRange.
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const GO_PALLOC_DATA_ALLOC_RANGE_RIP: u64 = 0x0001_4004_51e0;
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const PALLOC_ORIGIN_SLOT_COUNT: usize = 8;
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MorestackEvent {
@@ -1015,7 +1016,7 @@ pub struct MorestackEvent {
     pub rcx_stack_hi: u64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 impl MorestackEvent {
     const fn fields(self) -> [u64; MORESTACK_EVENT_FIELD_COUNT] {
         [
@@ -1054,7 +1055,7 @@ impl MorestackEvent {
     }
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 struct MorestackTrace {
     cursor: AtomicUsize,
     sequences: [AtomicUsize; RECENT_MORESTACK_EVENT_COUNT],
@@ -1062,7 +1063,7 @@ struct MorestackTrace {
     reported: AtomicBool,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 struct StackcacheLinkWatch {
     address: AtomicU64,
     mspan: AtomicU64,
@@ -1070,7 +1071,7 @@ struct StackcacheLinkWatch {
     g: AtomicU64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 impl StackcacheLinkWatch {
     const fn new() -> Self {
         Self {
@@ -1204,14 +1205,14 @@ impl StackcacheLinkWatch {
     }
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PendingStackpoolCall {
     g: u64,
     palloc_sequence: u64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PallocRangeSnapshot {
     sequence: u64,
@@ -1223,7 +1224,7 @@ struct PallocRangeSnapshot {
     last_word: u64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct ManualSpanOrigin {
     mspan: u64,
@@ -1234,7 +1235,7 @@ struct ManualSpanOrigin {
     observed_sequence: u64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PageCacheAllocation {
     sequence: u64,
@@ -1248,7 +1249,7 @@ struct PageCacheAllocation {
     cache_after: u64,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct PageCacheOrigin {
     mspan: u64,
@@ -1256,7 +1257,7 @@ struct PageCacheOrigin {
     allocation: PageCacheAllocation,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 struct PallocOriginState {
     palloc_sequence: u64,
     pending_cursor: usize,
@@ -1275,7 +1276,7 @@ struct PallocOriginState {
     page_cache_origins: [PageCacheOrigin; PALLOC_ORIGIN_SLOT_COUNT],
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 impl PallocOriginState {
     const fn new() -> Self {
         Self {
@@ -1348,12 +1349,12 @@ impl PallocOriginState {
     }
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 struct PallocOriginTracker {
     state: Mutex<PallocOriginState>,
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 impl PallocOriginTracker {
     const fn new() -> Self {
         Self {
@@ -2012,7 +2013,7 @@ impl PallocOriginTracker {
     }
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 impl MorestackTrace {
     const fn new() -> Self {
         Self {
@@ -2065,7 +2066,7 @@ impl MorestackTrace {
     }
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 fn read_morestack_stack<F>(base: u64, read_u64: &mut F) -> (u64, u64)
 where
     F: FnMut(u64) -> Option<u64>,
@@ -2079,7 +2080,7 @@ where
     )
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 fn morestack_event_with_reader<F>(
     guest_rip: u64,
     frame: &CpuStateFrame,
@@ -2153,107 +2154,12 @@ where
     })
 }
 
-#[cfg(any(test, target_arch = "arm64ec"))]
+#[cfg(test)]
 const fn should_record_stack_event(event: MorestackEvent) -> bool {
     matches!(
         event.rip,
         GO_STACKCACHE_REFILL_LOOP_STATE_RIP | GO_STACKALLOC_CACHE_POP_RIP
     )
-}
-
-#[cfg(target_arch = "arm64ec")]
-static MORESTACK_TRACE: MorestackTrace = MorestackTrace::new();
-
-#[cfg(target_arch = "arm64ec")]
-static STACKCACHE_LINK_WATCH: StackcacheLinkWatch = StackcacheLinkWatch::new();
-
-#[cfg(target_arch = "arm64ec")]
-static PALLOC_ORIGIN_TRACKER: PallocOriginTracker = PallocOriginTracker::new();
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn record_stackcache_watch_mutation(guest_rip: u64, frame: &CpuStateFrame) {
-    PALLOC_ORIGIN_TRACKER.record_page_cache_refill(guest_rip, frame);
-    PALLOC_ORIGIN_TRACKER.record_page_cache_allocation_with_reader(
-        guest_rip,
-        frame,
-        read_current_process_u64,
-    );
-    PALLOC_ORIGIN_TRACKER.record_stackpool_call(guest_rip, frame);
-    PALLOC_ORIGIN_TRACKER.record_palloc_range_with_reader(
-        guest_rip,
-        frame,
-        read_current_process_u64,
-    );
-    PALLOC_ORIGIN_TRACKER.associate_alloc_span_return_with_reader(
-        guest_rip,
-        frame,
-        read_current_process_u64,
-    );
-    if let Some(event) = PALLOC_ORIGIN_TRACKER.associate_stackpool_creation_with_reader(
-        guest_rip,
-        frame,
-        read_current_process_u64,
-    ) {
-        MORESTACK_TRACE.record(event);
-    }
-    if let Some(event) = STACKCACHE_LINK_WATCH.allocation_alias_event_with_reader(
-        guest_rip,
-        frame,
-        read_current_process_u64,
-    ) {
-        let heap_mspan = event.rbx;
-        let manual_mspan = STACKCACHE_LINK_WATCH.mspan.load(Ordering::SeqCst);
-        let watched_address = STACKCACHE_LINK_WATCH.address.load(Ordering::SeqCst);
-        for intervening in PALLOC_ORIGIN_TRACKER
-            .intervening_page_cache_events(heap_mspan, manual_mspan, watched_address)
-            .into_iter()
-            .flatten()
-        {
-            MORESTACK_TRACE.record(intervening);
-        }
-        if let Some(heap_origin) =
-            PALLOC_ORIGIN_TRACKER.page_cache_origin_event(heap_mspan, watched_address)
-        {
-            MORESTACK_TRACE.record(heap_origin);
-        }
-        if let Some(origin) = PALLOC_ORIGIN_TRACKER
-            .page_cache_origin_event(manual_mspan, watched_address)
-            .or_else(|| PALLOC_ORIGIN_TRACKER.origin_event(manual_mspan, watched_address))
-            .or_else(|| {
-                PALLOC_ORIGIN_TRACKER.origin_miss_event(
-                    STACKCACHE_LINK_WATCH.g.load(Ordering::SeqCst),
-                    manual_mspan,
-                    STACKCACHE_LINK_WATCH.start.load(Ordering::SeqCst),
-                    watched_address,
-                )
-            })
-        {
-            MORESTACK_TRACE.record(origin);
-        }
-        MORESTACK_TRACE.record(event);
-    }
-    if let Some(event) =
-        STACKCACHE_LINK_WATCH.mutation_event_with_reader(guest_rip, frame, read_current_process_u64)
-    {
-        MORESTACK_TRACE.record(event);
-    }
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn record_morestack_event(guest_rip: u64, frame: &CpuStateFrame) {
-    if let Some(event) = morestack_event_with_reader(guest_rip, frame, read_current_process_u64) {
-        if should_record_stack_event(event) {
-            PALLOC_ORIGIN_TRACKER.associate_refill(event);
-            MORESTACK_TRACE.record(event);
-            STACKCACHE_LINK_WATCH.arm_from_refill(event);
-        }
-    }
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-pub(super) fn take_morestack_events(
-) -> Option<([MorestackEvent; RECENT_MORESTACK_EVENT_COUNT], usize)> {
-    MORESTACK_TRACE.take_recent()
 }
 
 #[cfg(any(test, target_arch = "arm64ec"))]
@@ -2264,8 +2170,11 @@ struct JitCache {
     bodies: BTreeMap<u64, usize>,
     buffers: Vec<(u64, Vec<u8>, prisma_runtime::jit_memory::ExecBuffer)>,
     bytes: usize,
+    #[cfg(test)]
     recent_rips: [u64; RECENT_JIT_RIP_COUNT],
+    #[cfg(test)]
     recent_rip_cursor: usize,
+    #[cfg(test)]
     recent_rips_full: bool,
 }
 
@@ -2277,8 +2186,11 @@ impl Default for JitCache {
             bodies: BTreeMap::new(),
             buffers: Vec::new(),
             bytes: 0,
+            #[cfg(test)]
             recent_rips: [0; RECENT_JIT_RIP_COUNT],
+            #[cfg(test)]
             recent_rip_cursor: 0,
+            #[cfg(test)]
             recent_rips_full: false,
         }
     }
@@ -2286,12 +2198,14 @@ impl Default for JitCache {
 
 #[cfg(any(test, target_arch = "arm64ec"))]
 impl JitCache {
+    #[cfg(test)]
     fn record_rip(&mut self, guest_rip: u64) {
         self.recent_rips[self.recent_rip_cursor] = guest_rip;
         self.recent_rip_cursor = (self.recent_rip_cursor + 1) % RECENT_JIT_RIP_COUNT;
         self.recent_rips_full |= self.recent_rip_cursor == 0;
     }
 
+    #[cfg(test)]
     fn recent_rips(&self) -> ([u64; RECENT_JIT_RIP_COUNT], usize) {
         let count = if self.recent_rips_full {
             RECENT_JIT_RIP_COUNT
@@ -2438,14 +2352,6 @@ impl PrismaExecutor {
         drop(stale);
         Ok(entry)
     }
-
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    pub(super) fn recent_guest_rips(&self) -> ([u64; RECENT_JIT_RIP_COUNT], usize) {
-        self.cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recent_rips()
-    }
 }
 
 #[cfg(target_arch = "arm64ec")]
@@ -2522,14 +2428,11 @@ impl BlockExecutor for PrismaExecutor {
             use prisma_runtime::executor::wrap_block;
             use prisma_runtime::jit_memory::ExecBuffer;
 
-            record_stackcache_watch_mutation(guest_rip, frame);
-            record_morestack_event(guest_rip, frame);
             let cached_entry = {
-                let mut cache = self
+                let cache = self
                     .cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache.record_rip(guest_rip);
                 cache.get(guest_rip, &code).map(ExecBuffer::as_ptr)
             };
             let entry = if let Some(entry) = cached_entry {
@@ -3061,13 +2964,6 @@ fn read_current_process_memory_into(address: u64, bytes: &mut [u8]) -> Result<us
         return Err(());
     }
     Ok(read)
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn read_current_process_u64(address: u64) -> Option<u64> {
-    let mut bytes = [0_u8; std::mem::size_of::<u64>()];
-    (read_current_process_memory_into(address, &mut bytes).ok()? == bytes.len())
-        .then(|| u64::from_ne_bytes(bytes))
 }
 
 #[cfg(all(windows, target_arch = "arm64ec"))]

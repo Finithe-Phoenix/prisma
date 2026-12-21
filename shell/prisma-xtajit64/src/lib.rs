@@ -35,8 +35,6 @@ core::arch::global_asm!(
 );
 
 use dispatch::{live_runtime_count, ThreadRuntime};
-#[cfg(all(windows, target_arch = "arm64ec"))]
-use dispatch::{take_morestack_events, MorestackEvent, RECENT_MORESTACK_EVENT_COUNT};
 pub use dispatch::{
     Arm64EcContext, BlockExecutor, DispatchError, DispatchLimits, DispatchReport, DispatchStop,
     GuestMemory, PrismaExecutor, XmmRegister,
@@ -81,57 +79,6 @@ fn write_diagnostic(message: &[u8]) {
             std::ptr::null_mut(),
         )
     };
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn write_hex_diagnostic(prefix: &[u8], value: u64) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut message = [0_u8; 96];
-    let Some(digit_start) = prefix.len().checked_add(2) else {
-        return;
-    };
-    let Some(message_len) = digit_start.checked_add(17) else {
-        return;
-    };
-    if message_len > message.len() {
-        return;
-    }
-    message[..prefix.len()].copy_from_slice(prefix);
-    message[prefix.len()..digit_start].copy_from_slice(b"0x");
-    for index in 0..16 {
-        let shift = (15 - index) * 4;
-        message[digit_start + index] = HEX[((value >> shift) & 0xf) as usize];
-    }
-    message[message_len - 1] = b'\n';
-    write_diagnostic(&message[..message_len]);
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn write_recent_jit_rips(recent: ([u64; 32], usize)) {
-    let (rips, count) = recent;
-    for rip in rips.into_iter().take(count) {
-        write_hex_diagnostic(b"prisma-trace: recent-rip=", rip);
-    }
-}
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-fn write_morestack_events(recent: ([MorestackEvent; RECENT_MORESTACK_EVENT_COUNT], usize)) {
-    let (events, count) = recent;
-    for event in events.into_iter().take(count) {
-        write_hex_diagnostic(b"prisma-trace: morestack-rip=", event.rip);
-        write_hex_diagnostic(b"prisma-trace: morestack-r14=", event.r14);
-        write_hex_diagnostic(b"prisma-trace: morestack-rax=", event.rax);
-        write_hex_diagnostic(b"prisma-trace: morestack-rbx=", event.rbx);
-        write_hex_diagnostic(b"prisma-trace: morestack-rcx=", event.rcx);
-        write_hex_diagnostic(b"prisma-trace: morestack-rsp=", event.rsp);
-        write_hex_diagnostic(b"prisma-trace: morestack-r8=", event.r8);
-        write_hex_diagnostic(b"prisma-trace: morestack-r14-stack-lo=", event.r14_stack_lo);
-        write_hex_diagnostic(b"prisma-trace: morestack-r14-stack-hi=", event.r14_stack_hi);
-        write_hex_diagnostic(b"prisma-trace: morestack-rax-stack-lo=", event.rax_stack_lo);
-        write_hex_diagnostic(b"prisma-trace: morestack-rax-stack-hi=", event.rax_stack_hi);
-        write_hex_diagnostic(b"prisma-trace: morestack-rcx-stack-lo=", event.rcx_stack_lo);
-        write_hex_diagnostic(b"prisma-trace: morestack-rcx-stack-hi=", event.rcx_stack_hi);
-    }
 }
 
 #[repr(C)]
@@ -285,13 +232,6 @@ const DISPATCH_STACK_BYTES: usize = 1024 * 1024;
 #[cfg(all(windows, target_arch = "arm64ec"))]
 const MAX_NESTED_NATIVE_CALLBACKS: usize = 8;
 static LIVE_DISPATCH_STACKS: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(windows, target_arch = "arm64ec"))]
-static THREAD_INIT_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(all(windows, target_arch = "arm64ec"))]
-pub(crate) fn thread_init_count() -> usize {
-    THREAD_INIT_COUNT.load(Ordering::Acquire)
-}
 /// Dedicated native stack for Rust translation and JIT orchestration.
 ///
 /// Wine's x64 context uses the CHPE emulator stack as guest RSP. Running the
@@ -1112,22 +1052,6 @@ fn phase_error(phase: ProviderPhase) -> LifecycleError {
 }
 
 fn process_term(post_call: bool, status: NtStatus) {
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    if !post_call {
-        let recent_rips = {
-            let state = lock_provider();
-            state
-                .threads
-                .get(&current_thread_key())
-                .map(|thread| thread.executor.recent_guest_rips())
-        };
-        if let Some(recent_rips) = recent_rips {
-            write_recent_jit_rips(recent_rips);
-        }
-        if let Some(morestack_events) = take_morestack_events() {
-            write_morestack_events(morestack_events);
-        }
-    }
     let mut state = lock_provider();
     if !post_call {
         if state.phase != ProviderPhase::Cold {
@@ -1153,26 +1077,11 @@ fn thread_term(handle: Handle) {
     if !state.is_running() {
         return;
     }
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    let mut recent = None;
     if let Some(key) = thread_key_from_handle(handle) {
         if let Some(context) = state.threads.remove(&key) {
-            #[cfg(all(windows, target_arch = "arm64ec"))]
-            {
-                recent = Some(context.executor.recent_guest_rips());
-            }
             context.runtime.cancel();
             state.retire_thread(context);
         }
-    }
-    drop(state);
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    if let Some(recent_rips) = recent {
-        write_recent_jit_rips(recent_rips);
-    }
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    if let Some(morestack_events) = take_morestack_events() {
-        write_morestack_events(morestack_events);
     }
 }
 
@@ -1398,15 +1307,6 @@ pub extern "system" fn ResetToConsistentState(
 /// Wine 11.14 `xtajit64.spec`: `NTSTATUS ThreadInit(void)`.
 #[unsafe(no_mangle)]
 pub extern "system" fn ThreadInit() -> NtStatus {
-    #[cfg(all(windows, target_arch = "arm64ec"))]
-    {
-        let status = initialize_thread().map_or_else(LifecycleError::nt_status, |_| STATUS_SUCCESS);
-        if successful(status) {
-            THREAD_INIT_COUNT.fetch_add(1, Ordering::AcqRel);
-        }
-        status
-    }
-    #[cfg(not(all(windows, target_arch = "arm64ec")))]
     initialize_thread().map_or_else(LifecycleError::nt_status, |_| STATUS_SUCCESS)
 }
 
