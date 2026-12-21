@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 #[cfg(not(all(windows, target_arch = "arm64ec")))]
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -532,6 +533,19 @@ pub trait GuestMemory {
     ///
     /// Returns a diagnostic when the mapped guest range cannot be read.
     fn read_code(&self, rip: u64, max_len: usize) -> Result<Vec<u8>, String>;
+
+    /// Fetch code into caller storage when the memory source supports it.
+    ///
+    /// # Errors
+    /// Returns the same read failures as `read_code`.
+    fn fetch_code<'a>(
+        &self,
+        rip: u64,
+        max_len: usize,
+        _scratch: &'a mut [u8],
+    ) -> Result<Cow<'a, [u8]>, String> {
+        self.read_code(rip, max_len).map(Cow::Owned)
+    }
 
     /// Read an exact already-mapped guest data range.
     ///
@@ -2855,8 +2869,9 @@ impl ThreadRuntime {
                 });
             }
 
+            let mut scratch = [0; 15];
             let bytes = memory
-                .read_code(rip, limits.max_fetch_bytes)
+                .fetch_code(rip, limits.max_fetch_bytes, &mut scratch)
                 .map_err(|detail| DispatchError::MemoryRead { rip, detail })?;
             if bytes.is_empty() {
                 return Err(DispatchError::MemoryRead {
@@ -2880,6 +2895,8 @@ impl ThreadRuntime {
             );
             let block = block.map_err(|source| DispatchError::Translation { rip, source })?;
             drop(translator);
+            // A non-local Wine transition can abandon the native stack.
+            drop(bytes);
             let block_instruction_count = block.instruction_count;
             let block_guest_bytes = block.guest_bytes;
             let block_ended_at_terminator = block.ended_at_terminator;
@@ -2994,6 +3011,26 @@ pub fn live_runtime_count() -> usize {
 #[cfg(all(windows, target_arch = "arm64ec"))]
 pub struct ProcessMemory;
 
+#[cfg(any(test, all(windows, target_arch = "arm64ec")))]
+fn fetch_process_code(
+    rip: u64,
+    dst: &mut [u8],
+    mut read: impl FnMut(u64, &mut [u8]) -> Result<usize, ()>,
+) -> Result<&[u8], String> {
+    // A valid instruction can end just before an inaccessible guest page.
+    // Try the full range first so cross-page instructions remain decodable.
+    let page_left = 4096 - (rip & 4095) as usize;
+    let count = match read(rip, dst) {
+        Err(()) if page_left < dst.len() => read(rip, &mut dst[..page_left])
+            .ok()
+            .filter(|&n| n <= page_left),
+        result => result.ok(),
+    };
+    count
+        .and_then(|n| dst.get(..n))
+        .ok_or_else(|| "ReadProcessMemory rejected the guest range".to_owned())
+}
+
 #[cfg(all(windows, target_arch = "arm64ec"))]
 fn read_current_process_memory_into(address: u64, bytes: &mut [u8]) -> Result<usize, ()> {
     #[link(name = "kernel32")]
@@ -3067,6 +3104,18 @@ pub unsafe fn write_current_process_u64(address: u64, value: u64) -> Result<(), 
 
 #[cfg(all(windows, target_arch = "arm64ec"))]
 impl GuestMemory for ProcessMemory {
+    fn fetch_code<'a>(
+        &self,
+        rip: u64,
+        max_len: usize,
+        scratch: &'a mut [u8],
+    ) -> Result<Cow<'a, [u8]>, String> {
+        let Some(dst) = scratch.get_mut(..max_len) else {
+            return self.read_code(rip, max_len).map(Cow::Owned);
+        };
+        fetch_process_code(rip, dst, read_current_process_memory_into).map(Cow::Borrowed)
+    }
+
     fn read_code(&self, rip: u64, max_len: usize) -> Result<Vec<u8>, String> {
         read_current_process_memory(rip, max_len)
     }
@@ -4195,6 +4244,50 @@ mod tests {
         }
 
         assert_eq!(context.pc_rip, block_start);
+    }
+
+    #[test]
+    fn process_fetch_retries_only_the_accessible_page_tail() {
+        let mut storage = [0xcc; 15];
+        let ptr = storage.as_ptr();
+        let mut lengths = Vec::new();
+        let code = fetch_process_code(0x1ffb, &mut storage, |addr, out| {
+            assert_eq!(addr, 0x1ffb);
+            lengths.push(out.len());
+            if out.len() > 5 {
+                return Err(());
+            }
+            out.copy_from_slice(&[0xb8, 42, 0, 0, 0]);
+            Ok(5)
+        })
+        .unwrap();
+        assert_eq!(lengths, [15, 5]);
+        assert_eq!(code.as_ptr(), ptr);
+        assert_eq!(code, &[0xb8, 42, 0, 0, 0]);
+        let block =
+            translate_dispatch_block(&mut Translator::for_dispatch(), 0x1ffb, code, 1).unwrap();
+        assert_eq!(block.guest_bytes, 5);
+    }
+
+    #[test]
+    fn process_fetch_preserves_cross_page_reads_and_reports_rejected_ranges() {
+        let mut storage = [0xcc; 15];
+        let code = fetch_process_code(0x1fff, &mut storage, |_, out| {
+            assert_eq!(out.len(), 15);
+            out[..2].copy_from_slice(&[0x31, 0xc0]);
+            Ok(2)
+        })
+        .unwrap();
+        assert_eq!(code, &[0x31, 0xc0]);
+        let mut attempts = 0;
+        assert!(fetch_process_code(0x2000, &mut storage, |_, _| {
+            attempts += 1;
+            Err(())
+        })
+        .is_err());
+        assert_eq!(attempts, 1);
+        assert!(fetch_process_code(0x2fff, &mut storage, |_, _| Err(())).is_err());
+        assert!(fetch_process_code(0x2000, &mut storage, |_, _| Ok(16)).is_err());
     }
 
     #[test]

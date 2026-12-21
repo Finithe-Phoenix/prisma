@@ -105,6 +105,59 @@ fn translates_one_real_block_and_commits_registers_and_fallthrough_rip() {
 }
 
 #[test]
+fn default_dispatch_refetches_changed_instructions_in_caller_storage() {
+    struct ScratchMemory(&'static [u8]);
+    impl GuestMemory for ScratchMemory {
+        fn read_code(&self, _: u64, _: usize) -> Result<Vec<u8>, String> {
+            panic!("default instruction fetch should use the supplied storage");
+        }
+
+        fn fetch_code<'a>(
+            &self,
+            rip: u64,
+            max_len: usize,
+            scratch: &'a mut [u8],
+        ) -> Result<std::borrow::Cow<'a, [u8]>, String> {
+            assert_eq!(rip, 0x1000);
+            assert_eq!(max_len, 15);
+            let bytes = self.0;
+            scratch[..bytes.len()].copy_from_slice(bytes);
+            Ok(std::borrow::Cow::Borrowed(&scratch[..bytes.len()]))
+        }
+    }
+    let _guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    start();
+    let executor = RecordingExecutor {
+        calls: Arc::new(AtomicUsize::new(0)),
+        saw_code: Arc::new(AtomicBool::new(false)),
+        exit_reason: EXIT_NORMAL,
+        next_pc: 0,
+        rax: 42,
+    };
+    for (bytes, next) in [
+        (&[0xb8, 42, 0, 0, 0][..], 0x1005),
+        (&[0x90], 0x1001),
+        (&[0x90], 0x1001),
+    ] {
+        let mut context = Arm64EcContext {
+            pc_rip: 0x1000,
+            ..Arm64EcContext::default()
+        };
+        let limits = DispatchLimits {
+            max_blocks: 1,
+            ..DispatchLimits::default()
+        };
+        let report =
+            dispatch_context(&mut context, &ScratchMemory(bytes), &executor, limits).unwrap();
+        assert_eq!(report.rip, next);
+    }
+    assert_eq!(executor.calls.load(Ordering::SeqCst), 3);
+    reset();
+}
+
+#[test]
 fn branch_exit_updates_rip_and_obeys_bound() {
     let _guard = TEST_LOCK
         .lock()
