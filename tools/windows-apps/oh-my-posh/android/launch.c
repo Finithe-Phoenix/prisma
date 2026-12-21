@@ -125,6 +125,11 @@ int main(int argc, char **argv)
         use_channel(fd[1], fd[0], parent, &original);
         if (setenv("WINESERVERSOCKET", "3", 1)) _exit(125);
 #ifdef PRISMA_APK
+        if (getenv("PRISMA_WINDOW")) {
+            char pid[32];
+            snprintf(pid, sizeof(pid), "%d", getpid());
+            if (setenv("PRISMA_WINDOW_PID", pid, 1)) _exit(125);
+        }
         if (!strcmp(argv[1], "init"))
             execl(ld, ld, wine, "wineboot.exe", "--init", (char *)NULL);
         else if (!strcmp(argv[1], "version"))

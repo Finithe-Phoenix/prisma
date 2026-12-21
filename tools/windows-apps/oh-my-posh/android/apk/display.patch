@@ -1,0 +1,64 @@
+--- a/dlls/win32u/driver.c
++++ b/dlls/win32u/driver.c
+@@ -33,4 +33,6 @@
+ #include "wine/list.h"
+ #include "wine/debug.h"
++
++#include "prisma_display.h"
+
+ WINE_DEFAULT_DEBUG_CHANNEL(driver);
+@@ -1040,4 +1042,9 @@
+     HWINSTA winstation;
+
++    if (getenv("PRISMA_WINDOW"))
++    {
++        __wine_set_user_driver( &null_user_driver, WINE_GDI_DRIVER_VERSION );
++        return;
++    }
+     if (is_service_process() || !load_desktop_driver( get_desktop_window() ) || user_driver == &lazy_load_driver)
+     {
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -33,4 +33,7 @@
+ #include "wine/debug.h"
+
++#define PRISMA_FRAME
++#include "prisma_display.h"
++
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+
+@@ -102,5 +105,5 @@
+                                             const BITMAPINFO *shape_info, const void *shape_bits )
+ {
+-    return TRUE;
++    return prisma_present( surface, color_info, color_bits );
+ }
+
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -37,4 +37,7 @@
+ #include "immdev.h"
+ #include "wine/debug.h"
++
++#define PRISMA_INPUT
++#include "prisma_display.h"
+
+ WINE_DEFAULT_DEBUG_CHANNEL(msg);
+@@ -3565,4 +3568,5 @@
+
+     user_check_not_lock();
++    prisma_input();
+     check_for_driver_events();
+
+@@ -3630,7 +3634,10 @@
+     filter.mask = mask;
+     filter.flags = PM_REMOVE | (mask << 16);
++    prisma_input();
+     while (!(ret = peek_message( msg, &filter )))
+     {
+-        wait_objects( 1, &server_queue, INFINITE, mask & (QS_SENDMESSAGE | QS_SMRESULT), mask, 0 );
++        wait_objects( 1, &server_queue, prisma_window_dir() ? 32 : INFINITE,
++                      mask & (QS_SENDMESSAGE | QS_SMRESULT), mask, 0 );
++        prisma_input();
+     }
+     if (ret < 0) return -1;

@@ -17,6 +17,7 @@ test "$(llvm-readobj-17 --coff-exports "$4" | grep -c '^Export {')" = 20
 python3 -B "$dir/test_apk.py"
 bash "$dir/native.sh" "$b" "$a/stage"
 bash "$dir/test-guest.sh" "$a/stage"
+bash "$dir/window-guest.sh" "$a/stage"
 cp "$5" "$a/stage/jniLibs/arm64-v8a/libprisma_android.so"
 python3 -B "$dir/pack.py" "$art/opt/prisma-wine" "$3" "$4" "$a/wine.zip"
 sha256sum "$a/wine.zip" | cut -d' ' -f1 > "$a/stage/assets/wine-id.txt"
