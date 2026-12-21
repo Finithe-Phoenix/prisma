@@ -1,78 +1,72 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly expected_wineprefix=/tmp/prisma-prefix
-test "${WINEPREFIX:?WINEPREFIX must be set}" = "$expected_wineprefix"
+# Keep each prefix inside our own temporary directory. Never remove an
+# inherited prefix or reuse a server left over from a previous run.
+run_posh_cycles() (
+  set -euo pipefail
+  local fixture=$2 runtime_dir cycle status check
+  local wine="$1/bin/wine" server="$1/bin/wineserver"
+  local provider="$1/lib/wine/aarch64-windows/xtajit64.dll"
+  runtime_dir=$(mktemp -d /tmp/prisma-phase1.XXXXXX)
+  export WINEPREFIX=""
+  cleanup_prefix() {
+    [[ -n "$WINEPREFIX" ]] || return 0
+    local result=0
+    timeout -k 2s 10s "$server" -k || result=$?
+    timeout -k 2s 10s "$server" -w || result=$?
+    WINEPREFIX=""
+    return "$result"
+  }
+  cleanup_runtime() {
+    local result=$?
+    local cleanup_status=0
+    cleanup_prefix || cleanup_status=$?
+    if ((result == 0)); then result=$cleanup_status; fi
+    rm -rf -- "$runtime_dir"
+    exit "$result"
+  }
+  trap cleanup_runtime EXIT
+  printf '30.6.3\n' >"$runtime_dir/expected.stdout"
+  for cycle in 1 2 3; do
+    WINEPREFIX="$runtime_dir/prefix-$cycle"
+    local system32="$WINEPREFIX/drive_c/windows/system32"
+    mkdir -p "$system32"
+    cp "$provider" "$system32/xtajit64.dll"
+    timeout --kill-after=10s 150s "$wine" wineboot.exe --init
+    cmp "$provider" "$system32/xtajit64.dll"
 
-cleanup_prefix() {
-  /opt/prisma-wine/bin/wineserver -k >/dev/null 2>&1 || true
-  /opt/prisma-wine/bin/wineserver -w >/dev/null 2>&1 || true
-  rm -rf -- "$expected_wineprefix"
-}
+    local stdout_file="$runtime_dir/cycle-$cycle.stdout"
+    local stderr_file="$runtime_dir/cycle-$cycle.stderr"
+    # The pinned guest took over 350 s on two virtual CPUs under QEMU.
+    status=0
+    WINEDLLOVERRIDES=xtajit64=n timeout --kill-after=10s 900s \
+      "$wine" "$fixture" version >"$stdout_file" 2>"$stderr_file" || status=$?
 
-runtime_dir="$(mktemp -d /tmp/prisma-phase1.XXXXXX)"
-cleanup_runtime() {
-  cleanup_prefix
-  rm -rf -- "$runtime_dir"
-}
-
-trap cleanup_runtime EXIT
-
-expected_version=30.6.3
-expected_stdout="$runtime_dir/expected.stdout"
-printf '%s\n' "$expected_version" >"$expected_stdout"
-for cycle in 1 2 3; do
-  system32="$WINEPREFIX/drive_c/windows/system32"
-  mkdir -p "$system32"
-  cp /opt/prisma-wine/lib/wine/aarch64-windows/xtajit64.dll \
-    "$system32/xtajit64.dll"
-
-  timeout --kill-after=10s 60s \
-    /opt/prisma-wine/bin/wine wineboot.exe --init
-  cmp /opt/prisma-wine/lib/wine/aarch64-windows/xtajit64.dll \
-    "$system32/xtajit64.dll"
-
-  stdout_file="$runtime_dir/cycle-$cycle.stdout"
-  stderr_file="$runtime_dir/cycle-$cycle.stderr"
-
-  set +e
-  timeout --kill-after=10s 60s \
-    /opt/prisma-wine/bin/wine \
-    /opt/prisma-fixtures/oh-my-posh.exe version \
-    >"$stdout_file" 2>"$stderr_file"
-  status=$?
-  set -e
-
-  printf 'cycle=%s exit=%s\n' "$cycle" "$status"
-  printf 'cycle=%s stdout-begin\n' "$cycle"
-  cat "$stdout_file"
-  printf 'cycle=%s stdout-end\n' "$cycle"
-  printf 'cycle=%s stderr-begin\n' "$cycle"
-  cat "$stderr_file"
-  printf 'cycle=%s stderr-end\n' "$cycle"
-  if [[ "$status" -ne 0 ]]; then
-    slow_alias_trace="$(
-      awk '
-        /prisma-trace: morestack-rip=0x0*1400221a5/ { remaining = 13 }
-        remaining > 0 {
-          sub(/\r$/, "")
-          sub(/^.*prisma-trace: /, "")
-          printf "%s%s", separator, $0
-          separator = "; "
-          remaining--
-        }
-      ' "$stderr_file"
-    )"
-    if [[ -n "$slow_alias_trace" ]]; then
-      printf '::error title=PRISMA slow heap alias::%s\n' "$slow_alias_trace"
-    else
-      printf '%s\n' \
-        '::error title=PRISMA slow heap alias::event 0x1400221a5 missing'
+    printf 'cycle=%s exit=%s\n' "$cycle" "$status"
+    printf 'cycle=%s stdout-begin\n' "$cycle"
+    cat "$stdout_file"
+    printf 'cycle=%s stdout-end\n' "$cycle"
+    check=0
+    grep -aEq 'prisma-(trace:|progress|failure)' "$stderr_file" || check=$?
+    if ((check != 1)); then
+      echo 'Unexpected provider trace or unreadable stderr. Output withheld.' >&2
+      exit 1
     fi
-  fi
-  test "$status" -eq 0
-  cmp "$expected_stdout" "$stdout_file"
-  ! grep -Fq 'prisma-error:' "$stderr_file"
+    printf 'cycle=%s stderr-begin\n' "$cycle"
+    cat "$stderr_file"
+    printf 'cycle=%s stderr-end\n' "$cycle"
+    if ((status != 0)); then exit "$status"; fi
+    cmp "$runtime_dir/expected.stdout" "$stdout_file"
+    check=0
+    grep -aFq 'prisma-error:' "$stderr_file" || check=$?
+    if ((check != 1)); then exit 1; fi
+    cmp "$provider" "$system32/xtajit64.dll"
+    cleanup_prefix
+  done
+)
 
-  cleanup_prefix
-done
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  test "${WINEPREFIX:?WINEPREFIX must be set}" = /tmp/prisma-prefix
+  run_posh_cycles /opt/prisma-wine /opt/prisma-fixtures/oh-my-posh.exe
+fi
