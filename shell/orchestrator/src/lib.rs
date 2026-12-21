@@ -53,6 +53,7 @@ pub mod load_pe;
 pub mod module_table;
 pub mod npu_delegate;
 pub mod pe_loader;
+pub mod posh_probe;
 pub mod registry;
 pub mod tso_classifier;
 pub mod vfs;

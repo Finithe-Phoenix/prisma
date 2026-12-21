@@ -116,11 +116,48 @@ fn probe_pe() -> Vec<u8> {
     image
 }
 
+/// A successful prefix is not a Windows process exit.
+#[must_use]
+pub fn run_posh_probe(bytes: &[u8]) -> String {
+    use prisma_orchestrator::posh_probe::{run, SHA256};
+    match run(bytes) {
+        Ok(count) => format!(
+            "BOOTSTRAP|host={}|instructions={count}|stop=before-cpuid|sha256={SHA256}",
+            std::env::consts::ARCH
+        ),
+        Err("jit") if !cfg!(target_arch = "aarch64") => "UNAVAILABLE|stage=jit".into(),
+        Err(stage) => format!("FAILED|stage={stage}"),
+    }
+}
+
 #[cfg(target_os = "android")]
 mod jni_api {
     use jni::objects::JClass;
     use jni::sys::jstring;
     use jni::JNIEnv;
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_prismaemu_app_OrchestratorJni_runPoshProbe(
+        env: JNIEnv,
+        _class: JClass,
+        bytes: jni::objects::JByteArray,
+    ) -> jstring {
+        let report = if env
+            .get_array_length(&bytes)
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            == Some(prisma_orchestrator::posh_probe::SIZE)
+        {
+            env.convert_byte_array(&bytes).map_or_else(
+                |_| "FAILED|stage=read".into(),
+                |file| super::run_posh_probe(&file),
+            )
+        } else {
+            "FAILED|stage=fixture".into()
+        };
+        env.new_string(report)
+            .map_or(std::ptr::null_mut(), jni::objects::JString::into_raw)
+    }
 
     /// JNI entry point used by `OrchestratorJni.runExecutionProbe()`.
     #[unsafe(no_mangle)]
@@ -138,6 +175,11 @@ mod jni_api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_posh_image_cannot_report_execution() {
+        assert_eq!(run_posh_probe(b"MZ"), "FAILED|stage=fixture");
+    }
 
     #[test]
     fn probe_is_real_on_arm64_and_explicitly_unavailable_elsewhere() {

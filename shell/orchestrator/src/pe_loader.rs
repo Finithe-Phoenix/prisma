@@ -548,7 +548,7 @@ pub fn apply_relocations(
 ///
 /// Returns `None` if the RVA falls outside every section or lands in a
 /// section's purely-virtual tail (no backing file bytes).
-fn rva_to_file_offset(img: &PeImage, rva: u32) -> Option<usize> {
+pub(crate) fn rva_to_file_offset(img: &PeImage, rva: u32) -> Option<usize> {
     for sec in &img.sections {
         let span = sec.virtual_size.max(sec.raw_data_size);
         if rva >= sec.virtual_address && rva - sec.virtual_address < span {
