@@ -40,6 +40,10 @@ record_exit() {
 started=$EPOCHSECONDS
 read -r uptime_start _ < /proc/uptime
 trap record_exit EXIT
+# A disconnected shell may otherwise report the last successful setup step.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # Query host commit, not WSL MemFree or the guest commit limit.
 if ! commit=$(timeout 15s powershell.exe -NoProfile -NonInteractive -Command \
   '(Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory -ErrorAction Stop).PercentCommittedBytesInUse' \

@@ -46,6 +46,10 @@ jump=$(sed -n 's/^log=//p' "$HOME/result")
 grep -qx 'wall_seconds=3600' "$jump/timing"
 grep -qx 'clock_jump=1' "$jump/timing"
 [[ $(cat "$jump/exit") == 0 ]]
+expect_exit 129 bash -c 'kill -HUP "$PPID"'
+interrupted=$(sed -n 's/^log=//p' "$HOME/result")
+[[ $(cat "$interrupted/exit") == 129 ]]
+check_timing "$interrupted"
 READING=86 expect_exit 75 touch "$HOME/started"
 blocked=$(sed -n 's/^log=//p' "$HOME/result")
 [[ $(cat "$blocked/exit") == 75 ]]
