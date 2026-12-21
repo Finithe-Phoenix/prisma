@@ -682,9 +682,9 @@ Five pillar prototypes, no product. This is the épico-defining block.
 - [ ] F3-ND-015: Instrumentation test: launch the pinned Oh My Posh fixture,
       display its rendered prompt, stop it and verify a clean second launch.
 - [x] (d890c30f) F3-ND-016: Persist the daily Wine drive, registry and imported apps and expose them in an interactive Android cmd.exe session.
-- [~|codex] F3-ND-017: Verify Wine backups and launch persistent programs from Android shortcuts.
-- [~|codex] F3-ND-018: Sync small documents on demand across the signed Linux and Wine tablet apps.
-- [~|codex] F3-LX-001: Provision and verify a separate Parrot ARM64 user environment on SM-X910.
+- [x] (f76125e0) F3-ND-017: Verify Wine backups and launch persistent programs from Android shortcuts.
+- [x] (f76125e0) F3-ND-018: Sync small documents on demand across the signed Linux and Wine tablet apps.
+- [x] (81bbbd93) F3-LX-001: Provision and verify a separate Parrot ARM64 user environment on SM-X910.
 
 ### F3-XS — X server / display
 
