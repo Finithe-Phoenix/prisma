@@ -3,7 +3,9 @@
 **Corte del 20 de diciembre de 2026.** Oh My Posh 30.6.3 completó
 [tres ciclos en Linux ARM64 con QEMU](#tres-ciclos-locales-verificados).
 Pasaron 1 431 pruebas locales de Rust. Android físico sigue en 0 de 3.
-F3-WN-019 permanece abierto.
+F3-WN-019 permanece abierto. El [paquete con Wine v3](PRUEBA-wine-arm64.md)
+pasó otra serie de tres ciclos locales. Ver el [plan del entorno Windows
+en Android](PLAN-entorno-windows-android.md).
 
 ## Resultado que desbloquea la siguiente entrega
 
@@ -413,11 +415,10 @@ Se comprobaron los 76 registros de `results.sha256`.
 
 ### Siguiente paso de F3-WN-019
 
-1. Obtener un artefacto de Wine con el manifiesto original
-   `prisma-wine-arm64/v3`. Verificar revisión, hashes de Dockerfile, parche,
-   cargador y proveedor base, arquitectura y desensamblado. La instalación
-   usada para diagnóstico carece de ese manifiesto. No reutilizar una
-   caché v2 ni generar el manifiesto a posteriori.
+1. Completado en el segundo corte. La exportación de Wine desde BuildKit
+   y la auditoría de manifiesto v3, parche, exportaciones y desensamblado
+   pasaron. Los [resultados del paquete](PRUEBA-wine-arm64.md#resultados-de-la-segunda-serie-local)
+   se mantienen separados de la primera instalación de diagnóstico.
 2. Conectar Android ARM64 físico. `adb -P 5059 devices -l` devolvió 0 y
    una lista vacía. El servidor de prueba se cerró. Validar la ruta real
    de ejecución y captura de ambos canales con el proveedor de Prisma.
