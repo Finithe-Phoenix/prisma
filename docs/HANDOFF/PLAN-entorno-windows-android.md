@@ -30,6 +30,10 @@ cambiaría el consumo de memoria, la distribución y los criterios de prueba.
 
 ## Punto de partida comprobado
 
+El [diagnóstico de Android ARM64](PRUEBA-android-arm64.md) ya comprueba el
+arranque parcial de Oh My Posh con el traductor en QEMU y Bionic. La prueba
+del APK en el teléfono y el comando completo con Wine siguen pendientes.
+
 | Área | Evidencia actual | Trabajo pendiente |
 |---|---|---|
 | Motor | [Tres ciclos de Oh My Posh](PLAN-cierre-2026-12-19.md#tres-ciclos-locales-verificados) con código 0 en QEMU ARM64. Wine 11.14 tiene ahora un artefacto local v3 verificado. | Probar la integración real del APK y medirla en dispositivo. |
