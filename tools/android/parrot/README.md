@@ -1,7 +1,8 @@
 # Prisma Linux · ARM64
 
 Compilación local experimental para la Galaxy Tab S9 Ultra (SM-X910).
-Consulta el [registro de la prueba](../../../docs/HANDOFF/ESCRITORIOS-SM-X910.md)
+Consulta el [ensayo de pantalla](../../../docs/HANDOFF/PARROT-SM-X910-UI.md),
+el [registro de la prueba](../../../docs/HANDOFF/ESCRITORIOS-SM-X910.md)
 y el [RFC de dependencias](../../../docs/rfc/0023-parrot-arm64-companion.md).
 
 ## Instalación y uso
@@ -12,18 +13,37 @@ privado. La primera extracción debe terminar antes de abrir el escritorio.
 El mensaje `bash-5.2#` indica que Bash espera una orden. La identidad root
 es simulada dentro del entorno. Android mantiene el UID de la aplicación.
 
-**Escritorio XFCE** ofrece instalar los componentes cuando faltan. Aceptar
+**Abrir escritorio** ofrece instalar los componentes cuando faltan. Aceptar
 desde una consola en reposo, esperar el mensaje de finalización y pulsar de
 nuevo el botón. Se requiere Internet para esa descarga. Si la instalación
 se interrumpe, comprobar `dpkg --audit` y revisar el error antes de reintentar.
 Al cambiar de red, volver a abrir Bash para renovar la configuración de DNS.
 Con DNS privado activo, el prototipo mantiene el entorno en modo local.
 
-La barra superior abre Thunar, Mousepad y la terminal. Una pulsación larga
-solicita el menú contextual. Un arrastre envía las coordenadas inicial y
-final. El escritorio está pensado para teclado físico. Guardar los archivos
-antes de cerrar el escritorio. El botón de cierre finaliza la sesión gráfica,
-incluidos los procesos que tengan cambios sin guardar.
+## Pantalla y aplicaciones de Parrot
+
+El inicio ofrece el escritorio, Bash y accesos a Archivos, Terminal, Geany
+y Writer. En una instalación nueva, abrir primero el escritorio para instalar
+XFCE. En una terminal en reposo, pulsar **Instalar o actualizar aplicaciones**
+para obtener el tema Echo, sus iconos, los fondos de Parrot,
+LibreOffice Writer, Calc e Impress, Geany, Git, Atril, Ristretto, Engrampa y
+utilidades de XFCE. La instalación usa los repositorios configurados del
+perfil y necesita espacio adicional. Esperar la confirmación de la terminal.
+Los paquetes de escritorio se guardan en el perfil privado de la aplicación.
+
+- **Fluido** usa 1280 × 800. Activar **Alta resolución** para usar
+  1920 × 1200 en el siguiente inicio. La segunda opción mueve 2,25 veces
+  más datos por cuadro. El selector aparece en la vista ancha.
+- La pestaña del borde derecho muestra los controles y el teclado.
+  Arrastrar con un dedo mueve una ventana. Deslizar dos dedos desplaza
+  el contenido. Una pulsación larga abre el menú contextual.
+- Para salir, guardar los archivos y pulsar **Cerrar escritorio** y
+  **Cerrar sesión**. La sesión finaliza las aplicaciones abiertas.
+  El almacenamiento persiste al actualizar con la misma firma.
+- El perfil ejecuta aplicaciones ARM64 con el kernel Android. La imagen de
+  escritorio x86 y sus controladores de kernel no se arrancan en este modo.
+  OpenGL ES presenta la imagen de Xvfb. La aceleración 3D de las aplicaciones
+  Linux requiere un backend adicional.
 
 La carpeta `~/Compartido` se sincroniza bajo demanda desde la variante Wine
 firmada con la misma clave. El proveedor comprueba paquete y firma.
@@ -46,7 +66,7 @@ out="$HOME/prisma-local-artifacts/parrot-lab"
 export JAVA_HOME="$HOME/.local/opt/prisma-android/java"
 export ANDROID_HOME="$HOME/.local/opt/prisma-android/sdk"
 export PATH="$JAVA_HOME/bin:$PATH"
-python3 -B "$d/test_pack.py"
+(cd "$d" && python3 -B -m unittest test_pack test_bridge)
 python3 -B "$d/fetch.py" "$out"
 scripts/prisma-local-run.sh parrot-image python3 -B "$d/pack.py" "$out" "$out/parrot.tar.gz"
 scripts/prisma-local-run.sh parrot-app bash "$d/build.sh" "$out"

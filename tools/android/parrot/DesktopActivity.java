@@ -1,7 +1,6 @@
 package dev.prismaemu.linux;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.os.Bundle;
 import android.view.*;
 import android.widget.*;
@@ -19,51 +18,121 @@ public final class DesktopActivity extends Activity {
     private Screen screen;
     private TextView status;
 
+    private Studio ui;
+    private LinearLayout row;
+    private HorizontalScrollView bar;
+    private Button handle;
+
     private void send(String message) {
-        if(message.indexOf('\n')<0 && message.indexOf('\r')<0 && message.length()<=2048)
-            commands.offer(message);
+        if(!closing && message.indexOf('\n')<0 && message.indexOf('\r')<0 && message.length()<=2053) {
+            if(screen!=null) screen.wake();
+            if(!message.startsWith("move ") || commands.remainingCapacity()>12)
+                commands.offer(message);
+        }
     }
 
-    private void action(LinearLayout row,String label,String command) {
-        Button button=new Button(this);
-        button.setText(label);
-        button.setAllCaps(false);
-        button.setOnClickListener(v->{if(command.equals("close")) finish(); else send(command);});
-        row.addView(button);
+    private void action(String title, Runnable command) {
+        ui.space(row,6);
+        ui.button(row,title,false,command);
+    }
+
+    private void controls(boolean open) {
+        bar.setVisibility(open?View.VISIBLE:View.GONE);
+        handle.setVisibility(open?View.GONE:View.VISIBLE);
+    }
+
+    private void confirmClose() {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("¿Cerrar el escritorio?")
+            .setMessage("Guarda tus documentos antes de cerrar. Se terminarán las aplicaciones abiertas.")
+            .setNegativeButton("Volver",null)
+            .setPositiveButton("Cerrar sesión",(d,w)->finish()).show();
+    }
+
+    @Override public void onBackPressed() {
+        if(bar.getVisibility()==View.VISIBLE) confirmClose(); else controls(true);
+    }
+
+    private void immersive() {
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+            View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if(!inUse.compareAndSet(false,true)) {finish();return;}
-        LinearLayout page=new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(9,18,29));
+        ui=new Studio(this);
+        FrameLayout page=new FrameLayout(this);
+        page.setBackgroundColor(Studio.NIGHT);
+        screen=new Screen(this,this::send);
+        page.addView(screen,-1,-1);
+        handle=ui.button(null,"‹",false,()->controls(true));
+        handle.setTextSize(24);
+        handle.setPadding(0,0,0,0);
+        handle.setTextColor(Studio.MINT);
+        handle.setAlpha(.82f);
+        handle.setContentDescription("Controles de Parrot");
+        page.addView(handle,new FrameLayout.LayoutParams(ui.dp(29),ui.dp(60),Gravity.END|Gravity.CENTER_VERTICAL));
+        bar=new HorizontalScrollView(this);
+        bar.setBackground(ui.panel(Studio.NIGHT,22));
+        row=ui.group(false,8);
+        ui.button(row,"Ocultar",true,()->controls(false));
+        ui.space(row,12);
+        status=ui.label(row,"Parrot",15,Studio.MINT,true);
+        ui.space(row,6);
+        action("Teclado",()->{
+            controls(false);
+            screen.requestFocus();
+            getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(screen,0);
+        });
+        action("Archivos",()->{send("files");controls(false);});
+        action("Compartido",()->{send("shared");controls(false);});
+        action("Editor",()->{send("editor");controls(false);});
+        action("Terminal",()->{send("term");controls(false);});
+        if(new File(getFilesDir(),"parrot/usr/bin/xfce4-appfinder").isFile())
+            action("Aplicaciones",()->{send("apps");controls(false);});
+        action("Intro",()->send("key Return"));
+        action("Esc",()->send("key Escape"));
+        action("Cambiar",()->send("key alt+Tab"));
+        action("Cerrar escritorio",this::confirmClose);
+        bar.addView(row);
+        FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);
+        params.bottomMargin=ui.dp(55);
+        page.addView(bar,params);
+        controls(false);
+        setContentView(page);
         page.setOnApplyWindowInsetsListener((v,i)->{
-            v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),
-                i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());
+            if(android.os.Build.VERSION.SDK_INT>=30) {
+                int bottom=i.getInsets(WindowInsets.Type.ime()).bottom;
+                v.setPadding(0,0,0,bottom);
+            }
             return i;
         });
-        HorizontalScrollView bar=new HorizontalScrollView(this);
-        LinearLayout row=new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        status=new TextView(this);
-        status.setText("  Parrot   ·   XFCE    ");
-        status.setTextColor(Color.rgb(110,232,200));
-        row.addView(status);
-        action(row,"Archivos","files");
-        action(row,"Compartido","shared");
-        action(row,"Editor","editor");
-        action(row,"Terminal","term");
-        action(row,"Intro","key Return");
-        action(row,"Esc","key Escape");
-        action(row,"Cambiar","key alt+Tab");
-        action(row,"Cerrar escritorio","close");
-        bar.addView(row);
-        page.addView(bar);
-        screen=new Screen(this,this::send);
-        page.addView(screen,new LinearLayout.LayoutParams(-1,0,1));
-        setContentView(page);
+        immersive();
         new Thread(this::session,"prisma-desktop").start();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if(screen!=null)screen.onResume();
+        immersive();
+    }
+
+    @Override protected void onPause() {
+        if(screen!=null)screen.onPause();
+        super.onPause();
+    }
+
+    private String asset(String name) throws IOException {
+        try(InputStream in=getAssets().open(name)) {
+            ByteArrayOutputStream data=new ByteArrayOutputStream();
+            byte[] block=new byte[4096];
+            int n;
+            while((n=in.read(block))>0)data.write(block,0,n);
+            return data.toString("UTF-8");
+        }
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -77,6 +146,7 @@ public final class DesktopActivity extends Activity {
         switch(code) {
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
             case KeyEvent.KEYCODE_ENTER: name="Return";break;
+            case KeyEvent.KEYCODE_FORWARD_DEL: name="Delete";break;
             case KeyEvent.KEYCODE_DEL: name="BackSpace";break;
             case KeyEvent.KEYCODE_TAB: name="Tab";break;
             case KeyEvent.KEYCODE_ESCAPE: name="Escape";break;
@@ -91,12 +161,12 @@ public final class DesktopActivity extends Activity {
                 else if(value>=32 && value<=0xffff) {send("text "+(char)value);return true;}
                 else return super.dispatchKeyEvent(event);
         }
-        send("key "+(event.isCtrlPressed()?"ctrl+":"")+(event.isAltPressed()?"alt+":"")+name);
+        send("key "+(event.isCtrlPressed()?"ctrl+":"")+(event.isAltPressed()?"alt+":"")+(event.isShiftPressed()?"shift+":"")+name);
         return true;
     }
 
     private void error(String text) {
-        runOnUiThread(()->{if(!closing)status.setText("  "+text+"  ");});
+        runOnUiThread(()->{if(!closing){controls(true);status.setText(text);}});
     }
 
     private void session() {
@@ -106,15 +176,10 @@ public final class DesktopActivity extends Activity {
             File buffer=new File(root,"tmp/prisma-ui/Xvfb_screen0");
             if(!new File(root,"usr/bin/Xvfb").isFile()) throw new IOException("Instala XFCE y Xvfb");
             if(buffer.exists()&&!buffer.delete()) throw new IOException("Pantalla en uso");
-            String script;
-            try(InputStream in=getAssets().open("desktop.sh")) {
-                ByteArrayOutputStream data=new ByteArrayOutputStream();
-                byte[] block=new byte[4096];
-                int n;
-                while((n=in.read(block))>0)data.write(block,0,n);
-                script=data.toString("UTF-8");
-            }
-            Process p=Parrot.start(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script);
+            String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"));
+            String launch=getIntent().getStringExtra("app");
+            if(launch==null || !launch.matches("files|term|writer|code")) launch="";
+            Process p=Parrot.start(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.W));
             child=p;
             writer=new Thread(()->{
                 try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8))) {
@@ -157,7 +222,7 @@ public final class DesktopActivity extends Activity {
     @Override protected void onDestroy() {
         closing=true;
         commands.clear();
-        send("close");
+        commands.offer("close");
         if(screen!=null)screen.close();
         super.onDestroy();
     }

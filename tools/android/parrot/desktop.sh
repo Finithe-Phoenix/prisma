@@ -15,9 +15,27 @@ if [ ! -f "$panel" ]; then
 fi
 mkdir -p "$XDG_RUNTIME_DIR" /tmp/.X11-unix
 chmod 700 "$XDG_RUNTIME_DIR"
+# Debian's oosplash requires procfs entries unavailable to the app UID.
+# Use the office binary and honor its initial-profile restart once.
+if [ -x /usr/lib/libreoffice/program/soffice.bin ]; then
+    mkdir -p "$XDG_RUNTIME_DIR/bin"
+    cat >"$XDG_RUNTIME_DIR/bin/libreoffice" <<'OFFICE'
+#!/bin/sh
+office=/usr/lib/libreoffice/program/soffice.bin
+"$office" "$@"
+rc=$?
+if [ "$rc" = 81 ]; then exec "$office" "$@"; fi
+exit "$rc"
+OFFICE
+    chmod 700 "$XDG_RUNTIME_DIR/bin/libreoffice"
+    export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
+fi
 touch "$XAUTHORITY"
 xauth add "$DISPLAY" . "$(mcookie)"
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -auth "$XAUTHORITY" \
+geometry=1280x800x24
+dpi=96
+if [ "${2:-}" = 1920 ]; then geometry=1920x1200x24; dpi=144; fi
+Xvfb "$DISPLAY" -screen 0 "$geometry" -dpi "$dpi" -nolisten tcp -auth "$XAUTHORITY" \
   -noreset -fbdir "$XDG_RUNTIME_DIR" -extension MIT-SHM &
 server=$!
 cleanup() {
@@ -31,38 +49,45 @@ for ((i=0;i<80;i++)); do
     sleep .15
 done
 xdpyinfo >/dev/null
+export PRISMA_OPEN="${1:-}"
+export PRISMA_INPUT="$(cat <<'PYTHON'
+##BRIDGE##
+PYTHON
+)"
 dbus-run-session -- bash -c '
+set -eu
+setprop() { xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4"; }
+if [ -f /usr/share/themes/Echo/xfwm4/themerc ] && [ ! -e "$XDG_CONFIG_HOME/.echo" ]; then
+    setprop xsettings /Net/ThemeName string Echo
+    setprop xsettings /Net/IconThemeName string Flat-Remix-Green-Dark
+    setprop xsettings /Gtk/FontName string "Cantarell 11"
+    setprop xsettings /Gtk/EnableAnimations bool false
+    setprop xfwm4 /general/theme string Echo
+    setprop xfwm4 /general/title_font string "Cantarell Bold 11"
+    setprop xfce4-panel /panels/panel-1/size uint 38
+    setprop xfce4-panel /panels/panel-1/icon-size uint 22
+    setprop xfce4-panel /panels/panel-2/autohide-behavior uint 0
+    setprop xfce4-panel /panels/panel-2/size uint 50
+    if [ -f /usr/share/xfce4/panel/plugins/whiskermenu.desktop ]; then
+        setprop xfce4-panel /plugins/plugin-1 string whiskermenu
+    fi
+    if [ -f /usr/share/backgrounds/echo.jpg ]; then
+        setprop xfce4-desktop /backdrop/screen0/monitorscreen/workspace0/last-image string /usr/share/backgrounds/echo.jpg
+    fi
+    touch "$XDG_CONFIG_HOME/.echo"
+fi
+if [ ! -e "$XDG_CONFIG_HOME/.finder" ]; then
+    if [ ! -d "$XDG_CONFIG_HOME/xfce4/panel/launcher-16" ]; then
+        shortcut=org.xfce.mousepad.desktop
+        if [ -f /usr/share/applications/xfce4-appfinder.desktop ]; then shortcut=xfce4-appfinder.desktop; fi
+        xfconf-query -c xfce4-panel -p /plugins/plugin-16/items -n -a -t string -s "$shortcut" || true
+    fi
+    touch "$XDG_CONFIG_HOME/.finder"
+fi
 xfwm4 --compositor=off &
 xfsettingsd --no-daemon &
 xfdesktop &
-(
-    sleep 2
-    props=$(xfconf-query -c xfce4-desktop -l | grep /last-image$ || true)
-    if [ ! -f "$XDG_CONFIG_HOME/.background" ]; then
-        for prop in ${props:-/backdrop/screen0/monitorscreen/workspace0/last-image}; do
-            xfconf-query -c xfce4-desktop -p "$prop" -n -t string -s /usr/share/backgrounds/xfce/xfce-blue.jpg
-        done
-        touch "$XDG_CONFIG_HOME/.background"
-    fi
-) &
 xfce4-panel --disable-wm-check &
-thunar /root &
-while IFS= read -r event; do
-    IFS=" " read -r action a b <<< "$event"
-    case "$action" in
-        tap) xdotool mousemove "$a" "$b" click 1 ;;
-        menu) xdotool mousemove "$a" "$b" click 3 ;;
-        down) xdotool mousemove "$a" "$b" mousedown 1 ;;
-        up) xdotool mousemove "$a" "$b" mouseup 1 ;;
-        wheel) xdotool click "$a" ;;
-        text) xdotool type --delay 1 -- "${event#text }" ;;
-        key) xdotool key "$a" ;;
-        term) xfce4-terminal --disable-server & ;;
-        files) thunar /root & ;;
-        shared) thunar /root/Compartido & ;;
-        editor) mousepad & ;;
-        close) break ;;
-    esac
-done
+python3 -c "$PRISMA_INPUT" "$PRISMA_OPEN"
 kill $(jobs -p) 2>/dev/null || true
 '

@@ -31,9 +31,18 @@ Use only trusted programs and keep this debug build local.
   Host preparation uses Python, dpkg-deb and the Android SDK available in WSL.
 - The guest uses util-linux script for the pseudo-terminal. XFCE components,
   Xvfb, xauth, D-Bus and xdotool come from the guest repositories. A local
-  XWD surface allows a first display without a network listener or a second
-  X server application. Its memory bandwidth cost and input latency make it
-  a prototype. Benchmark against a native X11 bridge before expanding it.
+  XWD surface feeds a reusable direct buffer. Android OpenGL ES 3 handles
+  scaling and channel order. The EGL context owns texture and shader objects.
+  Closing the display stops frame requests and releases the XWD file.
+- A private guest Python process uses ctypes and the installed libxdo.so.3
+  and libX11.so.6 to reuse one X connection across pointer and key events.
+  The bridge accepts fixed application IDs and passes text as literal data.
+  This removes the cost of creating a PRoot child for every pointer sample.
+- Optional packages come from Parrot through APT. Echo supplies the XFCE
+  appearance, LibreOffice and Atril provide office and PDF
+  workflows, and Geany and Git support local development. Install desktop
+  components individually to avoid a display manager and network manager
+  that would compete with Android for device services.
 - A virtual machine would isolate the kernel. The current SM-X910 has no
   confirmed accelerated path for third-party apps.
 

@@ -1,77 +1,227 @@
 package dev.prismaemu.linux;
 
 import android.content.Context;
-import android.graphics.*;
+import android.graphics.RectF;
+import android.opengl.GLSurfaceView;
+import android.os.SystemClock;
 import android.view.*;
+import android.view.inputmethod.*;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.function.Consumer;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
-final class Screen extends View {
-    static final int W=1280, H=800;
-    private final Bitmap image=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
-    private final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final RectF box=new RectF();
+import static android.opengl.GLES30.*;
+
+final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+    final int W,H;
     private final Consumer<String> input;
-    private float startX,startY;
-    private boolean dragging;
+    private final Object lock=new Object();
+    private final RectF box=new RectF();
+    private final ByteBuffer pixels;
+    private FileChannel source;
+    private int offset;
     private volatile boolean closed;
+    private volatile long activeUntil;
+    private long last;
+    private int fingerprint;
+    private volatile long motionUntil;
+    private int program, texture;
+    private boolean loaded;
+    private IOException failure;
+    private float startX,startY;
+    private boolean dragging,secondary,scrolling;
+    private float lastScroll;
 
     Screen(Context context,Consumer<String> input) {
         super(context);
+        boolean hd=context.getSharedPreferences("display",0).getBoolean("hd",false);
+        W=hd?1920:1280;
+        H=hd?1200:800;
+        pixels=ByteBuffer.allocateDirect(W*H*4);
         this.input=input;
         setContentDescription("Escritorio de Parrot");
-        // The desktop activity uses a software canvas so drawBitmap finishes before reuse.
-        image.setHasAlpha(false);
-        paint.setColorFilter(new ColorMatrixColorFilter(new float[]{
-            0,0,1,0,0, 0,1,0,0,0, 1,0,0,0,0, 0,0,0,0,255}));
+        setEGLContextClientVersion(3);
+        setRenderer(this);
+        setRenderMode(RENDERMODE_WHEN_DIRTY);
+        setFocusableInTouchMode(true);
+    }
+
+    private final Choreographer.FrameCallback tick=new Choreographer.FrameCallback() {
+        @Override public void doFrame(long now) {
+            if(closed) return;
+            boolean active=SystemClock.uptimeMillis()<Math.max(activeUntil,motionUntil);
+            if(now-last>=15_000_000L) {
+                requestRender();
+                last=now;
+            }
+            Choreographer.getInstance().postFrameCallbackDelayed(this,active?0:90);
+        }
+    };
+
+    void wake() {
+        long now=SystemClock.uptimeMillis();
+        if(now>=activeUntil && !closed) {
+            Choreographer.getInstance().removeFrameCallback(tick);
+            Choreographer.getInstance().postFrameCallback(tick);
+        }
+        activeUntil=now+1200;
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        wake();
+        activeUntil=SystemClock.uptimeMillis()+5000;
+    }
+
+    @Override public void onPause() {
+        Choreographer.getInstance().removeFrameCallback(tick);
+        activeUntil=0;
+        super.onPause();
     }
 
     void close() {
-        synchronized(image) {
-            closed=true;
-            if(!image.isRecycled()) image.recycle();
+        closed=true;
+        post(()->Choreographer.getInstance().removeFrameCallback(tick));
+        synchronized(lock) { source=null; }
+    }
+
+    private static int shader(int kind,String code) {
+        int id=glCreateShader(kind);
+        glShaderSource(id,"#version 300 es\n"+code);
+        glCompileShader(id);
+        return id;
+    }
+
+    @Override public void onSurfaceCreated(GL10 unused,EGLConfig config) {
+        int vertex=shader(GL_VERTEX_SHADER,
+            "out vec2 uv; void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"+
+            "uv=vec2(p.x,1.-p.y);gl_Position=vec4(2.*p-1.,0.,1.);}");
+        int fragment=shader(GL_FRAGMENT_SHADER,
+            "precision highp float; in vec2 uv; uniform sampler2D frame; out vec4 color;"+
+            "void main(){color=vec4(texture(frame,uv).bgr,1.);}");
+        program=glCreateProgram();
+        glAttachShader(program,vertex);
+        glAttachShader(program,fragment);
+        glLinkProgram(program);
+        glDeleteShader(vertex);
+        glDeleteShader(fragment);
+        int[] ids=new int[1];
+        glGetProgramiv(program,GL_LINK_STATUS,ids,0);
+        if(ids[0]==0) {
+            synchronized(lock) {failure=new IOException("Error al iniciar OpenGL ES");}
+            return;
+        }
+        glUseProgram(program);
+        glGenTextures(1,ids,0);
+        texture=ids[0];
+        glBindTexture(GL_TEXTURE_2D,texture);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,W,H);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        loaded=false;
+    }
+
+    @Override public void onSurfaceChanged(GL10 unused,int width,int height) {
+        float scale=Math.min(width/(float)W,height/(float)H);
+        int w=Math.round(W*scale),h=Math.round(H*scale);
+        glViewport((width-w)/2,(height-h)/2,w,h);
+    }
+
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+        super.onSizeChanged(w,h,oldW,oldH);
+        float scale=Math.min(w/(float)W,h/(float)H);
+        box.set(0,0,W*scale,H*scale);
+        box.offset((w-box.width())/2,(h-box.height())/2);
+    }
+
+    @Override public void onDrawFrame(GL10 unused) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        synchronized(lock) {
+            if(source==null || failure!=null || closed) return;
+            pixels.clear();
+            try {
+                while(pixels.hasRemaining()) {
+                    if(source.read(pixels,offset+pixels.position())<=0)
+                        throw new EOFException("Se perdió la pantalla");
+                }
+            } catch(IOException e) {failure=e;return;}
+        }
+        pixels.flip();
+        // Keep video and autonomous animations responsive after the last gesture.
+        int hash=1;
+        for(int i=0;i<pixels.limit();i+=4092) hash=31*hash+pixels.getInt(i);
+        if(hash!=fingerprint) motionUntil=SystemClock.uptimeMillis()+300;
+        fingerprint=hash;
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        if(!loaded) {
+            loaded=true;
+            post(()->setContentDescription("Escritorio de Parrot activo"));
         }
     }
 
-    @Override protected void onDraw(Canvas canvas) {
-        if(closed) return;
-        float scale=Math.min(getWidth()/(float)W,getHeight()/(float)H);
-        float l=(getWidth()-W*scale)/2, t=(getHeight()-H*scale)/2;
-        box.set(l,t,l+W*scale,t+H*scale);
-        synchronized(image) {canvas.drawBitmap(image,null,box,paint);}
-    }
-
-    void render(File file, Process process) throws IOException, InterruptedException {
-        final int size=W*H*4;
-        while(!closed && process.isAlive() && file.length()<size+100) Thread.sleep(150);
+    void render(File file,Process process) throws IOException,InterruptedException {
+        int size=W*H*4;
+        long until=SystemClock.uptimeMillis()+30000;
+        while(!closed && process.isAlive() && file.length()<size+100) {
+            if(SystemClock.uptimeMillis()>until) throw new IOException("Xvfb no respondió");
+            Thread.sleep(60);
+        }
         if(closed || !process.isAlive()) return;
         try(RandomAccessFile fd=new RandomAccessFile(file,"r")) {
             byte[] header=new byte[100];
             fd.readFully(header);
             ByteBuffer xwd=ByteBuffer.wrap(header);
-            int offset=xwd.getInt(0)+12*xwd.getInt(76);
+            long start=xwd.getInt(0)+12L*xwd.getInt(76);
             if(xwd.getInt(4)!=7 || xwd.getInt(16)!=W || xwd.getInt(20)!=H ||
                xwd.getInt(44)!=32 || xwd.getInt(48)!=W*4 ||
-               offset<100 || offset>65536 || fd.length()<offset+size) {
+               start<100 || start>65536 || fd.length()<start+size)
                 throw new IOException("Formato de pantalla XWD incompatible");
+            synchronized(lock) {
+                if(closed) return;
+                offset=(int)start;
+                source=fd.getChannel();
             }
-            byte[] raw=new byte[size];
-            ByteBuffer pixels=ByteBuffer.wrap(raw);
-            while(!closed && process.isAlive() && !Thread.currentThread().isInterrupted()) {
-                if(getWindowVisibility()==VISIBLE) {
-                    fd.seek(offset);
-                    fd.readFully(raw);
-                    pixels.rewind();
-                    synchronized(image) {
-                        if(closed) return;
-                        image.copyPixelsFromBuffer(pixels);
-                    }
-                    postInvalidateOnAnimation();
+            try {
+                while(!closed && process.isAlive()) {
+                    synchronized(lock) {if(failure!=null) throw failure;}
+                    Thread.sleep(150);
                 }
-                Thread.sleep(85);
-            }
+            } finally {synchronized(lock) {source=null;}}
         }
+    }
+
+    @Override public boolean onCheckIsTextEditor() {return true;}
+
+    @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+        info.inputType=android.text.InputType.TYPE_CLASS_TEXT |
+            android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS |
+            android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        info.imeOptions=EditorInfo.IME_ACTION_NONE|EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        return new BaseInputConnection(this,false) {
+            @Override public boolean commitText(CharSequence s,int pos) {
+                String[] lines=s.toString().replace("\r","").split("\n",-1);
+                for(int i=0;i<lines.length;i++) {
+                    if(i>0) input.accept("key Return");
+                    if(!lines[i].isEmpty()) input.accept("text "+lines[i]);
+                }
+                return true;
+            }
+            @Override public boolean deleteSurroundingText(int before,int after) {
+                for(int i=0;i<Math.min(before,64);i++) input.accept("key BackSpace");
+                for(int i=0;i<Math.min(after,64);i++) input.accept("key Delete");
+                return true;
+            }
+            @Override public boolean performEditorAction(int action) {
+                input.accept("key Return");
+                return true;
+            }
+        };
     }
 
     private String point(float x,float y) {
@@ -81,10 +231,17 @@ final class Screen extends View {
 
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if(e.getActionMasked()==MotionEvent.ACTION_SCROLL) {
+            input.accept("move "+point(e.getX(),e.getY()));
             input.accept(e.getAxisValue(MotionEvent.AXIS_VSCROLL)>0?"wheel 4":"wheel 5");
             return true;
         }
         return super.onGenericMotionEvent(e);
+    }
+
+    @Override public boolean onHoverEvent(MotionEvent e) {
+        if(e.getActionMasked()==MotionEvent.ACTION_HOVER_MOVE)
+            input.accept("move "+point(e.getX(),e.getY()));
+        return true;
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
@@ -92,19 +249,36 @@ final class Screen extends View {
         switch(e.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
             if(!box.contains(x,y)) return false;
-            startX=x;startY=y;dragging=false;
+            requestFocus();
+            wake();
+            secondary=e.isButtonPressed(MotionEvent.BUTTON_SECONDARY) ||
+                e.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY);
+            startX=x;startY=y;dragging=false;scrolling=false;
+            break;
+        case MotionEvent.ACTION_POINTER_DOWN:
+            if(dragging) input.accept("up "+point(x,y));
+            dragging=false;scrolling=true;lastScroll=y;
+            input.accept("move "+point(x,y));
             break;
         case MotionEvent.ACTION_MOVE:
-            if(!dragging && Math.hypot(x-startX,y-startY)>18) {
+            if(scrolling) {
+                if(e.getPointerCount()>1 && Math.abs(y-lastScroll)>getHeight()/35f) {
+                    input.accept(y>lastScroll?"wheel 4":"wheel 5");
+                    lastScroll=y;
+                }
+                break;
+            }
+            if(!dragging && !secondary && Math.hypot(x-startX,y-startY)>18) {
                 dragging=true;
                 input.accept("down "+point(startX,startY));
             }
+            if(dragging) input.accept("move "+point(x,y));
             break;
         case MotionEvent.ACTION_CANCEL:
         case MotionEvent.ACTION_UP:
             if(dragging) input.accept("up "+point(x,y));
-            else if(e.getActionMasked()==MotionEvent.ACTION_UP)
-                input.accept((e.getEventTime()-e.getDownTime()>550?"menu ":"tap ")+point(x,y));
+            else if(!scrolling && e.getActionMasked()==MotionEvent.ACTION_UP)
+                input.accept((secondary || e.getEventTime()-e.getDownTime()>550?"menu ":"tap ")+point(x,y));
             dragging=false;
             break;
         }

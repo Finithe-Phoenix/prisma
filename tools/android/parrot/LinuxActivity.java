@@ -1,7 +1,6 @@
 package dev.prismaemu.linux;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.net.ConnectivityManager;
@@ -27,99 +26,213 @@ public final class LinuxActivity extends Activity {
     private ScrollView scroll;
     private Button toggle;
     private final StringBuilder transcript = new StringBuilder();
-    private LinearLayout row() {
-        LinearLayout view = new LinearLayout(this);
-        view.setOrientation(LinearLayout.HORIZONTAL);
-        return view;
+    private Studio ui;
+
+    private Button button(LinearLayout row,String label,Runnable action) {
+        if(row.getChildCount()>0) ui.space(row,8);
+        return ui.button(row,label,false,action);
     }
-    private Button button(LinearLayout parent, String title, Runnable command) {
-        Button b = new Button(this);
-        b.setText(title);
-        b.setAllCaps(false);
-        b.setOnClickListener(v -> command.run());
-        parent.addView(b);
-        return b;
+
+    private void app(LinearLayout row,String title,String command) {
+        Button b=button(row,title,()->desktop(command));
+        ui.stretch(b);
     }
-    @Override public void onCreate(Bundle savedState) {
-        super.onCreate(savedState);
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-        page.setBackgroundColor(Color.rgb(9,18,29));
-        int m = (int)(16 * getResources().getDisplayMetrics().density);
-        page.setPadding(m,m,m,m);
-        page.setOnApplyWindowInsetsListener((v, inset) -> {
-            v.setPadding(m+inset.getSystemWindowInsetLeft(),m+inset.getSystemWindowInsetTop(),
-                m+inset.getSystemWindowInsetRight(),m+inset.getSystemWindowInsetBottom());
-            return inset;
+
+    private void layout() {
+        ui=new Studio(this);
+        int width=getResources().getConfiguration().screenWidthDp;
+        boolean wide=width>=850;
+        int gutter=ui.dp(wide?28:12);
+        LinearLayout page=ui.group(true,0);
+        page.setBackgroundColor(Studio.NIGHT);
+        page.setOnApplyWindowInsetsListener((v,i)->{
+            v.setPadding(gutter+i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop()+ui.dp(12),
+                gutter+i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom()+ui.dp(12));
+            return i;
         });
-        LinearLayout header=row();
-        state=new TextView(this);
-        state.setTextSize(19);
-        state.setTextColor(Color.rgb(110,232,200));
-        header.addView(state,new LinearLayout.LayoutParams(0,-2,1));
-        button(header,"Escritorio XFCE",this::desktop);
-        toggle=button(header,"Cerrar",()->{ if (child!=null) send("exit"); else if(!stopping) start(); });
-        page.addView(header);
+        LinearLayout head=ui.group(false,0);
+        ui.label(head,"PRISMA",18,Studio.WHITE,true).setLetterSpacing(.16f);
+        ui.space(head,14);
+        ui.stretch(ui.label(head,"Linux",18,Studio.MUTED,false));
+        state=ui.label(head,"Preparando",14,Studio.MINT,true);
+        state.setBackground(ui.panel(0xff103231,16));
+        state.setPadding(ui.dp(16),ui.dp(9),ui.dp(16),ui.dp(9));
+        page.addView(head);
+        ui.space(page,16);
+        LinearLayout body=ui.group(!wide,0);
+        page.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout card=ui.group(true,0);
+        card.setBackground(ui.panel(Studio.CARD,24));
+        card.setClipToOutline(true);
+        if(wide) {
+            ScrollView left=new ScrollView(this);
+            left.setFillViewport(true);
+            left.addView(card);
+            body.addView(left,ui.dp(Math.min(480,width*37/100)),-1);
+            card.addView(new Studio.Sky(this),new LinearLayout.LayoutParams(-1,ui.dp(190),1));
+            LinearLayout info=ui.group(true,24);
+            card.addView(info);
+            ui.label(info,"ENTORNO LOCAL   /   ARM64",12,Studio.MINT,true).setLetterSpacing(.12f);
+            ui.space(info,6);
+            ui.label(info,"Parrot OS",36,Studio.WHITE,true);
+            ui.label(info,"Escritorio XFCE  ·  Perfil persistente",15,Studio.MUTED,false);
+            ui.space(info,12);
+            android.content.SharedPreferences prefs=getSharedPreferences("display",0);
+            Switch resolution=new Switch(this);
+            resolution.setChecked(prefs.getBoolean("hd",false));
+            resolution.setTextColor(Studio.WHITE);
+            resolution.setTextSize(15);
+            resolution.setMinHeight(ui.dp(48));
+            resolution.setText(resolution.isChecked()?"Alta resolución  ·  1920 × 1200":"Fluido  ·  1280 × 800");
+            resolution.setOnCheckedChangeListener((v,checked)->{
+                prefs.edit().putBoolean("hd",checked).apply();
+                v.setText(checked?"Alta resolución  ·  1920 × 1200":"Fluido  ·  1280 × 800");
+            });
+            info.addView(resolution,-1,-2);
+            ui.space(info,20);
+            ui.button(info,"Abrir escritorio   →",true,()->desktop("")).setLayoutParams(
+                new LinearLayout.LayoutParams(-1,ui.dp(55)));
+            ui.space(info,24);
+            ui.label(info,"Accesos directos",17,Studio.WHITE,true);
+            ui.space(info,12);
+            LinearLayout first=ui.group(false,0),second=ui.group(false,0);
+            info.addView(first);
+            ui.space(info,8);
+            info.addView(second);
+            app(first,"Archivos","files");
+            app(first,"Terminal","term");
+            app(second,"Geany","code");
+            app(second,"Writer","writer");
+            ui.space(info,10);
+            ui.button(info,"Instalar o actualizar aplicaciones",false,this::suite)
+                .setLayoutParams(new LinearLayout.LayoutParams(-1,ui.dp(48)));
+        } else {
+            body.addView(card,-1,-2);
+            LinearLayout slim=ui.group(false,8);
+            card.addView(slim);
+            ui.stretch(ui.label(slim,"Parrot OS",18,Studio.WHITE,true));
+            ui.button(slim,"Apps",false,this::suite);
+            ui.space(slim,6);
+            ui.button(slim,"Abrir escritorio",true,()->desktop(""));
+        }
+        ui.space(body,wide?24:10);
+        LinearLayout console=ui.group(true,wide?20:10);
+        body.addView(console,new LinearLayout.LayoutParams(wide?0:-1,wide?-1:0,1));
+        console.setBackground(ui.panel(Studio.CARD,24));
+        LinearLayout bar=ui.group(false,0);
+        ui.label(bar,">_",20,Studio.MINT,true).setTypeface(Typeface.MONOSPACE);
+        ui.space(bar,12);
+        ui.stretch(ui.label(bar,"Terminal",20,Studio.WHITE,true));
+        toggle=ui.button(bar,"Cerrar",false,()->{if(child!=null)send("exit");else if(!stopping)start();});
+        console.addView(bar);
+        ui.space(console,12);
         scroll=new ScrollView(this);
+        scroll.setBackground(ui.panel(0xff081422,16));
         output=new TextView(this);
         output.setTextIsSelectable(true);
         output.setTypeface(Typeface.MONOSPACE);
-        output.setTextSize(15);
-        output.setTextColor(Color.rgb(222,235,249));
+        output.setTextSize(wide?16:13);
+        output.setLineSpacing(ui.dp(3),1);
+        output.setPadding(ui.dp(17),ui.dp(17),ui.dp(17),ui.dp(17));
+        output.setTextColor(0xffd0e5f6);
         scroll.addView(output);
-        page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        HorizontalScrollView bar=new HorizontalScrollView(this);
-        LinearLayout keys=row();
-        button(keys,"Archivos",()->send("ls -la"));
+        console.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        ui.space(console,12);
+        HorizontalScrollView shortcuts=new HorizontalScrollView(this);
+        LinearLayout keys=ui.group(false,0);
+        button(keys,"Listar",()->send("ls -la"));
         button(keys,"Inicio",()->send("cd ~"));
         button(keys,"Compartido",()->send("cd ~/Compartido && ls -la"));
         button(keys,"Sistema",()->send("cat /etc/os-release && dpkg --print-architecture"));
         button(keys,"Disco",()->send("df -h ."));
-        button(keys,"Detener",()->{ if(child!=null) stop(); });
-        bar.addView(keys);
-        page.addView(bar);
-        LinearLayout entry=row();
+        button(keys,"Detener",()->{
+            if(child!=null)new android.app.AlertDialog.Builder(this)
+                .setMessage("Se interrumpirá la orden en curso. ¿Detener Bash?")
+                .setPositiveButton("Detener",(d,w)->stop()).setNegativeButton("Cancelar",null).show();
+        }).setTextColor(0xffffb5ae);
+        shortcuts.addView(keys);
+        console.addView(shortcuts);
+        ui.space(console,12);
+        LinearLayout entry=ui.group(false,6);
+        entry.setBackground(ui.panel(Studio.NIGHT,16));
+        ui.label(entry,"  $ ",18,Studio.MINT,true);
         line=new EditText(this);
         line.setHint("Comando de Bash");
+        line.setTextColor(Studio.WHITE);
+        line.setHintTextColor(Studio.MUTED);
+        line.setBackground(null);
+        line.setTextSize(16);
         line.setSingleLine(true);
         line.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         line.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        line.setOnEditorActionListener((v, id, key) -> {
-            if (id==EditorInfo.IME_ACTION_SEND || (key!=null && key.getKeyCode()==KeyEvent.KEYCODE_ENTER)) {
+        line.setOnEditorActionListener((v,id,key)->{
+            if(id==EditorInfo.IME_ACTION_SEND || (key!=null && key.getKeyCode()==KeyEvent.KEYCODE_ENTER)) {
                 if(key==null || key.getAction()==KeyEvent.ACTION_DOWN) submit();
                 return true;
             }
             return false;
         });
-        entry.addView(line,new LinearLayout.LayoutParams(0,-2,1));
-        button(entry,"Enviar",this::submit);
-        page.addView(entry);
+        entry.addView(line,new LinearLayout.LayoutParams(0,ui.dp(48),1));
+        ui.button(entry,"Enviar",true,this::submit);
+        console.addView(entry);
         setContentView(page);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        String draft=line.getText().toString();
+        CharSequence title=state.getText(),action=toggle.getText();
+        boolean enabled=toggle.isEnabled();
+        layout();
+        line.setText(draft);
+        state.setText(title);
+        toggle.setText(action);
+        toggle.setEnabled(enabled);
+        output.setText(transcript);
+        scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void suite() {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Aplicaciones de Parrot")
+            .setMessage("Echo, LibreOffice, Geany, PDF y utilidades XFCE. Reserva 3 GB. Usa una terminal en reposo y deja abierta la app.")
+            .setPositiveButton("Instalar",(d,w)->send(
+                "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install "+
+                "xfce4-appfinder xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-screenshooter xfce4-places-plugin xfce4-notifyd ristretto thunar-archive-plugin engrampa atril fonts-cantarell parrot-wallpapers echo-themes-xfce libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-es git geany curl unzip zip && echo 'Aplicaciones instaladas.'"))
+            .setNegativeButton("Cancelar",null).show();
+    }
+
+    @Override public void onCreate(Bundle savedState) {
+        super.onCreate(savedState);
+        layout();
         android.content.pm.ShortcutManager manager=getSystemService(android.content.pm.ShortcutManager.class);
         if(getSystemService(android.os.UserManager.class).isUserUnlocked() && manager.getDynamicShortcuts().isEmpty()) {
             android.content.pm.ShortcutInfo desktop=new android.content.pm.ShortcutInfo.Builder(this,"xfce")
                 .setShortLabel("Escritorio XFCE")
-                .setIcon(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_menu_view))
+                .setIcon(android.graphics.drawable.Icon.createWithResource(this,getApplicationInfo().icon))
                 .setIntent(new android.content.Intent(this,DesktopActivity.class).setAction(android.content.Intent.ACTION_VIEW))
                 .build();
             manager.setDynamicShortcuts(java.util.Collections.singletonList(desktop));
         }
         start();
     }
-    private void desktop() {
+    private void desktop(String app) {
         File base=new File(getFilesDir(),"parrot/usr/bin");
         boolean ready=true;
-        for(String command:new String[]{"Xvfb","xfdesktop","xfwm4","xfce4-panel","xdotool","thunar","mousepad"})
+        for(String command:new String[]{"Xvfb","xfdesktop","xfwm4","xfce4-panel","xdotool","python3","thunar","mousepad"})
             ready &= new File(base,command).isFile();
-        if(ready) {
-            startActivity(new android.content.Intent(this,DesktopActivity.class));
+        if((app.equals("writer") && !new File(base,"libreoffice").isFile()) ||
+           (app.equals("code") && !new File(base,"geany").isFile())) {
+            suite();
+        } else if(ready) {
+            startActivity(new android.content.Intent(this,DesktopActivity.class).putExtra("app",app));
         } else if(child!=null) {
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Preparar escritorio XFCE")
                 .setMessage("Se descargarán paquetes de Parrot. Reserva 2 GB y mantén abierta la terminal sin otra orden en curso.")
                 .setPositiveButton("Instalar",(dialog,which)->send(
                     "export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a && apt-get update && "+
-                    "apt-get -y --no-remove --no-install-recommends install xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
+                    "apt-get -y --no-remove --no-install-recommends install python3 xfce4-appfinder xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
                     "&& localedef -i es_MX -f UTF-8 es_MX.UTF-8 && echo 'XFCE listo. Pulsa Escritorio XFCE.'"))
                 .setNegativeButton("Cancelar",null).show();
         } else Toast.makeText(this,"Espera a que se abra Bash",Toast.LENGTH_SHORT).show();
@@ -166,7 +279,7 @@ public final class LinuxActivity extends Activity {
     }
     private void start() {
         toggle.setEnabled(false);
-        state.setText("Prisma Linux   /   Preparando Parrot");
+        state.setText("Preparando Parrot");
         stopping=false;
         input.clear();
         transcript.setLength(0);
@@ -203,11 +316,11 @@ public final class LinuxActivity extends Activity {
             Documents.directory(this);
             Process process=Parrot.start(root,getApplicationInfo().nativeLibraryDir,
                 "/usr/bin/script","-qefc",
-                "cat /etc/os-release | head -n 3; dpkg --print-architecture; pwd; exec bash --noprofile --norc -i","/dev/null");
+                ". /etc/os-release; echo \"$PRETTY_NAME   ·   $(dpkg --print-architecture)\"; echo \"Carpeta personal   $HOME\"; echo; exec bash --noprofile --norc -i","/dev/null");
             child=process;
             if(stopping) process.destroy();
             runOnUiThread(()->{
-                state.setText("Prisma Linux   /   Parrot   ·   ARM64");
+                state.setText("●   Bash activo");
                 toggle.setText("Cerrar");
                 toggle.setEnabled(true);
             });
@@ -249,7 +362,7 @@ public final class LinuxActivity extends Activity {
             child=null;
             runOnUiThread(()->{
                 stopping=false;
-                state.setText("Prisma Linux   /   Sesión cerrada");
+                state.setText("Sesión cerrada");
                 toggle.setText("Abrir Bash");
                 toggle.setEnabled(true);
             });

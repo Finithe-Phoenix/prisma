@@ -13,14 +13,14 @@ cd "$work"
 mkdir -p classes lib/arm64-v8a
 mkdir assets
 cp "$out/parrot.tar.gz" assets/parrot.bin
-cp "$src/desktop.sh" assets/
+cp "$src/desktop.sh" "$src/bridge.py" assets/
 cp "$t/bin/proot" lib/arm64-v8a/libpr_launcher.so
 cp "$t/libexec/proot/loader" lib/arm64-v8a/libpr_loader.so
 cp -L "$t/lib/libandroid-shmem.so" "$t/lib/libtalloc.so" lib/arm64-v8a/
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$sdk:$bt/core-lambda-stubs.jar" -d classes "$src"/*.java
 "$bt/d8" --min-api 29 --lib "$sdk" --output . classes/dev/prismaemu/linux/*.class
-"$bt/aapt" package -f -M "$src/AndroidManifest.xml" -I "$sdk" -F base.apk
-"$bt/aapt" add base.apk assets/parrot.bin assets/desktop.sh classes.dex lib/arm64-v8a/*.so
+"$bt/aapt" package -f -S "$src/res" -M "$src/AndroidManifest.xml" -I "$sdk" -F base.apk
+"$bt/aapt" add base.apk assets/parrot.bin assets/desktop.sh assets/bridge.py classes.dex lib/arm64-v8a/*.so
 python3 - "$out/parrot.tar.gz" <<'CHECK'
 from hashlib import sha256
 from zipfile import ZipFile
