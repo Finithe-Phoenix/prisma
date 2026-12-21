@@ -40,7 +40,8 @@ run_posh_cycles() (
     local stderr_file="$runtime_dir/cycle-$cycle.stderr"
     # The pinned guest took over 350 s on two virtual CPUs under QEMU.
     status=0
-    WINEDLLOVERRIDES=xtajit64=n timeout --kill-after=10s 900s \
+    WINEDEBUG=err+all,warn+all,trace+loaddll WINEDLLOVERRIDES=xtajit64=n \
+      timeout --kill-after=10s 900s \
       "$wine" "$fixture" version >"$stdout_file" 2>"$stderr_file" || status=$?
 
     printf 'cycle=%s exit=%s\n' "$cycle" "$status"
@@ -59,8 +60,10 @@ run_posh_cycles() (
     if ((status != 0)); then exit "$status"; fi
     cmp "$runtime_dir/expected.stdout" "$stdout_file"
     check=0
-    grep -aFq 'prisma-error:' "$stderr_file" || check=$?
+    grep -aiEq 'prisma-error:|fatal error:|panic:' "$stderr_file" || check=$?
     if ((check != 1)); then exit 1; fi
+    # A correct version alone cannot establish which provider ran.
+    grep -aiEq 'trace:loaddll:.*loaded.*[\\/]xtajit64\.dll".*: native[[:space:]]*$' "$stderr_file"
     cmp "$provider" "$system32/xtajit64.dll"
     cleanup_prefix
   done
