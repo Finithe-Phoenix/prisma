@@ -30,9 +30,10 @@ cambiaría el consumo de memoria, la distribución y los criterios de prueba.
 
 ## Punto de partida comprobado
 
-El [diagnóstico de Android ARM64](PRUEBA-android-arm64.md) ya comprueba el
-arranque parcial de Oh My Posh con el traductor en QEMU y Bionic. La prueba
-del APK en el teléfono y el comando completo con Wine siguen pendientes.
+La [Galaxy Tab S9 Ultra](PRUEBA-SM-X910.md) ya ejecutó el arranque parcial
+desde el APK y el comando completo vía Wine en la consola de Android.
+Falta unir ambos recorridos en la app y resolver el fallo intermitente al
+salir después de una cancelación sin afinidad de CPU.
 
 | Área | Evidencia actual | Trabajo pendiente |
 |---|---|---|

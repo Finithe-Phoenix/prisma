@@ -54,7 +54,7 @@ un byte de una copia temporal para verificar el rechazo antes de la carga.
 - Tres ciclos correctos en QEMU con glibc y tres con Bionic. El invitado
   alterado se rechazó con `FAILED|stage=fixture` y código 1.
 - Firma de depuración, ABI arm64-v8a, activos, símbolos JNI y alineación
-  de 16 KiB del APK y segmentos ELF comprobados. Falta medir en hardware.
+  de 16 KiB del APK y segmentos ELF comprobados. La SM-X910 usa páginas de 4 KiB. Falta probar hardware de 16 KiB.
 - APK de WSL en `android/app/build/outputs/apk/probe/prisma-arm64-probe.apk`.
   Copia de Windows en la misma carpeta con nombre
   `prisma-arm64-probe-8f1df8ef.apk`. Tamaño de 33 179 549 bytes.
@@ -64,11 +64,13 @@ un byte de una copia temporal para verificar el rechazo antes de la carga.
   `apk2.log`, `bionic3.log` y `regression1.log`, cada uno con su archivo
   `.exit`. Se conservaron los primeros intentos fallidos.
 
-## Verificación pendiente en el dispositivo
+## Verificación en dispositivo
 
 En Windows, comprobar el dispositivo con
 `pwsh -NoProfile -File scripts/check-android-arm64.ps1`.
-La última comprobación devolvió `no-authorized-device`. Para un teléfono
+La [Galaxy Tab S9 Ultra](PRUEBA-SM-X910.md) completó nueve ciclos JNI y
+ejecutó la versión completa por separado desde la consola de Android.
+Para otro dispositivo
 ARM64 autorizado con Android 10 o superior, instalar la copia de diagnóstico
 y pulsar el botón. La aplicación muestra el resultado de la serie y escribe
 un resumen privado. Verificar que la pantalla corresponda a la prueba recién
