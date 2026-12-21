@@ -1,0 +1,7 @@
+allprojects {
+    configurations.configureEach {
+        if (name.contains("AndroidTest")) {
+            resolutionStrategy.force "androidx.collection:collection:1.4.4"
+        }
+    }
+}

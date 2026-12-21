@@ -1,0 +1,64 @@
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -159,5 +159,5 @@
+         path = build_path( p, "dlls/ntdll/ntdll.so" );
+     else
+-        path = build_path( dir, "ntdll.so" );
++        path = build_path( dir, "libpw_ntdll.so" );
+
+     handle = dlopen( path, RTLD_NOW );
+--- a/server/unicode.c
++++ b/server/unicode.c
+@@ -339,5 +339,6 @@
+     mode_t mode = 0600;
+
+-    nls_dirs[0] = get_nls_dir();
++    nls_dirs[0] = getenv( "PRISMA_NLS" );
++    if (!nls_dirs[0]) nls_dirs[0] = get_nls_dir();
+     for (i = 0; i < ARRAY_SIZE( nls_dirs ); i++)
+     {
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -387,5 +387,12 @@
+         fatal_error( "cannot get path to ntdll.so\n" );
+
+-    if ((build_dir = remove_tail( ntdll_dir, "/dlls/ntdll" )))
++    if (getenv( "PRISMA_ROOT" ))
++    {
++        dll_dir = build_path( getenv( "PRISMA_ROOT" ), "lib/wine" );
++        data_dir = build_path( getenv( "PRISMA_ROOT" ), "share/wine" );
++        bin_dir = strdup( ntdll_dir );
++        wineloader = build_path( ntdll_dir, "libpw_wine.so" );
++    }
++    else if ((build_dir = remove_tail( ntdll_dir, "/dlls/ntdll" )))
+     {
+         wineloader = build_path( build_dir, "loader/wine" );
+@@ -438,4 +445,11 @@
+ static void preloader_exec( char **argv )
+ {
++    if (getenv( "PRISMA_ROOT" ))
++    {
++        argv[0] = build_path( bin_dir, "libpw_ld.so" );
++        execv( argv[0], argv );
++        free( argv[0] );
++        return;
++    }
+ #ifdef HAVE_WINE_PRELOADER
+     asprintf( &argv[0], "%s-preloader", argv[1] );
+--- a/dlls/nsiproxy.sys/nsi.c
++++ b/dlls/nsiproxy.sys/nsi.c
+@@ -23,3 +23,5 @@
+ #include "config.h"
++/* APK console profile has no network access or route notifications. */
++#undef HAVE_LINUX_RTNETLINK_H
+ #include <stdarg.h>
+ #include <assert.h>
+--- a/dlls/nsiproxy.sys/ndis.c
++++ b/dlls/nsiproxy.sys/ndis.c
+@@ -313,4 +313,6 @@
+     unsigned int append_count = 0;
+
++    /* The offline profile exposes no host interfaces to the guest. */
++    if (getenv( "PRISMA_ROOT" )) return 0;
+     indices = if_nameindex();
+     if (!indices)
