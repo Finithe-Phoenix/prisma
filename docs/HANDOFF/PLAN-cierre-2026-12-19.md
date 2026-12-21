@@ -1,8 +1,9 @@
 # Prisma · Plan de cierre acelerado del 19 de diciembre de 2026
 
-**Actualización del 20 de diciembre.** Pasaron 1 425 pruebas locales de Rust.
-El comando de versión agotó el plazo sin imprimir la versión. Android
-sigue en 0 de 3 ciclos. Ir a [Próxima ejecución](#próxima-ejecución).
+**Corte del 20 de diciembre de 2026.** Oh My Posh 30.6.3 completó
+[tres ciclos en Linux ARM64 con QEMU](#tres-ciclos-locales-verificados).
+Pasaron 1 431 pruebas locales de Rust. Android físico sigue en 0 de 3.
+F3-WN-019 permanece abierto.
 
 ## Resultado que desbloquea la siguiente entrega
 
@@ -215,7 +216,7 @@ scripts/prisma-local-run.sh scalar-check cargo +stable test --locked --offline \
   --manifest-path shell/Cargo.toml -p prisma-decoder --lib scalar_store
 ```
 
-## Próxima ejecución
+## Punto de partida del 20 de diciembre
 
 Con `055e62b4` y la DLL de producción se ejecutó la carga fijada de
 Oh My Posh 30.6.3 en un prefijo nuevo. El límite de 360 segundos venció
@@ -243,3 +244,184 @@ que el bloqueo de ejecución estaba libre.
 4. Certificar el artefacto Wine con manifiesto v3, parche y desensamblado
    del thunk. En Android ARM64 real, repetir tres ciclos consecutivos
    con limpieza comprobada entre ellos. Solo entonces cerrar F3-WN-019.
+
+## Ensayo con reloj monotónico
+
+El 20 de diciembre se repitió el diagnóstico desde `c3625879`. Los archivos
+están en `~/prisma-logs/F3-WN-019-20261220/` en Ubuntu-22.04. Se utilizó
+la imagen ARM64 local sin red, con un límite de 768 MiB y dos CPU. Cada
+ejecución usó un prefijo nuevo. No se modificó el ejecutable original.
+
+- La revisión de Wine es `1012f3d99507b80d4869eabf0853567660a7ecbb`.
+  El parche pasó `git apply --check`. Se verificaron los hashes de las
+  DLL, el export de kernel32 y el desensamblado de `RtlUserThreadStart`
+  según `docker/Dockerfile.wine-arm64`. Se encontraron el thunk esperado y
+  la llamada a `RtlExitUserThread`. Evidencia en `start.disasm` y
+  `wine-source.sha256`. El árbol instalado usado para diagnóstico carece
+  de manifiesto v3. Queda pendiente la certificación del artefacto.
+- El intento `diag1` devolvió 124 al llegar al límite de 450 s. Los tiempos
+  de inicio y fin de `/proc/uptime` dieron 450,19 s. El inicio, la verificación
+  de la DLL, el cierre y la espera devolvieron 0. El hilo de entrada 372
+  registró 7 000 126 pasos y 3 988 transiciones antes de los dos mensajes
+  de `NtQuerySystemInformationEx`. Después registró 7 500 135 pasos y
+  4 432 transiciones. Llegó a 10 000 180 pasos y 6 229 transiciones en
+  `runtime.resolveNameOff` tras pasar por `reflect.implements`.
+  Las llamadas devolvieron el control al programa. No hay evidencia de
+  bloqueo dentro de esas llamadas. No se observó la entrada en `main.main`
+  antes del corte. Se guardaron ambos canales en `diag1/prisma-evidence/`.
+- En `5835d0d0`, el lector de Wine reutiliza un búfer de 15 bytes en la
+  pila. Se mantiene la lectura validada en cada paso y la comprobación de
+  los bytes de código antes de reutilizar la traducción. Ante una lectura
+  rechazada que cruce el final de página se intenta leer solo hasta ese
+  límite. Se libera el búfer de la ruta dinámica antes de entrar en el JIT.
+  Las 71 pruebas del proveedor y Clippy de todos sus destinos locales
+  devolvieron 0 (`fetch-unit.log`, `fetch-lint.log`).
+- En `233faf55`, `scripts/prisma-local-run.sh` escribe `timing` junto a
+  `exit`. La marca `clock_jump=1` señala una diferencia mayor de dos
+  segundos entre el reloj del sistema y el tiempo de actividad de Linux.
+  Si aparece, descartar el tiempo de pared para comparaciones de velocidad.
+  `bash scripts/test-prisma-local-run.sh` devolvió 0, incluida una simulación
+  de salto de una hora (`runner.log`).
+
+## Primera salida y correcciones de cierre
+
+La DLL de `5835d0d0` imprimió por primera vez los siete bytes esperados de
+`30.6.3` con salto de línea. En `normal1/prisma-evidence/`, tanto el programa
+como el verificador interno devolvieron 0 en 352,58 s. Se descartó el
+intento para la serie de aceptación. El lanzador externo se editó mientras
+estaba en uso y terminó con código 2. Además, la DLL todavía escribía
+diagnósticos de registros y direcciones de pila al salir. Se detuvo la
+serie antigua durante `clean1` y se conservó el resultado interrumpido.
+El cierre del servidor de esa prueba fue manual y el verificador devolvió 4.
+
+- `48392a85` retira el volcado de registros y la inspección temporal del
+  asignador de Go del proveedor de producción. Conserva los errores
+  simbólicos y las pruebas históricas. Las 71 pruebas y Clippy del proveedor
+  pasaron (`quiet-unit.log`, `quiet-lint.log`).
+- `e65bb408` evita registrar una interrupción por señal como un éxito del
+  lanzador. El caso de desconexión devuelve 129 en la prueba local.
+- `de787df4` comprueba explícitamente los errores del proveedor, las trazas,
+  la integridad de la DLL y la terminación del servidor. El script de la
+  imagen de prueba crea prefijos privados y deja 900 s para el comando de
+  versión en QEMU, dado que el primer éxito local superó los 350 s.
+  `bash scripts/test-oh-my-posh-cycles.sh` pasó nueve casos con sustitutos
+  locales, sin ejecutar GitHub Actions. La serie real de diagnóstico usa
+  otro controlador local con un límite de 690 s por ejecución.
+- El ensayo `final1` con la DLL sin trazas imprimió la versión correcta
+  pero falló con `execution-alloc` después de 390,36 s. Se rechazó la
+  ejecución (programa 187, verificador 5). El grupo de control no registró
+  eventos OOM. Ese marcador agrupa varias causas y por sí solo no permite
+  atribuir el fallo al límite de caché.
+- `a4b68b36` permite retirar las páginas JIT más antiguas cuando no cabe
+  otra traducción, sin elevar el límite de 128 MiB por caché. La retirada
+  actualiza ambos índices y libera los mapas fuera del bloqueo. Se impide
+  retirar código cuando hay otra ejecución activa en el mismo ejecutor.
+  Una prueba de tres páginas cubre reemplazos de distintos tamaños,
+  rechazo de entradas excesivas, concurrencia y consistencia de índices.
+  Pasaron 72 pruebas del proveedor (`fifo-unit.log`). Clippy señaló
+  comillas de código faltantes en un comentario (`fifo-lint.log`, 101).
+  Tras corregirlo, Clippy y la compilación ARM64EC devolvieron 0
+  (`fifo-lint2.log`, `fifo-dll.log`). Persisten avisos del enlazador MSVC
+  sobre inicializadores de la sección `.CRT`.
+
+## Tres ciclos locales verificados
+
+El 20 de diciembre se completó la segunda etapa del plan en Linux ARM64
+bajo QEMU con Wine 11.14. Se usó el ejecutable oficial de Windows x64.
+La prueba de Android requiere hardware y un artefacto certificado por
+separado. La vista de terminal de `DemoHub.kt` sigue siendo una simulación.
+
+### Por qué fallaba la repetición
+
+- `fifo1` pasó en 373,43 s. `fifo2` imprimió la versión pero terminó con
+  187 después de 375,07 s. El controlador rechazó ese ciclo con código 5.
+- `retry1` distinguió un conflicto de uso mediante `execution-alloc-busy`
+  a los 177,06 s. `owner1` probó restringir el ejecutor a un solo hilo.
+  Falló a los 9,31 s. Se descartó esa restricción. En `initialize_thread`
+  los hilos de Wine reciben una referencia al mismo ejecutor del proceso.
+  El contador global impedía retirar páginas inactivas mientras otro
+  hilo ejecutaba código en una página distinta.
+- `ab4ec169` protege cada dirección ejecutable con una referencia por
+  invocación. La búsqueda y la protección ocurren bajo el mismo bloqueo.
+  Al expulsar una página se omiten las que siguen en uso, incluso cuando
+  varios RIP comparten el mismo código. El presupuesto de mapas ejecutables
+  baja de 128 a 96 MiB **compartidos por proceso**. La contabilidad excluye
+  otros datos de Wine y las cachés de IR. Si la reserva falla, se intenta
+  liberar hasta 16 mapas inactivos y reintentar una vez. No se reintenta
+  una solicitud inválida. Las pruebas cubren alias entre hilos, reemplazo,
+  falta de páginas disponibles y error persistente del sistema.
+- `ba3efad3` exige que el registro de Wine identifique la DLL nativa en
+  cada arranque y rechaza errores fatales de Go. El controlador de la imagen
+  pasó 14 casos simulados. Los tres ensayos reales usaron el controlador
+  local que registra cada operación del ciclo por separado.
+
+### Resultados de la misma DLL
+
+Cada ciclo creó un prefijo nuevo. La carga nativa, la identidad de la DLL
+antes y después de ejecutar, la integridad del proveedor original de Wine y
+la salida exacta de siete bytes se verificaron en los tres. Los tiempos son
+del comando de versión según `/proc/uptime`, sin la preparación ni el cierre.
+
+| Registro | Tiempo | stdout | stderr en bytes | Salida | Cierre y espera |
+|---|---:|---|---:|---:|---|
+| `pin21` | 361,49 s | `30.6.3\n` | 2 312 | 0 | 0 y 0 |
+| `pin22` | 383,55 s | `30.6.3\n` | 2 306 | 0 | 0 y 0 |
+| `pin23` | 373,94 s | `30.6.3\n` | 2 312 | 0 | 0 y 0 |
+
+Wine registró mensajes del cargador, avisos y funciones incompletas en
+`stderr`. No aparecieron errores ni trazas privadas de Prisma, errores
+fatales de Go o líneas `:err:`. Tras cada ciclo se comprobó la ausencia de
+procesos activos `guest.exe` y `wineserver`. El contenedor de dos CPU llegó
+al límite de 768 MiB y el kernel recuperó memoria. Los contadores `oom` y
+`oom_kill` permanecieron a cero. Se retiró el contenedor al terminar.
+
+- SHA-256 del ejecutable `770c11d133ce635f2412aeb0c1cdd6dd679021eda68beb51213848d8a5c863f6`.
+- SHA-256 de `xtajit64.dll` con 20 exportaciones `138a77938597b43e1c305de598a2b3ccbfe735c5c492bdd02b6a83d1c1b94e86`.
+  Solo cambió un comentario del presupuesto después de compilar la DLL.
+- SHA-256 de las tres salidas `6c51549f0c83fd1870a23dfd7f55ab284b1ac5c49abb4cd0968ae1193f0f0b62`.
+
+### Cómo verificar esta sesión
+
+Desde `~/prisma` en Ubuntu-22.04, con el entorno local de compilación,
+estos controles devolvieron 0. Los auxiliares y binarios locales
+permanecen en el equipo. Para repetir los ciclos hay que preparar otro
+contenedor aislado y elegir directorios de salida nuevos. Se conservan
+`pin23.sh`, `run.sh`, `pin2{1,2,3}/cycle.sh` y los archivos `*.command`
+con los argumentos exactos. El entorno usa `GOMAXPROCS=1`,
+`GODEBUG=asyncpreemptoff=1` y `WINEDLLOVERRIDES=xtajit64=n`.
+
+```bash
+logs="$HOME/prisma-logs/F3-WN-019-20261220"
+(cd "$logs" && sha256sum -c --strict --quiet results.sha256)
+bash scripts/test-prisma-local-run.sh
+bash scripts/test-oh-my-posh-cycles.sh
+python3 third_party/wine-prisma/test_patch.py
+export PRISMA_CORE_LIB_DIR="$PWD/core/build"
+export LD_LIBRARY_PATH="$PRISMA_CORE_LIB_DIR"
+tag="repeat-$(date +%s)-$$"
+bash "$logs/gate.sh" "$tag-provider"
+bash "$logs/workspace.sh" "$tag-workspace"
+```
+
+Los dos últimos comandos usaron originalmente las etiquetas `shared` y `workspace`. El control del proveedor pasó
+74 pruebas y Clippy con `-D warnings`. La suite de Rust con `--locked`,
+`--offline`, `-j 1` y `--test-threads=1` pasó 1 431 pruebas, sin fallos
+ni omisiones. Incluye tres pruebas de `fused_flags.rs` que ya estaban en
+la copia local y siguen sin seguimiento. El compilador informó avisos de
+nombres en el orquestador y el enlace ARM64EC mantuvo `LNK4210`.
+Se comprobaron los 76 registros de `results.sha256`.
+
+### Siguiente paso de F3-WN-019
+
+1. Obtener un artefacto de Wine con el manifiesto original
+   `prisma-wine-arm64/v3`. Verificar revisión, hashes de Dockerfile, parche,
+   cargador y proveedor base, arquitectura y desensamblado. La instalación
+   usada para diagnóstico carece de ese manifiesto. No reutilizar una
+   caché v2 ni generar el manifiesto a posteriori.
+2. Conectar Android ARM64 físico. `adb -P 5059 devices -l` devolvió 0 y
+   una lista vacía. El servidor de prueba se cerró. Validar la ruta real
+   de ejecución y captura de ambos canales con el proveedor de Prisma.
+3. Repetir tres veces con prefijos independientes y comprobar descriptores,
+   mapas, cachés y procesos antes y después. Incluir recuperación tras
+   una excepción que abandone la pila del JIT, ya que los ciclos normales
+   solo ejercitan el cierre normal. Mantener F3-WN-020 en espera.
