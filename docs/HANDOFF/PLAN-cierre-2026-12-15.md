@@ -1,5 +1,9 @@
 # Prisma · Plan de cierre del 15 de diciembre de 2026
 
+**Actualización del 19 de diciembre** · Ver el
+[plan acelerado y el diagnóstico de Wine](PLAN-cierre-2026-12-19.md)
+antes de repetir los ensayos de este documento.
+
 El trabajo activo sigue siendo [F3-WN-019](../BACKLOG.md) en
 `codex/real-execution`, dentro de Ubuntu-22.04 en `~/prisma`.
 Este corte actualiza la [secuencia de noviembre](HANDOFF-codex-executor-2026-11-23.md).
