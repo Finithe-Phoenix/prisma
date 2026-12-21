@@ -5,6 +5,9 @@ de abrir una aplicación desde un espacio administrado, como plantea Danny al
 mencionar GBox. El motor seguirá siendo Prisma con Wine. La primera entrega
 debe funcionar localmente y sin que el usuario configure Wine a mano.
 
+Para integrar Parrot ARM64, aplicaciones directas y documentos compartidos,
+ver el [plan de la S9 Ultra](PLAN-aplicaciones-y-escritorios-SM-X910.md).
+
 ## La experiencia que queremos demostrar
 
 Una persona abre Prisma, crea el espacio «Trabajo» e importa un programa. Ve
