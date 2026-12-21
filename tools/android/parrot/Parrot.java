@@ -1,0 +1,37 @@
+package dev.prismaemu.linux;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Map;
+
+final class Parrot {
+    static Process start(File root, String lib, String... command) throws IOException {
+        if (!new File(root, "usr/bin/bash").isFile()) {
+            throw new IOException("Falta el sistema Parrot ARM64 en este perfil.");
+        }
+        File links = new File(root.getParentFile(), "libraries");
+        if (!links.isDirectory() && !links.mkdir()) throw new IOException("No se pudo preparar el motor");
+        java.nio.file.Path alias = new File(links, "libtalloc.so.2").toPath();
+        java.nio.file.Files.deleteIfExists(alias);
+        java.nio.file.Files.createSymbolicLink(alias, new File(lib, "libtalloc.so").toPath());
+        ArrayList<String> args = new ArrayList<>(Arrays.asList(
+            lib + "/libpr_launcher.so", "--kill-on-exit", "--link2symlink", "--sysvipc", "-0", "-r", root.getPath(),
+            "-b", "/dev", "-b", "/proc", "-b", "/sys", "-w", "/root",
+            "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LOGNAME=root",
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "TERM=dumb", "LANG=C.UTF-8", "TMPDIR=/tmp", "SHELL=/bin/bash",
+            "PS1=parrot:\\w$ ", "DISPLAY=:41", "XAUTHORITY=/tmp/prisma-ui/auth"
+        ));
+        args.addAll(Arrays.asList(command));
+        ProcessBuilder builder = new ProcessBuilder(args).directory(root).redirectErrorStream(true);
+        Map<String, String> env = builder.environment();
+        env.clear();
+        env.put("PATH", "/system/bin");
+        env.put("LD_LIBRARY_PATH", lib + ":" + links.getPath());
+        env.put("PROOT_LOADER", lib + "/libpr_loader.so");
+        env.put("PROOT_TMP_DIR", root.getParent());
+        return builder.start();
+    }
+}
