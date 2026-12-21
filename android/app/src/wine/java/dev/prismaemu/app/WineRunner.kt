@@ -11,6 +11,7 @@ internal class WineRunner(
     private val cancelled: () -> Boolean,
     private val progress: (String) -> Unit,
 ) {
+    var display: WineDisplay? = null
     private val root = File(context.noBackupFilesDir, "wine")
     private val prefix = File(context.noBackupFilesDir, "prefix")
     private val native = context.applicationInfo.nativeLibraryDir
@@ -25,6 +26,7 @@ internal class WineRunner(
     }
 
     private fun process(i: Int, action: String, arg: String = ""): String {
+        val screen = if (action == "run") display else null
         val init = action == "init"
         val wait = action == "wait"
         val command = if (wait) {
@@ -42,6 +44,7 @@ internal class WineRunner(
             put("LOGNAME", "prisma")
             put("LC_ALL", "C")
             put("LD_LIBRARY_PATH", "$root/glibc:$root/lib/wine/aarch64-unix")
+            if (screen != null) put("PRISMA_WINDOW", "1")
             put("PRISMA_ROOT", root.path)
             put("PRISMA_NLS", "$root/share/wine/nls")
             put("PRISMA_LD", "$native/libpw_ld.so")
@@ -63,9 +66,10 @@ internal class WineRunner(
         val child = builder.redirectOutput(out).redirectError(err).start()
         try {
             child.outputStream.close()
-            while (!child.waitFor(200, TimeUnit.MILLISECONDS)) {
+            while (!child.waitFor(if (screen != null) 40L else 200L, TimeUnit.MILLISECONDS)) {
+                screen?.poll(prefix)
                 check(!cancelled()) { "Cancelado" }
-                check(SystemClock.elapsedRealtime() - start < limit) { "Tiempo agotado en $action" }
+                check((screen != null && screen.frameCount() > 0) || SystemClock.elapsedRealtime() - start < limit) { "Tiempo agotado en $action" }
                 check(out.length() + err.length() < 8388608) { "Salida demasiado grande" }
             }
         } finally {
@@ -126,9 +130,23 @@ internal class WineRunner(
                 update("Ciclo $i de $cycles · iniciando Wine")
                 process(i, "init")
                 verify()
-                if (action == "run") requireNotNull(selected).copyTo(File(drive, "program.exe"))
+                val guest = File(drive, "program.exe")
+                if (action == "pixels") {
+                    context.assets.open("pixels.exe").use { input ->
+                        guest.outputStream().use { input.copyTo(it) }
+                    }
+                } else if (action == "run") {
+                    requireNotNull(selected).copyTo(guest)
+                }
+                val graphical = guest.isFile && WineFiles.graphical(guest)
+                if (!graphical) display = null
                 update("Ciclo $i de $cycles · ejecutando en la tableta")
-                val text = process(i, action, arg)
+                val text = process(i, if (action == "pixels") "run" else action, arg)
+                if (graphical) {
+                    val count = display?.frameCount() ?: 0
+                    report.appendText("frames=$count\n")
+                    check(count > 0) { "El programa terminó sin mostrar una ventana GDI" }
+                }
                 process(i, "wait")
                 verify()
                 WineFiles.remove(prefix)

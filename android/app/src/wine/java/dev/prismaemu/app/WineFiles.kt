@@ -60,14 +60,17 @@ internal object WineFiles {
                     out.write(buf, 0, n)
                 }
             }
-            require(console(tmp)) { "Elige un EXE de consola x64 para Windows" }
+            require(console(tmp) || graphical(tmp)) { "Elige un EXE x64 de Windows, gráfico o de consola" }
             check(tmp.renameTo(program))
         } finally {
             tmp.delete()
         }
     }
 
-    fun console(file: File): Boolean = RandomAccessFile(file, "r").use { input ->
+    fun console(file: File) = peSubsystem(file, 3)
+    fun graphical(file: File) = peSubsystem(file, 2)
+
+    private fun peSubsystem(file: File, subsystem: Int): Boolean = RandomAccessFile(file, "r").use { input ->
         if (input.length() < 160 || input.readUnsignedShort() != 0x4d5a) return false
         input.seek(60)
         val pe = Integer.reverseBytes(input.readInt()).toLong()
@@ -80,7 +83,7 @@ internal object WineFiles {
         if (optional < 70 || pe + 24 + optional > input.length()) return false
         if (word() and 0x2002 != 2 || word() != 0x20b) return false
         input.seek(pe + 92)
-        word() == 3
+        word() == subsystem
     }
 
     fun install(context: Context, root: File, update: (String) -> Unit) {

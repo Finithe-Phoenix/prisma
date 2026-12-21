@@ -21,6 +21,37 @@ class WineTest : Instrumentation() {
             val context = targetContext
             val runner = WineRunner(context, { false }) { }
             val result = when (mode) {
+                "window" -> {
+                    val imported = File(context.noBackupFilesDir, "test-window.exe")
+                    var clicked = false
+                    var painted = false
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 90000
+                    val session = WineRunner(context, { android.os.SystemClock.elapsedRealtime() > deadline }) { }
+                    val display = WineDisplay { frame ->
+                        val image = frame.bitmap
+                        check(image.width == 640 && image.height == 384)
+                        val rgb = image.getPixel(34, 32) and 0xffffff
+                        if (!clicked && rgb == 0x74bff3) {
+                            clicked = true
+                            session.display!!.send(frame, 34, 32)
+                        } else if (clicked && !painted && rgb == 0xfa6373) {
+                            painted = true
+                            session.display!!.send(frame, close = true)
+                        }
+                    }
+                    session.display = display
+                    try {
+                        context.assets.open("pixels.exe").use { input ->
+                            WineFiles.importConsole(input, imported) { false }
+                        }
+                        session.run("run", 1, imported, "")
+                        check(clicked && painted && display.frameCount() >= 2)
+                        check(!File(context.noBackupFilesDir, "prefix").exists())
+                        "GDI paint, click, repaint and close OK"
+                    } finally {
+                        imported.delete()
+                    }
+                }
                 "version" -> runner.run("version", 1, null, "")
                 "cycles" -> runner.run("version", 3, null, "")
                 "cmd" -> runner.run("cmd", 1, null, "").also {

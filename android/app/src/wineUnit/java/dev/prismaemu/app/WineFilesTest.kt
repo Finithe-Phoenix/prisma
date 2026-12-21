@@ -37,7 +37,14 @@ class WineFilesTest {
         }
     }
 
-    @Test fun acceptsOnlyExecutableX64ConsoleHeaders() {
+    @Test fun frameLimits() {
+        assertTrue(WineDisplay.validSize(640, 384, 983064))
+        assertFalse(WineDisplay.validSize(640, 384, 983063))
+        assertFalse(WineDisplay.validSize(4096, 4096, 67108888))
+        assertFalse(WineDisplay.validSize(-1, -1, 28))
+    }
+
+    @Test fun acceptsOnlyExecutableX64Headers() {
         val file = temp.newFile()
         val data = ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN)
             .putShort(0, 0x5a4d).putInt(60, 64).putInt(64, 0x4550)
@@ -45,6 +52,10 @@ class WineFilesTest {
             .putShort(88, 0x20b).putShort(156, 3).array()
         file.writeBytes(data)
         assertTrue(WineFiles.console(file))
+        assertFalse(WineFiles.graphical(file))
+        file.writeBytes(data.clone().also { it[156] = 2 })
+        assertTrue(WineFiles.graphical(file))
+        assertFalse(WineFiles.console(file))
         for (index in listOf(0, 60, 64, 68, 84, 86, 88, 156)) {
             file.writeBytes(data.clone().also { it[index] = 0 })
             assertFalse(WineFiles.console(file))

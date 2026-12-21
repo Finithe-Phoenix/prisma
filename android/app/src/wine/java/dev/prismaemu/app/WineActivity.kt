@@ -1,6 +1,11 @@
 package dev.prismaemu.app
 
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.WindowManager
@@ -31,7 +36,12 @@ class WineActivity : ComponentActivity() {
         val acquired = AtomicBoolean(false)
     }
 
+    private var frame by mutableStateOf<WineFrame?>(null)
+    private var title by mutableStateOf("")
     private var busy by mutableStateOf(false)
+    private val screen = WineDisplay { current ->
+        runOnUiThread { if (busy) frame = current }
+    }
     private var status by mutableStateOf("Listo para empezar")
     private var output by mutableStateOf("La primera vez se preparan los archivos de Wine. Reserva 4 GB libres.")
     private var selected by mutableStateOf("")
@@ -82,6 +92,7 @@ class WineActivity : ComponentActivity() {
             } finally {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 acquired.set(false)
+                frame = null
                 busy = false
             }
         }
@@ -89,10 +100,39 @@ class WineActivity : ComponentActivity() {
 
     private fun execute(action: String, cycles: Int = 1) {
         val arg = if (action == "run") argument else ""
+        title = if (action == "pixels") "Prisma Pixels" else selected
         work("Preparando el entorno") {
+            screen.reset()
             WineRunner(applicationContext, { cancelled }) { text ->
                 runOnUiThread { status = text }
+            }.apply {
+                if (action == "pixels" || action == "run") display = screen
             }.run(action, cycles, program, arg)
+        }
+    }
+
+    @Composable
+    private fun Desktop(current: WineFrame) {
+        Column(Modifier.safeDrawingPadding().padding(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.titleLarge)
+                TextButton({ cancelled = true }) { Text("Detener") }
+                Button({ screen.send(current, close = true) }) { Text("Cerrar ventana") }
+            }
+            val image = current.bitmap
+            Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Image(
+                    image.asImageBitmap(), "Ventana de Windows",
+                    Modifier.aspectRatio(image.width.toFloat() / image.height).pointerInput(current) {
+                        detectTapGestures { point ->
+                            screen.send(current, (point.x * image.width / size.width).toInt(),
+                                (point.y * image.height / size.height).toInt())
+                        }
+                    },
+                )
+            }
+            Text("GDI   ·   ${image.width} × ${image.height}   ·   x64 en ARM64",
+                color = MaterialTheme.colorScheme.primary)
         }
     }
 
@@ -108,14 +148,15 @@ class WineActivity : ComponentActivity() {
             val mint = Color(0xff75e6c2)
             MaterialTheme(darkColorScheme(primary = mint, background = Color(0xff0b1220))) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column(
+                    val current = frame
+                    if (current != null) Desktop(current) else Column(
                         Modifier.safeDrawingPadding().verticalScroll(rememberScrollState())
                             .widthIn(max = 880.dp).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text("PRISMA   /   ARM64", color = mint, style = MaterialTheme.typography.labelLarge)
-                        Text("Wine local", style = MaterialTheme.typography.headlineLarge)
-                        Text("Consola de Windows en Android · Sin conexión · Experimental")
+                        Text("Prisma Wine", style = MaterialTheme.typography.headlineLarge)
+                        Text("Windows x64 en Android · Sin conexión · Experimental")
                         Column(
                             Modifier.fillMaxWidth().background(Color(0xff172439), RoundedCornerShape(18.dp))
                                 .padding(20.dp),
@@ -130,7 +171,11 @@ class WineActivity : ComponentActivity() {
                                 Text(output, fontFamily = FontFamily.Monospace)
                             }
                         }
-                        Text("Oh My Posh 30.6.3", style = MaterialTheme.typography.titleMedium)
+                        Text("Ventanas de Windows", style = MaterialTheme.typography.titleMedium)
+                        Text("Toca un color y luego una casilla para pintar. El dibujo se descarta al cerrar.")
+                        Button({ execute("pixels") }, enabled = !busy) { Text("Abrir Prisma Pixels") }
+                        HorizontalDivider()
+                        Text("Consola · Oh My Posh 30.6.3", style = MaterialTheme.typography.titleMedium)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button({ execute("version") }, enabled = !busy) { Text("Ejecutar versión") }
                             OutlinedButton({ execute("version", 3) }, enabled = !busy) { Text("3 ciclos") }
@@ -138,7 +183,7 @@ class WineActivity : ComponentActivity() {
                         OutlinedButton({ execute("cmd") }, enabled = !busy) { Text("Ver versión de Windows") }
                         HorizontalDivider()
                         Text("Tu programa", style = MaterialTheme.typography.titleMedium)
-                        Text("Solo EXE de consola x64 de confianza, hasta 128 MiB. Comparten los permisos de Prisma. La unidad C se reinicia en cada ejecución.")
+                        Text("Solo EXE x64 de confianza con ventanas GDI simples o consola, hasta 128 MiB. Comparten los permisos de Prisma. La unidad C se reinicia en cada ejecución.")
                         OutlinedButton({ picker.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Elegir .exe") }
                         if (selected.isNotEmpty()) {
                             Text(selected)
