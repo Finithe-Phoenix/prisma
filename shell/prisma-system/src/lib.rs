@@ -11,6 +11,7 @@ pub mod linux;
 mod mmu;
 mod pic;
 mod pit;
+mod rtc;
 mod scalar;
 mod scenario;
 mod serial;

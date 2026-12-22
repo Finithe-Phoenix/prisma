@@ -127,6 +127,7 @@ pub(super) struct Machine {
     pub(super) pit: super::pit::Pit,
     pub(super) pics: super::pic::Pics,
     pub(super) post: u8,
+    pub(super) rtc: super::rtc::Rtc,
     pub(super) cycles: u64,
     pub(super) cache: super::jit::Cache,
     pub(super) decoded: super::scalar::DecodeCache,

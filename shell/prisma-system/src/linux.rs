@@ -604,6 +604,12 @@ fn trace(
                 1_177_457_179 => assert_eq!(m.rip, 0xffff_ffff_812e_727a),
                 1_177_457_182 => assert_eq!(m.frame.gpr[0] as u8, 0xfb),
                 1_177_457_184 => assert_eq!(m.rip, 0xffff_ffff_812e_728b),
+                1_177_743_043 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_812e_fd8b, 0xa79e_ca04_51ad_8f99)
+                ),
+                1_177_743_044 => assert_eq!(m.rip, 0xffff_ffff_812e_fd8d),
+                1_177_743_045 => assert_eq!(m.rip, 0xffff_ffff_812e_fd8f),
                 _ => {}
             }
         }
@@ -768,7 +774,11 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_177_457_184), "{r:?}");
+            assert!(r.steps >= limit.min(1_177_743_045), "{r:?}");
+        }
+        if limit >= 1_177_743_043 {
+            assert!(r.serial.contains("nr_irqs: 32, preallocated irqs: 16"));
+            assert!(r.serial.contains("rcu: srcu_init:"));
         }
         if limit >= 1_177_457_178 {
             assert!(r.serial.contains("ftrace: allocated 196 pages"));
