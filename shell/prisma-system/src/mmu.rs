@@ -266,6 +266,10 @@ impl Machine {
         access: Access,
         cpl: u8,
     ) -> Result<[u8; N], Error> {
+        if N != 0 && N <= 4096 - (addr & OFFSET) as usize {
+            let phys = self.translate(addr, access, cpl)?;
+            return self.ram.read(phys);
+        }
         let (first, split, second) = self.fragments(addr, N, access, cpl)?;
         let mut data = [0; N];
         self.ram.copy_into(first, &mut data[..split])?;
@@ -274,6 +278,22 @@ impl Machine {
         }
         Ok(data)
     }
+    pub(super) fn matches_instruction(&mut self, addr: u64, bytes: &[u8]) -> Result<bool, Error> {
+        if bytes.len() <= 4096 - (addr & OFFSET) as usize {
+            let phys = self.translate(addr, Access::Fetch, self.control.cpl)?;
+            if let Ok(current) = self.ram.region(phys, bytes.len()) {
+                return Ok(current == bytes);
+            }
+        }
+        // A shorter replacement can end before a now inaccessible page.
+        for (i, expected) in bytes.iter().enumerate() {
+            if self.fetch::<1>(addr.wrapping_add(i as u64))?[0] != *expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn fetch<const N: usize>(&mut self, addr: u64) -> Result<[u8; N], Error> {
         self.copy_in(addr, Access::Fetch, self.control.cpl)
     }
@@ -281,6 +301,10 @@ impl Machine {
         self.copy_in(addr, Access::Read, cpl)
     }
     pub(super) fn store(&mut self, addr: u64, data: &[u8], cpl: u8) -> Result<(), Error> {
+        if !data.is_empty() && data.len() <= 4096 - (addr & OFFSET) as usize {
+            let phys = self.translate(addr, Access::Write, cpl)?;
+            return self.ram.write(phys, data);
+        }
         let (first, split, second) = self.fragments(addr, data.len(), Access::Write, cpl)?;
         self.ram.write(first, &data[..split])?;
         if let Some(next) = second {

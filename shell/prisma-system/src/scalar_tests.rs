@@ -620,3 +620,84 @@ fn rep_kernel_segment_length_remains_bounded_and_fault_precise() {
         (ENTRY, 0xe000, 4_200_147)
     );
 }
+
+#[test]
+fn kernel_flags_check_restores_flags_and_stack() {
+    let mut m = raw(&[0x9c, 0x6a, 0, 0x9d, 0xb8, 1, 0, 0, 0, 0x0f, 0xa2, 0x9d]);
+    let mut t = Translator::for_dispatch();
+    let rsp = m.frame.gpr[RSP];
+    m.frame.rflags = 0x3_0247;
+    m.frame.cf = 1;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(rsp - 8), Ok(0x247));
+    for _ in 0..2 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.frame.cf, m.frame.rflags), (0, 2));
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 12, rsp));
+    assert_eq!((m.frame.cf, m.frame.rflags), (1, 0x247));
+    assert_eq!(m.frame.gpr[2], 0x60);
+}
+
+#[test]
+fn flags_stack_obeys_privilege_and_operand_size() {
+    let mut m = raw(&[0x66, 0x41, 0x9c, 0x66, 0x9d, 0x48, 0x9d, 0x9d]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = USTACK;
+    m.control.cpl = 3;
+    m.frame.rflags = 0x003c_0203;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[RSP], USTACK - 2);
+    assert_eq!(m.ram.read(USTACK - 2), Ok(0x203u16.to_le_bytes()));
+    m.ram.write(USTACK - 2, &0x3000u16.to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x003c_0202, 0));
+    m.ram.write(USTACK, &1u64.to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x0018_0203, 1));
+    m.frame.rflags |= 0x3000;
+    m.ram.write(USTACK + 8, &0u64.to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.rflags, 0x0018_3002);
+    assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 8, USTACK + 16));
+}
+
+#[test]
+fn stack_flags_fault_before_commit_across_pages() {
+    for (op, rsp, code) in [(0x9c, 0xe004, 2), (0x9d, 0xdffc, 0)] {
+        let mut m = raw(&[op]);
+        m.frame.gpr[RSP] = rsp;
+        m.frame.rflags = 0x10247;
+        m.frame.cf = 1;
+        let before = m.ram.read::<4>(0xdffc).unwrap();
+        assert_eq!(system(&mut m, &[op]), Err(Error::PageFault(code)));
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.control.cr2),
+            (ENTRY, rsp, 0xe000)
+        );
+        assert_eq!((m.frame.rflags, m.frame.cf), (0x10247, 1));
+        assert_eq!(m.ram.read(0xdffc), Ok(before));
+    }
+}
+
+#[test]
+fn cached_code_stops_at_first_mismatch_before_missing_page() {
+    let mut m = raw(&[]);
+    let bytes = [0x8b, 0x06];
+    m.ram.write(0x2fff, &bytes).unwrap();
+    assert_eq!(m.matches_instruction(0x2fff, &bytes), Ok(true));
+    m.ram.write(0xb018, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    m.ram.write(0x2fff, &[0x90]).unwrap();
+    assert_eq!(m.matches_instruction(0x2fff, &bytes), Ok(false));
+    assert_eq!(m.control.cr2, 0);
+    m.ram.write(0x2fff, &bytes[..1]).unwrap();
+    assert_eq!(
+        m.matches_instruction(0x2fff, &bytes),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!(m.control.cr2, 0x3000);
+}

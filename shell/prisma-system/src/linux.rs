@@ -342,6 +342,14 @@ fn trace(
                 "696036e519a75bc0a2cdcccbe966a87cde452dfb58e661e908ecd8adc8d9cc7e"
             );
         }
+        #[cfg(test)]
+        if steps == 983_936_153 && m.interpret_only {
+            assert_eq!(path, 0x7d58_d2e3_aae4_d8bd);
+            assert_eq!(
+                output_check.entry.as_ref().unwrap().retired_at,
+                Some(983_936_038)
+            );
+        }
         if steps > LIMIT && steps & 1023 == 0 {
             if let Err(e) = output_check.observe(&m, entry - 512, steps) {
                 break e;
@@ -486,6 +494,9 @@ mod tests {
         if limit >= 983_902_208 {
             assert_eq!(r.check.samples, OUTPUT.len(), "{r:?}");
             assert_eq!(r.check.digest, REFERENCE[4]);
+        }
+        if limit >= 983_936_154 {
+            assert!(r.steps >= 983_936_154, "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);

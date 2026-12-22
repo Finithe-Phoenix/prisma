@@ -6,6 +6,40 @@ use prisma_runtime::executor::gpr::RSP;
 use prisma_translator::Translator;
 
 type Result<T> = std::result::Result<T, Error>;
+// VM and RF are absent from the stack image. VIF and VIP survive POPF.
+fn stack_flags(m: &mut Machine, op: u8, word: bool) -> Result<()> {
+    const IMAGE: u64 = 0x003c_7fd5;
+    const IOPL: u64 = 3 << 12;
+    const IF: u64 = 1 << 9;
+    let flags = (m.frame.rflags & IMAGE) | 2;
+    let cpl = m.control.cpl;
+    let rsp = m.frame.gpr[RSP];
+    let width = if word { 2 } else { 8 };
+    if op == 0x9c {
+        let next = rsp.wrapping_sub(width);
+        m.store(next, &flags.to_le_bytes()[..width as usize], cpl)?;
+        m.frame.gpr[RSP] = next;
+    } else {
+        let mut writable = 0x0024_7fd5;
+        let value = if word {
+            writable &= 0xffff;
+            u64::from(u16::from_le_bytes(m.load(rsp, cpl)?))
+        } else {
+            u64::from_le_bytes(m.load(rsp, cpl)?)
+        };
+        if cpl != 0 {
+            writable &= !IOPL;
+        }
+        if u64::from(cpl) > (flags & IOPL) >> 12 {
+            writable &= !IF;
+        }
+        m.frame.rflags = (flags & !writable) | (value & writable);
+        m.frame.cf = m.frame.rflags & 1;
+        m.frame.gpr[RSP] = rsp.wrapping_add(width);
+    }
+    Ok(())
+}
+
 pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
     let pc = m.rip;
     let rsp = m.frame.gpr[RSP];
@@ -52,14 +86,16 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.frame.gpr[RBP] = saved;
             1
         }
-        [0x9d, ..] if long => {
-            m.privileged()?;
-            let f = u64::from_le_bytes(m.load(rsp, 0)?);
-            const WRITABLE: u64 = 0x247fd5;
-            m.frame.rflags = (m.frame.rflags & !WRITABLE) | (f & WRITABLE) | 2;
-            m.frame.cf = m.frame.rflags & 1;
-            m.frame.gpr[RSP] = rsp.wrapping_add(8);
-            1
+        [0x9c | 0x9d, ..]
+        | [0x66 | 0x40..=0x4f, 0x9c | 0x9d, ..]
+        | [0x66, 0x40..=0x4f, 0x9c | 0x9d, ..]
+            if long =>
+        {
+            let word = code[0] == 0x66;
+            let i = usize::from(word);
+            let op = i + usize::from(matches!(code[i], 0x40..=0x4f));
+            stack_flags(m, code[op], word)?;
+            op as u64 + 1
         }
         [0xf3, ..] if long => return super::scalar::repeat(m),
         [0xfc | 0xfd, ..] if long => {

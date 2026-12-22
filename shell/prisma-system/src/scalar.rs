@@ -394,14 +394,7 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
     use std::rc::Rc;
     let pc = m.rip;
     if let Some(entry) = m.decoded.slots.select(pc, |e| e.pc == pc).clone() {
-        let mut matched = true;
-        for (i, want) in entry.code[..entry.ir.bytes_consumed].iter().enumerate() {
-            if m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0] != *want {
-                matched = false;
-                break;
-            }
-        }
-        if matched {
+        if m.matches_instruction(pc, &entry.code[..entry.ir.bytes_consumed])? {
             m.decoded.hits = m.decoded.hits.saturating_add(1);
             return Ok(entry);
         }
