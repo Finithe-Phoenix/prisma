@@ -3773,3 +3773,50 @@ fn bswap_last_byte_at_page_end_and_rejected_encodings() {
         assert_eq!(bad.rip, ENTRY);
     }
 }
+
+#[test]
+fn system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring() {
+    // Same four encodings as examples/coverage.rs. A user translator emitting
+    // code does not mean the kernel has the corresponding architectural state.
+    let mut t = Translator::for_dispatch();
+    for code in [
+        &[0xd9, 0xe8][..],         // FLD1
+        &[0x66, 15, 0xef, 0xc0],   // PXOR XMM0,XMM0
+        &[0xc5, 0xfc, 0x58, 0xc1], // VADDPS YMM0,YMM0,YMM1
+        &[0xc5, 0xfd, 0xfe, 0xc1], // VPADDD YMM0,YMM0,YMM1
+    ] {
+        let mut m = raw(code);
+        m.interpret_only = !cfg!(target_arch = "aarch64");
+        for cpl in [0, 3] {
+            m.control.cpl = cpl;
+            for leaf in [1, 7] {
+                m.frame.gpr[0] = leaf;
+                m.frame.gpr[1] = 0;
+                system(&mut m, &[15, 0xa2]).unwrap();
+                if leaf == 1 {
+                    assert_eq!(m.frame.gpr[2] & (1 | (1 << 25) | (1 << 26)), 0);
+                    assert_eq!(m.frame.gpr[1] & ((1 << 26) | (1 << 27) | (1 << 28)), 0);
+                } else {
+                    assert_eq!(m.frame.gpr[3] & (1 << 5), 0);
+                }
+            }
+            m.rip = ENTRY;
+            m.frame.rflags = 0xad7;
+            m.frame.cf = 1;
+            assert!(m.frame.set_xmm(0, [0x5a; 16]));
+            let before = m.frame.gpr;
+            assert!(!crate::scalar::jit_safe(code, ENTRY));
+            assert_eq!(
+                m.step(&mut t),
+                Err(Error::Unsupported),
+                "{code:x?} CPL{cpl}"
+            );
+            assert_eq!(
+                (m.rip, m.frame.gpr, m.frame.rflags, m.frame.cf),
+                (ENTRY, before, 0xad7, 1)
+            );
+            assert_eq!(m.frame.xmm(0), Some([0x5a; 16]));
+            assert_eq!((m.cache.hits, m.decoded.hits), (0, 0));
+        }
+    }
+}
