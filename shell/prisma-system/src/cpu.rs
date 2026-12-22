@@ -234,13 +234,13 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             2
         }
         [15, 0xa2, ..] => {
-            let feature_leaf = m.frame.gpr[0] as u32 == 1;
+            let leaf = m.frame.gpr[RAX] as u32;
             super::mmu::cpuid(&mut m.frame);
-            if feature_leaf && m.baseline {
-                m.frame.gpr[RDX] |= (1 << 8) | (1 << 15) | (1 << 23); // CX8, CMOV, MMX
+            if m.baseline {
+                super::mmu::system_cpuid(&mut m.frame, leaf);
             }
             #[cfg(test)]
-            if feature_leaf {
+            if leaf == 1 {
                 m.frame.gpr[2] &= m.profile.mask();
             }
             2

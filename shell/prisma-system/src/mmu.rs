@@ -157,6 +157,31 @@ impl Profile {
     }
 }
 
+// glibc probes leaf 1 for known x86 CPU families. Identify Prisma on the
+// hypervisor leaf, independently of the modeled processor vendor.
+pub(super) fn system_cpuid(frame: &mut CpuStateFrame, leaf: u32) {
+    let text = |s| u64::from(u32::from_le_bytes(s));
+    let g = &mut frame.gpr;
+    match leaf {
+        0 => {
+            g[RBX] = text(*b"Genu");
+            g[RDX] = text(*b"ineI");
+            g[RCX] = text(*b"ntel");
+        }
+        1 => {
+            g[RDX] |= (1 << 8) | (1 << 15) | (1 << 23); // CX8, CMOV, MMX
+            g[RCX] |= 1 << 31;
+        }
+        0x4000_0000 => {
+            g[RAX] = 0x4000_0000;
+            g[RBX] = text(*b"Pris");
+            g[RCX] = text(*b"ma64");
+            g[RDX] = text(*b" CPU");
+        }
+        _ => {}
+    }
+}
+
 pub(super) fn cpuid(frame: &mut CpuStateFrame) {
     let result: [u32; 4] = match frame.gpr[RAX] as u32 {
         0 => [

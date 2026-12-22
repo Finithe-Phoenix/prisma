@@ -327,6 +327,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mmx_service_cpu_separates_processor_vendor_from_virtual_machine_identity() {
+        let mut m = sample();
+        for cpl in [0, 3] {
+            m.control.cpl = cpl;
+            for (leaf, regs, bytes) in [
+                (0, [RBX, RDX, RCX], *b"GenuineIntel"),
+                (0x4000_0000, [RBX, RCX, RDX], *b"Prisma64 CPU"),
+            ] {
+                m.frame.gpr[RAX] = leaf;
+                run(&mut m, &[15, 0xa2]);
+                for (i, reg) in regs.into_iter().enumerate() {
+                    assert_eq!(
+                        (m.frame.gpr[reg] as u32).to_le_bytes(),
+                        &bytes[4 * i..4 * i + 4]
+                    );
+                }
+            }
+            m.frame.gpr[RAX] = 1;
+            run(&mut m, &[15, 0xa2]);
+            assert_eq!(m.frame.gpr[RCX], 1 << 31);
+            let need = 0x0780_8101;
+            assert_eq!(m.frame.gpr[RDX] & need, need);
+        }
+        m.baseline = false;
+        m.frame.gpr[RAX] = 0x4000_0000;
+        run(&mut m, &[15, 0xa2]);
+        assert_eq!(m.frame.gpr[..4], [0; 4]);
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn mmx_integer_lanes_match_native_x86_64() {
