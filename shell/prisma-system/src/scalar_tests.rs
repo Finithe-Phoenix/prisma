@@ -1299,3 +1299,123 @@ fn locked_bit_faults_before_carry_and_retries_the_entire_word() {
         assert_eq!(m.rip, ENTRY);
     }
 }
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(miri)))]
+#[test]
+fn differential_bit_strings_against_native_x86_64() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [(&[0x66][..], 16i64), (&[][..], 32), (&[0x48][..], 64)] {
+        for op in [0xa3, 0xab, 0xb3, 0xbb] {
+            let lock = if op == 0xa3 { &[][..] } else { &[0xf0][..] };
+            let code = [lock, prefix, &[15, op, 0x13]].concat();
+            let mut m = raw(&code);
+            m.frame.gpr[3] = 0xc018;
+            for index in [-width - 1, -width, -1, 0, width - 1, width, width + 1] {
+                for init in [0, 0xff] {
+                    #[repr(align(64))]
+                    struct Aligned([u8; 48]);
+                    let mut storage = Aligned([init; 48]);
+                    let data = &mut storage.0;
+                    m.ram.write(0xc000, data).unwrap();
+                    m.rip = ENTRY;
+                    m.frame.gpr[2] = index as u64;
+                    m.step(&mut t).unwrap();
+                    let base = data.as_mut_ptr().wrapping_add(24);
+                    macro_rules! reference {
+                        ($ins:literal) => {{
+                            let cf:u8;
+                            // SAFETY: fixed instructions and an exclusive aligned array.
+                            // The bounded indices select at most bytes 8..39 of this array.
+                            unsafe {
+                                core::arch::asm!(
+                                    $ins,"setc {cf}",
+                                    base=in(reg) base, index=in(reg) index,
+                                    cf=lateout(reg_byte) cf, options(nostack)
+                                );
+                            }
+                            cf
+                        }};
+                    }
+                    let carry = match (width, op) {
+                        (16, 0xa3) => reference!("bt word ptr [{base}], {index:x}"),
+                        (16, 0xab) => reference!("lock bts word ptr [{base}], {index:x}"),
+                        (16, 0xb3) => reference!("lock btr word ptr [{base}], {index:x}"),
+                        (16, 0xbb) => reference!("lock btc word ptr [{base}], {index:x}"),
+                        (32, 0xa3) => reference!("bt dword ptr [{base}], {index:e}"),
+                        (32, 0xab) => reference!("lock bts dword ptr [{base}], {index:e}"),
+                        (32, 0xb3) => reference!("lock btr dword ptr [{base}], {index:e}"),
+                        (32, 0xbb) => reference!("lock btc dword ptr [{base}], {index:e}"),
+                        (64, 0xa3) => reference!("bt qword ptr [{base}], {index:r}"),
+                        (64, 0xab) => reference!("lock bts qword ptr [{base}], {index:r}"),
+                        (64, 0xb3) => reference!("lock btr qword ptr [{base}], {index:r}"),
+                        (64, 0xbb) => reference!("lock btc qword ptr [{base}], {index:r}"),
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(
+                        m.ram.read::<48>(0xc000).unwrap(),
+                        *data,
+                        "{code:02x?} {index}"
+                    );
+                    assert_eq!(m.frame.cf, u64::from(carry), "{code:02x?} {index}");
+                    assert_eq!(m.frame.rflags & 1, u64::from(carry));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cs_prefixed_call_uses_the_end_of_the_whole_instruction() {
+    let mut t = Translator::for_dispatch();
+    for (disp, dest) in [(0x719ad9_i32, ENTRY + 6 + 0x719ad9), (-22, ENTRY - 16)] {
+        let code = [&[0x2e, 0xe8][..], &disp.to_le_bytes()].concat();
+        let mut m = raw(&code);
+        m.frame.gpr[RSP] = 0xc008;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.ram.word(0xc000)),
+            (dest, 0xc000, Ok(ENTRY + 6))
+        );
+        if dest < ENTRY {
+            m.ram.write(dest, &[0xc3]).unwrap();
+            m.step(&mut t).unwrap();
+            assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 6, 0xc008));
+        }
+        assert!(!crate::scalar::jit_safe(&code, ENTRY));
+    }
+}
+
+#[test]
+fn cs_call_checks_fetch_and_stack_before_commit() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x2e, 0xe8, 0xd9, 0x9a, 0x71, 0];
+    let mut m = raw(&code);
+    m.frame.gpr[RSP] = 0x4004;
+    m.ram.write(0x3ffc, &[0xbb; 8]).unwrap();
+    m.ram.write(0xb020, &[0; 8]).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(2))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+        (ENTRY, 0x4000, 0x4004)
+    );
+    assert_eq!(m.ram.read(0x3ffc), Ok([0xbb; 8]));
+    m.rip = 0x3ffb;
+    m.ram.write(m.rip, &code).unwrap();
+    m.frame.gpr[RSP] = 0xc008;
+    let before = m.ram.word(0xc000);
+    for (nxe, code) in [(false, 0), (true, 16)] {
+        m.control.paging.set_nxe(nxe);
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(code))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+            (0x3ffb, 0x4000, 0xc008)
+        );
+        assert_eq!(m.ram.word(0xc000), before);
+    }
+}

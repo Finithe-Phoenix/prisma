@@ -158,7 +158,7 @@ fn supported(code: &[u8]) -> bool {
             _ => false,
         };
     }
-    if padding(code) {
+    if padding(code) || matches!(code, [0x2e, 0xe8, _, _, _, _]) {
         return true;
     }
     match operands(code) {
@@ -263,6 +263,13 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
         code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
         let bytes = &code[..=i];
         let decoded = match operands(bytes) {
+            // In long mode CS has a zero base. Keep the prefix in the
+            // return address and the validated instruction cache length.
+            [0x2e, 0xe8, ..] if bytes[0] == 0x2e => decode_one_at(bytes, 1, m.rip.wrapping_add(1))
+                .map(|mut d| {
+                    d.bytes_consumed += 1;
+                    d
+                }),
             [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba, 0..=0xbf, ..] => {
                 prisma_decoder::system_bit_memory64(bytes, m.rip)
             }
