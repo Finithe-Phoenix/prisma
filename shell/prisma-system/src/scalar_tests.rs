@@ -3684,3 +3684,92 @@ fn dispatch_does_not_reuse_long_mode_ir_in_protected_mode() {
     assert_eq!(m.step(&mut t), Err(Error::Unsupported));
     assert_eq!((m.rip, m.decoded.hits), (ENTRY, 0));
 }
+
+#[test]
+fn bswap_all_registers_preserves_flags_and_zero_extends_dwords() {
+    let mut t = Translator::for_dispatch();
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        for reg in 0..16 {
+            for (wide, expected) in [(false, 0xefcd_ab89u64), (true, 0xefcd_ab89_6745_2301)] {
+                let rex = 0x40 | ((reg >> 3) as u8) | if wide { 8 } else { 0 };
+                let bytes = [rex, 15, 0xc8 + (reg as u8 & 7)];
+                let code = &bytes[usize::from(rex == 0x40)..];
+                assert!(crate::scalar::jit_safe(code, ENTRY));
+                let mut m = raw(code);
+                m.interpret_only = scalar;
+                for (start, after, flags) in
+                    [(0x0123_4567_89ab_cdef, expected, 0xad7), (0, 0, 0x202)]
+                {
+                    m.rip = ENTRY;
+                    m.frame.gpr[reg] = start;
+                    let mut result = m.frame.gpr;
+                    result[reg] = after;
+                    m.frame.rflags = flags;
+                    m.frame.cf = flags & 1;
+                    assert_eq!(
+                        m.step(&mut t).unwrap(),
+                        if scalar {
+                            Step::System
+                        } else {
+                            Step::Translated
+                        }
+                    );
+                    assert_eq!(m.frame.gpr, result, "{code:x?}");
+                    assert_eq!(
+                        (m.rip, m.frame.rflags, m.frame.cf),
+                        (ENTRY + code.len() as u64, flags, flags & 1)
+                    );
+                }
+                assert_eq!(m.decoded.hits, 1);
+                if !scalar {
+                    assert_eq!(m.cache.hits, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn kernel_bswap_and_xor_use_live_rsi_and_store_through_guest_paging() {
+    let code = [
+        0x48, 15, 0xce, 0x48, 0x31, 0xda, 0x48, 0x31, 0xf2, 0x48, 0x89, 0x10,
+    ];
+    let mut t = Translator::for_dispatch();
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        let mut m = raw(&code);
+        m.interpret_only = scalar;
+        m.frame.gpr[0] = 0xc000;
+        m.frame.gpr[6] = 0x1122_3344_5566_7788;
+        m.frame.gpr[3] = 0xff;
+        m.frame.gpr[2] = 0x700;
+        for _ in 0..4 {
+            m.step(&mut t).unwrap();
+        }
+        assert_eq!(m.ram.word(0xc000), Ok(0x8877_6655_4433_25ee));
+        assert_eq!(m.rip, ENTRY + 12);
+    }
+}
+
+#[test]
+fn bswap_last_byte_at_page_end_and_rejected_encodings() {
+    let mut m = raw(&[]);
+    let mut t = Translator::for_dispatch();
+    m.rip = 0xdffd;
+    m.ram.write(m.rip, &[0x48, 15, 0xce]).unwrap();
+    m.frame.gpr[6] = 1;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[6]), (0xe000, 1 << 56));
+    for prefix in [0xf0, 0x66, 0xf3, 0x65] {
+        let bytes = [prefix, 15, 0xce];
+        assert!(!crate::scalar::jit_safe(&bytes, ENTRY));
+        let mut bad = raw(&bytes);
+        assert_eq!(bad.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(bad.rip, ENTRY);
+    }
+}

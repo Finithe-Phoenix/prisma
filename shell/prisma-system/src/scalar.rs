@@ -230,6 +230,7 @@ fn supported(code: &[u8]) -> bool {
         [0xf6 | 0xf7, m, ..] => {
             matches!((m >> 3) & 7, 0 | 2 | 3) || pair_mul_signed(code).is_some()
         }
+        [15, 0xc8..=0xcf] => true,
         [15, 0xc0 | 0xc1, _, ..] | [15, 0x90..=0x9f | 0xb0 | 0xb1, 0..=0xbf, ..] => true,
         [15, 0x1f
         | 0x40..=0x4f
@@ -292,6 +293,7 @@ pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
                     | Op::LoadReg(_)
                     | Op::StoreReg(_)
                     | Op::BinOp(_)
+                    | Op::Bswap(_)
                     | Op::Extend(_)
                     | Op::Truncate(_)
                     | Op::CmpFlags(_)
@@ -397,6 +399,11 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 value
             }
             Op::BinOp(x) => binary(x.op, get(x.lhs)?, get(x.rhs)?, x.size)?,
+            Op::Bswap(x) => match x.size {
+                Size::I32 => u64::from((get(x.value)? as u32).swap_bytes()),
+                Size::I64 => get(x.value)?.swap_bytes(),
+                _ => return Err(Error::Unsupported),
+            },
             Op::Truncate(x) => get(x.value)? & x.to_size.mask(),
             Op::Extend(x) => {
                 let v = get(x.value)?;
