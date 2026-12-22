@@ -160,6 +160,13 @@ fn supported(code: &[u8]) -> bool {
     if matches!(code, [15, 0xae, 0xe8..=0xff]) || super::simd::xmm(code) {
         return true;
     }
+    // With CET absent, NOTRACK does not change a near indirect CALL/JMP.
+    // Keep LOCK and other prefix combinations out of this path.
+    if let [0x3e, 0xff, mr, ..] | [0x3e, 0x40..=0x4f, 0xff, mr, ..] = code {
+        if matches!((mr >> 3) & 7, 2 | 4) {
+            return true;
+        }
+    }
     if matches!(code, [0xf0 | 0x3e, ..] | [0x66, 0xf0 | 0x3e, ..]) {
         return inc_dec_memory(code)
             || alu_update_memory(code)
@@ -186,6 +193,9 @@ fn supported(code: &[u8]) -> bool {
                 true
             }
             [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
+            // PUSH reads the segment-relative source before changing RSP.
+            // The implicit stack store still uses the flat stack segment.
+            [0xff, mr @ 0..=0xbf, ..] if (mr >> 3) & 7 == 6 => code[1] != 0x66,
             [0xfe | 0xff, ..] => inc_dec_memory(code),
             [0x80 | 0x81 | 0x83, 0..=0xbf, ..] => true,
             _ => false,

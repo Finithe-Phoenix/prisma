@@ -1576,7 +1576,7 @@ fn fs_inc_checks_both_pages_and_excludes_indirect_control_flow() {
         (ENTRY, 0x4000, 0x203, 1)
     );
     assert_eq!(m.ram.word(0x3ffc), Ok(u64::MAX));
-    for mr in [0xc3, 0xcb, 0x13, 0x23, 0x33] {
+    for mr in [0xc3, 0xcb, 0x13, 0x23, 0xf3] {
         let mut bad = raw(&[0x65, 0xff, mr]);
         assert_eq!(
             crate::scalar::step(&mut bad, &mut t),
@@ -5123,5 +5123,191 @@ fn addr32_call_in_long_mode_keeps_a_full_return_address_and_user_stack() {
             (m.rip, m.control.cr2, m.frame.gpr[RSP]),
             (ENTRY, 0x4000, 0x4008)
         );
+    }
+}
+
+#[test]
+fn notrack_jump_uses_live_full_width_target_and_rechecks_code() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x3e, 0xff, 0xe0]);
+    m.control.cpl = 3;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    m.frame.gpr[RSP] = USTACK;
+    for target in [0x4a2fd8, 0x1_004a_2ff0] {
+        m.rip = ENTRY;
+        m.frame.gpr[0] = target;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags, m.frame.cf),
+            (target, USTACK, 0x247, 1)
+        );
+    }
+    assert_eq!(m.decoded.hits, 1);
+    m.rip = ENTRY;
+    m.ram.write(ENTRY, &[0x3e, 0x41, 0xff, 0xe0]).unwrap();
+    m.frame.gpr[8] = 0x7030;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, 0x7030);
+    m.rip = ENTRY;
+    m.ram.write(ENTRY, &[0xf0, 0xff, 0xe0]).unwrap();
+    assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+    assert_eq!((m.rip, m.decoded.hits), (ENTRY, 1));
+}
+
+#[test]
+fn notrack_call_includes_prefix_in_return_and_uses_old_stack() {
+    let mut t = Translator::for_dispatch();
+    for code in [&[0x3e, 0xff, 0xd4][..], &[0x3e, 0xff, 0x14, 0x24]] {
+        let mut m = raw(code);
+        m.control.cpl = 3;
+        m.frame.gpr[RSP] = USTACK;
+        m.ram
+            .write(USTACK, &0x1_0000_2200u64.to_le_bytes())
+            .unwrap();
+        m.step(&mut t).unwrap();
+        let target = if code.len() == 3 {
+            USTACK
+        } else {
+            0x1_0000_2200
+        };
+        assert_eq!((m.rip, m.frame.gpr[RSP]), (target, USTACK - 8));
+        assert_eq!(m.ram.word(USTACK - 8), Ok(ENTRY + code.len() as u64));
+    }
+}
+
+#[test]
+fn notrack_indirect_target_and_stack_faults_do_not_commit() {
+    let mut t = Translator::for_dispatch();
+    for op in [0x15, 0x25] {
+        let mut m = raw(&[0x3e, 0xff, op, 0xf9, 0x1f, 0, 0]); // [RIP+0x1ff9] at 0x4000
+        m.control.cpl = 3;
+        m.frame.gpr[RSP] = USTACK;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(5))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+            (ENTRY, 0x4000, USTACK)
+        );
+        assert_eq!(m.ram.word(USTACK - 8), Ok(0));
+        m.control.cpl = 0;
+        m.ram
+            .write(0x4000, &0x1_0000_4200u64.to_le_bytes())
+            .unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, 0x1_0000_4200);
+        assert_eq!(
+            m.ram.word(USTACK - 8),
+            Ok(if op == 0x15 { ENTRY + 7 } else { 0 })
+        );
+    }
+    let mut m = raw(&[0x3e, 0x41, 0xff, 0xd1]);
+    m.control.cpl = 3;
+    m.frame.gpr[RSP] = 0x4008;
+    m.frame.gpr[9] = 0x2800;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(7))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+        (ENTRY, 0x4000, 0x4008)
+    );
+    m.frame.gpr[RSP] = USTACK;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.ram.word(USTACK - 8)), (0x2800, Ok(ENTRY + 4)));
+}
+
+#[test]
+fn syscall_push_uses_the_live_gs_base_only_on_the_read() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x65, 0xff, 0x35, 0x60, 0xdf, 0xf1, 2];
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
+    let mut m = raw(&code);
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    m.frame.gpr[RSP] = KSTACK;
+    for (addr, word) in [(0x3a00u64, 0x7fff_f123_4000u64), (0x31a0, 0xffaa)] {
+        m.rip = ENTRY;
+        m.frame.gs_base = addr.wrapping_sub(ENTRY + 7 + 0x2f1df60);
+        m.ram.write(addr, &word.to_le_bytes()).unwrap();
+        let old = m.frame.gpr[RSP];
+        assert_eq!(m.step(&mut t), Ok(crate::cpu::Step::System));
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags, m.frame.cf),
+            (ENTRY + 7, old - 8, 0xad7, 1)
+        );
+        assert_eq!(m.ram.word(old - 8), Ok(word));
+    }
+    assert_eq!(m.decoded.hits, 1);
+}
+
+#[test]
+fn segment_push_samples_rsp_first_and_faults_before_committing_the_stack() {
+    let mut t = Translator::for_dispatch();
+    for prefix in [0x64, 0x65] {
+        let mut m = raw(&[prefix, 0x41, 0xff, 0x74, 0x24, 8]); // push [r12+8]
+        m.control.cpl = 3;
+        m.frame.gpr[12] = 0x1f8;
+        m.frame.gpr[RSP] = 0x4008;
+        m.frame.fs_base = 0x3e00;
+        m.frame.gs_base = 0x3e00;
+        let before = m.ram.word(0x4000);
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(5))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+            (ENTRY, 0x4000, 0x4008)
+        );
+        if prefix == 0x64 {
+            m.frame.fs_base = 0x2600;
+        } else {
+            m.frame.gs_base = 0x2600;
+        }
+        m.ram
+            .write(0x2800, &0x1122_3344_5566_7788u64.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(7))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+            (ENTRY, 0x4000, 0x4008)
+        );
+        assert_eq!(m.ram.word(0x4000), before);
+        m.frame.gpr[RSP] = USTACK;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.word(USTACK - 8), Ok(0x1122_3344_5566_7788));
+        m.ram.write(ENTRY, &[prefix, 0xff, 0x34, 0x24]).unwrap();
+        m.rip = ENTRY;
+        m.frame.gpr[RSP] = 0xa408;
+        m.frame.fs_base = 0x100;
+        m.frame.gs_base = 0x100;
+        m.ram.write(0xa508, &0xfeedu64.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.ram.word(0xa400)),
+            (ENTRY + 4, 0xa400, Ok(0xfeed))
+        );
+    }
+}
+
+#[test]
+fn segmented_push_rejects_size_override_and_register_encoding() {
+    let mut t = Translator::for_dispatch();
+    for code in [
+        &[0x65, 0x66, 0xff, 0x33][..],
+        &[0x64, 0xff, 0xf3],
+        &[0x65, 0xff, 0x13],
+        &[0xf0, 0xff, 0x33],
+    ] {
+        let mut m = raw(code);
+        assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
     }
 }
