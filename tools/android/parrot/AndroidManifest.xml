@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.prismaemu.linux" android:versionCode="5" android:versionName="0.5-lab">
+    package="dev.prismaemu.linux" android:versionCode="7" android:versionName="0.7-lab">
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -10,9 +10,6 @@
         android:theme="@android:style/Theme.Material.NoActionBar">
         <provider android:name=".Documents" android:authorities="dev.prismaemu.linux.documents"
             android:exported="true" android:permission="dev.prismaemu.linux.DOCUMENTS" />
-        <activity android:name=".WebActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout"
-            android:label="Prisma Web" android:hardwareAccelerated="true" />
         <activity android:name=".DesktopActivity" android:hardwareAccelerated="true" android:taskAffinity="dev.prismaemu.linux.desktop" android:launchMode="singleTask" android:label="Parrot OS" android:exported="true" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout" />
         <activity android:name=".LinuxActivity" android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|screenLayout"

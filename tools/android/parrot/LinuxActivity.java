@@ -131,7 +131,7 @@ public final class LinuxActivity extends Activity {
             card.addView(new Studio.Sky(this),new LinearLayout.LayoutParams(-1,ui.dp(135),1));
             LinearLayout info=ui.group(true,24);
             card.addView(info);
-            ui.label(info,"ENTORNO LOCAL   /   ARM64",12,Studio.MINT,true).setLetterSpacing(.12f);
+            ui.label(info,"ARM64   /   PRoot",12,Studio.MINT,true).setLetterSpacing(.12f);
             ui.space(info,6);
             ui.label(info,"Parrot OS",36,Studio.WHITE,true);
             ui.space(info,8);
@@ -178,9 +178,9 @@ public final class LinuxActivity extends Activity {
             body.addView(card,-1,-2);
             LinearLayout slim=ui.group(false,8);
             card.addView(slim);
-            ui.stretch(ui.label(slim,"Parrot OS",18,Studio.WHITE,true));
+            ui.stretch(ui.label(slim,"Parrot · ARM64 · PRoot",18,Studio.WHITE,true));
             profile=ui.button(slim,"Perfil",false,this::chooseProfile);
-            ui.button(slim,"Internet",false,()->desktop(Launch.WEB));
+            ui.button(slim,"Firefox ESR",false,()->desktop(Launch.WEB));
             ui.button(slim,"Apps",false,this::suite);
             ui.space(slim,6);
             ui.button(slim,"Escritorio",true,()->desktop(Launch.DESKTOP));
@@ -266,10 +266,10 @@ public final class LinuxActivity extends Activity {
     private void suite() {
         new android.app.AlertDialog.Builder(this)
             .setTitle("Aplicaciones de Parrot")
-            .setMessage("Echo, NetSurf, LibreOffice, Geany, PDF y utilidades XFCE. Reserva 3 GB. Usa una terminal en reposo y deja abierta la app.")
+            .setMessage("Echo, Firefox ESR, NetSurf, LibreOffice, Geany, PDF y utilidades XFCE. Reserva 3 GB. Usa una terminal en reposo y deja abierta la app.")
             .setPositiveButton("Instalar",(d,w)->send(
                 "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install "+
-                "netsurf-gtk wmctrl x11-xserver-utils xfce4-appfinder xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-screenshooter xfce4-places-plugin xfce4-notifyd ristretto thunar-archive-plugin engrampa atril fonts-cantarell parrot-wallpapers echo-themes-xfce libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-es git geany curl unzip zip && echo 'Aplicaciones instaladas.'"))
+                "firefox-esr netsurf-gtk wmctrl x11-xserver-utils xfce4-appfinder xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-screenshooter xfce4-places-plugin xfce4-notifyd ristretto thunar-archive-plugin engrampa atril fonts-cantarell parrot-wallpapers echo-themes-xfce libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-es git geany curl unzip zip && echo 'Aplicaciones instaladas.'"))
             .setNegativeButton("Cancelar",null).show();
     }
 
@@ -282,7 +282,7 @@ public final class LinuxActivity extends Activity {
         else {
             state.setText("●   Parrot listo");
             toggle.setText("Abrir Bash");
-            display("Parrot OS   ·   ARM64\n\nEscribe una orden o pulsa Abrir Bash para iniciar la terminal.\nLos archivos se conservan en tu perfil local.\n");
+            display("Parrot OS   ·   ARM64   ·   PRoot\n\nEscribe una orden o pulsa Abrir Bash para iniciar la terminal.\nLos archivos se conservan en tu perfil local.\n");
         }
         if(Launch.from(getIntent())==Launch.WEB)desktop(Launch.WEB);
     }
@@ -291,10 +291,6 @@ public final class LinuxActivity extends Activity {
         if(Launch.from(intent)==Launch.WEB)desktop(Launch.WEB);
     }
     private void desktop(Launch app) {
-        if(app==Launch.WEB) {
-            startActivity(new android.content.Intent(this,WebActivity.class));
-            return;
-        }
         File base=new File(getFilesDir(),"parrot/usr/bin");
         boolean ready=true;
         for(String command:new String[]{"Xvfb","xfdesktop","xfwm4","xfce4-panel","xdotool","python3","thunar","mousepad"})
@@ -375,7 +371,7 @@ public final class LinuxActivity extends Activity {
             if(!root.exists()) display("Extrayendo Parrot ARM64 en la tableta. El primer inicio puede tardar un minuto.\n");
             Provision.ensure(this,root,()->stopping);
             network=new GuestNetwork(this,root);
-            if(!network.update()) display("DNS de Linux no disponible. Internet usa la red de Android.\n");
+            if(!network.update()) display("DNS de Linux no disponible. Revisa la conexión antes de navegar.\n");
             Documents.directory(this);
             Process process=Parrot.start(root,getApplicationInfo().nativeLibraryDir,
                 "/usr/bin/script","-qefc",

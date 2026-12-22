@@ -15,7 +15,7 @@ enum Launch {
     DESKTOP("","Escritorio","prisma"),
     TERM("term","Terminal","terminal"),
     FILES("files","Archivos","files"),
-    WEB("web","Internet","browser"),
+    WEB("web","Firefox ESR","browser"),
     WRITER("writer","Writer","document"),
     CODE("code","Geany","code"),
     CALC("calc","Calc","sheet"),
@@ -36,7 +36,7 @@ enum Launch {
     }
 
     Intent intent(Activity host) {
-        return new Intent(host,this==WEB?LinuxActivity.class:DesktopActivity.class)
+        return new Intent(host,DesktopActivity.class)
             .setAction(Intent.ACTION_VIEW).putExtra("app",id)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }

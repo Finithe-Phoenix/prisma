@@ -86,7 +86,7 @@ class BridgeTests(unittest.TestCase):
             children = []
             bridge.launch("web", children)
             spawn.assert_called_once_with(
-                ["netsurf-gtk"], stdin=bridge.subprocess.DEVNULL
+                ["prisma-web"], stdin=bridge.subprocess.DEVNULL
             )
             self.assertEqual(children, [spawn.return_value])
             spawn.side_effect = FileNotFoundError()

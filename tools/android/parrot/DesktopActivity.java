@@ -24,8 +24,7 @@ public final class DesktopActivity extends Activity {
         super.onNewIntent(intent);
         if(screen==null || closing) return;
         Launch launch=Launch.from(intent);
-        if(launch==Launch.WEB)startActivity(new android.content.Intent(this,WebActivity.class));
-        else if(launch!=Launch.DESKTOP) send(launch.id);
+        if(launch!=Launch.DESKTOP) send(launch.id);
         controls(false);
         screen.requestFocus();
     }
@@ -111,7 +110,7 @@ public final class DesktopActivity extends Activity {
         row=ui.group(false,8);
         ui.button(row,"Ocultar",true,()->controls(false));
         ui.space(row,12);
-        status=ui.label(row,"Parrot",15,Studio.MINT,true);
+        status=ui.label(row,"ARM64 · PRoot · Software",15,Studio.MINT,true);
         ui.space(row,6);
         action("Inicio",this::dashboard);
         action("Teclado",()->{
@@ -121,7 +120,7 @@ public final class DesktopActivity extends Activity {
         });
         if(new File(getFilesDir(),"parrot/usr/bin/wmctrl").isFile())
             action("Ajustar",()->{send("fit");controls(false);});
-        action("Internet",()->{controls(false);browse(null);});
+        action("Firefox ESR",()->{send("web");controls(false);});
         action("Archivos",()->{send("files");controls(false);});
         action("Compartido",()->{send("shared");controls(false);});
         action("Editor",()->{send("editor");controls(false);});
@@ -129,7 +128,7 @@ public final class DesktopActivity extends Activity {
         if(new File(getFilesDir(),"parrot/usr/bin/xfce4-appfinder").isFile())
             action("Aplicaciones",()->{send("apps");controls(false);});
         if(new File(getFilesDir(),"parrot/usr/bin/netsurf-gtk").isFile())
-            action("NetSurf",()->{send("web");controls(false);});
+            action("NetSurf",()->{send("netsurf");controls(false);});
         action("Intro",()->send("key Return"));
         action("Esc",()->send("key Escape"));
         action("Cambiar",()->send("key alt+Tab"));
@@ -224,13 +223,7 @@ public final class DesktopActivity extends Activity {
         runOnUiThread(()->{if(!closing){controls(true);status.setText(text);}});
     }
 
-    private void browse(String url) {
-        if(!closing && !isFinishing() && hasWindowFocus())
-            startActivity(new android.content.Intent(this,WebActivity.class).putExtra("url",url));
-    }
-
     private void session() {
-        WebLink links=null;
         GuestNetwork network=null;
         GuestGraphics graphics=null;
         Thread writer=null;
@@ -241,7 +234,6 @@ public final class DesktopActivity extends Activity {
             if(buffer.exists()&&!buffer.delete()) throw new IOException("Pantalla en uso");
             File directory=buffer.getParentFile();
             if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("No se pudo abrir la pantalla");
-            links=new WebLink(directory,url->runOnUiThread(()->browse(url)));
             network=new GuestNetwork(this,root);
             network.update();
             android.content.SharedPreferences prefs=getSharedPreferences("display",0);
@@ -250,9 +242,10 @@ public final class DesktopActivity extends Activity {
             boolean requested=prefs.getBoolean("virgl",false);
             boolean virgl=requested && graphics.start();
             String profile=prefs.getBoolean("plasma",false)?"plasma":"xfce";
-            String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"));
+            String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"))
+                .replace("##BROWSER##",asset("browser.py"));
             Launch app=Launch.from(getIntent());
-            String launch=app==Launch.WEB?"":app.id;
+            String launch=app.id;
             Process p=Parrot.desktop(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.stride),
                 Integer.toString(screen.rows),Integer.toString(screen.initialW),
                 Integer.toString(screen.initialH),profile,virgl?"virgl":"software");
@@ -275,7 +268,7 @@ public final class DesktopActivity extends Activity {
                 boolean accelerated=virgl && enabled.isFile();
                 if(!accelerated)graphics.close();
                 runOnUiThread(()->{
-                    status.setText(accelerated?"Parrot · VirGL":"Parrot · Software");
+                    status.setText("ARM64 · PRoot · "+(accelerated?"VirGL":"Software"));
                     if(!accelerated && !closing)
                         Toast.makeText(this,"VirGL no disponible. Se usará software.",Toast.LENGTH_LONG).show();
                 });
@@ -285,7 +278,6 @@ public final class DesktopActivity extends Activity {
         } catch(IOException e) {error(e.getMessage());}
         catch(InterruptedException e) {Thread.currentThread().interrupt();}
         finally {
-            if(links!=null)links.close();
             if(network!=null)network.close();
             if(graphics!=null)graphics.close();
             try {

@@ -43,39 +43,24 @@ else
 fi
 mkdir -p "$XDG_RUNTIME_DIR" /tmp/.X11-unix
 chmod 700 "$XDG_RUNTIME_DIR"
-# A launcher inside this display can only request HTTPS navigation.
+# Keep existing desktop IDs, including saved launchers, inside the guest.
 mkdir -p "$XDG_RUNTIME_DIR/bin" "$XDG_RUNTIME_DIR/share/xfce4/helpers" \
     "$XDG_RUNTIME_DIR/share/applications" "$XDG_CONFIG_HOME/xfce4"
 export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
 export XDG_DATA_DIRS="$XDG_RUNTIME_DIR/share:/usr/local/share:/usr/share"
 export BROWSER=prisma-web
-cat >"$XDG_RUNTIME_DIR/bin/prisma-web" <<'WEB'
-#!/usr/bin/python3
-import os, sys, tempfile
-from urllib.parse import urlsplit
-
-url = sys.argv[1] if len(sys.argv)>1 else "https://www.google.com/"
-if url.startswith("http://"):
-    url = "https://" + url[7:]
-try:
-    parsed = urlsplit(url)
-    if (len(url.encode()) > 4096 or parsed.scheme != "https" or not parsed.hostname
-            or parsed.username is not None or parsed.port not in (None, 443)
-            or any(ord(ch) < 33 or ch == chr(92) for ch in url)):
-        sys.exit(1)
-except ValueError:
-    sys.exit(1)
-directory = os.environ["XDG_RUNTIME_DIR"]
-with tempfile.NamedTemporaryFile(dir=directory,delete=False) as output:
-    output.write(url.encode())
-os.replace(output.name, directory + "/web.request")
+# Replace the old request writer atomically, preserving user defaults and pins.
+launcher=$(mktemp "$XDG_RUNTIME_DIR/bin/prisma-web.XXXXXXXX")
+cat >"$launcher" <<'WEB'
+##BROWSER##
 WEB
-chmod 700 "$XDG_RUNTIME_DIR/bin/prisma-web"
+chmod 700 "$launcher"
+mv -fT "$launcher" "$XDG_RUNTIME_DIR/bin/prisma-web"
 cat >"$XDG_RUNTIME_DIR/share/xfce4/helpers/prisma-web.desktop" <<'HELPER'
 [Desktop Entry]
 Version=1.0
 Type=X-XFCE-Helper
-Name=Prisma Web
+Name=Firefox ESR (Parrot)
 Icon=web-browser
 X-XFCE-Binaries=prisma-web;
 X-XFCE-Category=WebBrowser
@@ -85,7 +70,7 @@ HELPER
 cat >"$XDG_RUNTIME_DIR/share/applications/prisma-web.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Prisma Web
+Name=Firefox ESR (Parrot)
 Icon=web-browser
 Exec=prisma-web %u
 Categories=Network;WebBrowser;
@@ -171,7 +156,9 @@ if [ "$PRISMA_DESKTOP" = plasma ]; then
     kbuildsycoca6 || true
     if [ ! -e "$XDG_CONFIG_HOME/.prisma-defaults" ]; then
         kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key library org.kde.breeze
-        kwriteconfig6 --file kdeglobals --group General --key BrowserApplication prisma-web.desktop
+        if ! grep -q "^BrowserApplication=" "$XDG_CONFIG_HOME/kdeglobals"; then
+            kwriteconfig6 --file kdeglobals --group General --key BrowserApplication prisma-web.desktop
+        fi
         kwriteconfig6 --file plasmarc --group Theme --key name breeze-dark
         touch "$XDG_CONFIG_HOME/.prisma-defaults"
     fi
