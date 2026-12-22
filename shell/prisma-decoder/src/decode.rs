@@ -1144,8 +1144,10 @@ fn decode_two_byte(
             decode_vec_cmp(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::Pmovmskb => decode_pmovmskb(prefixes, op2, bytes, start, stmts),
-        tables::TwoByteOpcode::Paddd => {
-            decode_paddd(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        tables::TwoByteOpcode::Paddd
+        | tables::TwoByteOpcode::PackedArithmetic
+        | tables::TwoByteOpcode::Shuffle2Src => {
+            decode_packed_binary(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::MovXmmToGpr if prefixes.rep == Some(0xf3) => {
             decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
@@ -1582,7 +1584,7 @@ fn decode_pshufd(
     Ok(2 + used)
 }
 
-fn decode_paddd(
+fn decode_packed_binary(
     prefixes: &PrefixSet,
     opcode: u8,
     bytes: &[u8],
@@ -1590,7 +1592,7 @@ fn decode_paddd(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if !prefixes.operand_override
+    if (!prefixes.operand_override && opcode != 0xc6)
         || prefixes.lock
         || prefixes.segment.is_some()
         || prefixes.rep.is_some()
@@ -1601,6 +1603,16 @@ fn decode_paddd(
     }
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+    let control = if opcode == 0xc6 {
+        Some(
+            *bytes
+                .get(cursor + 1 + used)
+                .ok_or(crate::DecodeError::Truncated)?,
+        )
+    } else {
+        None
+    };
+    let len = 1 + used + usize::from(control.is_some());
     let dst_xmm = map_xmm_index(modrm.reg, &prefixes.rex, true);
     let lhs = alloc_ref(stmts);
     stmts.push(Stmt::new(
@@ -1617,7 +1629,7 @@ fn decode_paddd(
         ));
         rhs
     } else {
-        let rip_after = opcode_guest_pc.wrapping_add(2 + used as u64);
+        let rip_after = opcode_guest_pc.wrapping_add(1 + len as u64);
         let (addr, actual_used) =
             emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         debug_assert_eq!(actual_used, used);
@@ -1626,15 +1638,32 @@ fn decode_paddd(
         rhs
     };
     let result = alloc_ref(stmts);
-    stmts.push(Stmt::new(
-        Some(result),
-        Op::VecBinOp(VecBinOp {
-            op: VecBinOpKind::Add,
+    let op = if let Some(control) = control {
+        Op::VecShuffle2Src(VecShuffle2Src {
+            is_pd: prefixes.operand_override,
             lhs,
             rhs,
-            lane: VecLane::S4,
-        }),
-    ));
+            control,
+        })
+    } else {
+        let lane = match opcode {
+            0xfd | 0xf9 => VecLane::H8,
+            0xfe | 0xfa => VecLane::S4,
+            0xd4 | 0xfb => VecLane::D2,
+            _ => return Err(crate::DecodeError::UnsupportedOpcode(opcode)),
+        };
+        Op::VecBinOp(VecBinOp {
+            op: if matches!(opcode, 0xf9..=0xfb) {
+                VecBinOpKind::Sub
+            } else {
+                VecBinOpKind::Add
+            },
+            lhs,
+            rhs,
+            lane,
+        })
+    };
+    stmts.push(Stmt::new(Some(result), op));
     stmts.push(Stmt::new(
         None,
         Op::StoreVecReg(StoreVecReg {
@@ -1642,7 +1671,7 @@ fn decode_paddd(
             value: result,
         }),
     ));
-    Ok(1 + used)
+    Ok(len)
 }
 
 fn decode_punpck(
@@ -13208,6 +13237,35 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn shuffle_two_sources_counts_immediate_in_rip_and_checks_prefixes() {
+        let code = [0x66, 0x44, 15, 0xc6, 0x3d, 0x20, 0, 0, 0, 2];
+        for n in 0..code.len() {
+            assert!(decode_one_at(&code[..n], 0, 0x1000).is_err());
+        }
+        let d = decode_one_at(&code, 0, 0x1000).unwrap();
+        assert_eq!(d.bytes_consumed, 10);
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op, Op::Constant(Constant { value: 0x102a, .. }))));
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::VecShuffle2Src(VecShuffle2Src {
+                is_pd: true,
+                control: 2,
+                ..
+            })
+        )));
+        for p in [0xf0, 0xf2, 0xf3, 0x64, 0x67] {
+            assert!(decode_one(&[p, 15, 0xc6, 0xc0, 1], 0).is_err());
+        }
+        for op in [0xd4, 0xf9, 0xfa, 0xfb, 0xfd] {
+            assert!(decode_one(&[15, op, 0xc0], 0).is_err());
+            assert!(decode_one(&[0x66, 15, op, 0xc0], 0).is_ok());
+        }
     }
 
     #[test]

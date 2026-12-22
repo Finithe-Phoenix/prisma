@@ -331,6 +331,7 @@ pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
                     | Op::VecMaskMsb(_)
                     | Op::VecShuffleH4(_)
                     | Op::VecShuffle32x4(_)
+                    | Op::VecShuffle2Src(_)
                     | Op::VecShiftBytes(_)
                     | Op::VecShiftImm(_)
                     | Op::XmmFromGpr(_)

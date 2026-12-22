@@ -961,6 +961,17 @@ fn lower_stmt(
             let (rhs_lo, rhs_hi) = vec_pair(vec_values, bin.rhs)?;
             let (dst_lo, dst_hi) = alloc_vec_pair(vec_values, result)?;
             match bin.op {
+                prisma_ir::VecBinOpKind::Add | prisma_ir::VecBinOpKind::Sub
+                    if bin.lane == prisma_ir::VecLane::D2 =>
+                {
+                    for (dst, a, b) in [(dst_lo, lhs_lo, rhs_lo), (dst_hi, lhs_hi, rhs_hi)] {
+                        if bin.op == prisma_ir::VecBinOpKind::Add {
+                            asm.add_x(dst, a, b);
+                        } else {
+                            asm.sub_x(dst, a, b);
+                        }
+                    }
+                }
                 prisma_ir::VecBinOpKind::Add if bin.lane == prisma_ir::VecLane::S4 => {
                     emit_vec_add_u32x2(asm, dst_lo, lhs_lo, rhs_lo);
                     emit_vec_add_u32x2(asm, dst_hi, lhs_hi, rhs_hi);
@@ -969,7 +980,14 @@ fn lower_stmt(
                 | prisma_ir::VecBinOpKind::Sub
                 | prisma_ir::VecBinOpKind::UMin
                 | prisma_ir::VecBinOpKind::UMax
-                    if bin.lane == prisma_ir::VecLane::B16 =>
+                    if bin.lane == prisma_ir::VecLane::B16
+                        || (matches!(
+                            bin.op,
+                            prisma_ir::VecBinOpKind::Add | prisma_ir::VecBinOpKind::Sub
+                        ) && matches!(
+                            bin.lane,
+                            prisma_ir::VecLane::H8 | prisma_ir::VecLane::S4
+                        )) =>
                 {
                     // v0.8b, v0.8b, v1.8b
                     let op = match bin.op {
@@ -984,7 +1002,7 @@ fn lower_stmt(
                         (dst_lo, dst_hi),
                         (lhs_lo, lhs_hi),
                         (rhs_lo, rhs_hi),
-                        op,
+                        op | (u32::from(bin.lane as u8) << 22),
                     );
                 }
                 prisma_ir::VecBinOpKind::And => {
@@ -1000,6 +1018,32 @@ fn lower_stmt(
                     asm.eor_x(dst_hi, lhs_hi, rhs_hi);
                 }
                 _ => return Err(LowerError::UnsupportedOp("VecBinOp")),
+            }
+        }
+        Op::VecShuffle2Src(shuffle) => {
+            let result = stmt
+                .result
+                .ok_or(LowerError::MissingResult("VecShuffle2Src"))?;
+            let lhs = vec_pair(vec_values, shuffle.lhs)?;
+            let rhs = vec_pair(vec_values, shuffle.rhs)?;
+            let (lo, hi) = alloc_vec_pair(vec_values, result)?;
+            for (dst, src, part) in [(lo, lhs, 0), (hi, rhs, 1)] {
+                if shuffle.is_pd {
+                    asm.mov_x(
+                        dst,
+                        if shuffle.control & (1 << part) == 0 {
+                            src.0
+                        } else {
+                            src.1
+                        },
+                    );
+                } else {
+                    let control = shuffle.control >> (4 * part);
+                    emit_vec_u32_lane(asm, dst, src, control & 3);
+                    emit_vec_u32_lane(asm, CAS_STATUS_REG, src, (control >> 2) & 3);
+                    asm.lsl_x_imm(CAS_STATUS_REG, CAS_STATUS_REG, 32);
+                    asm.orr_x(dst, dst, CAS_STATUS_REG);
+                }
             }
         }
         Op::VecShuffle32x4(shuffle) => {
@@ -3218,6 +3262,7 @@ fn defines_scalar_register(stmt: &Stmt) -> bool {
                 | Op::VecConstant(_)
                 | Op::VecBinOp(_)
                 | Op::VecShuffle32x4(_)
+                | Op::VecShuffle2Src(_)
                 | Op::VecUnpack(_)
                 | Op::VecShuffleH4(_)
                 | Op::VecCmp(_)
@@ -3373,12 +3418,14 @@ fn lower_vec_cmp(
     let lhs = vec_pair(vec_values, compare.lhs)?;
     let rhs = vec_pair(vec_values, compare.rhs)?;
     let dst = alloc_vec_pair(vec_values, result)?;
-    if compare.lane == prisma_ir::VecLane::B16 {
+    if compare.lane != prisma_ir::VecLane::D2 {
+        // Two 64-bit NEON operations, each with 8B, 4H or 2S lanes.
+        let size = u32::from(compare.lane as u8) << 22;
         let op = match compare.kind {
             prisma_ir::VecCmpKind::Eq => 0x2e21_8c00, // CMEQ v0.8b, v0.8b, v1.8b
             prisma_ir::VecCmpKind::Gt => 0x0e21_3400, // CMGT v0.8b, v0.8b, v1.8b
         };
-        emit_byte_pair(asm, dst, lhs, rhs, op);
+        emit_byte_pair(asm, dst, lhs, rhs, op | size);
         return Ok(());
     }
     let helper = vec_cmp_helper as VecCmpHelper as usize as u64;
@@ -6107,6 +6154,33 @@ mod tests {
             value_reg(3),
             FLAG_ALIGN_RHS_REG
         )));
+    }
+
+    #[test]
+    fn lowers_packed_word_and_dword_comparisons_without_helpers() {
+        for (lane, kind, opcode) in [
+            (VecLane::H8, VecCmpKind::Eq, 0x2e61_8c00),
+            (VecLane::H8, VecCmpKind::Gt, 0x0e61_3400),
+            (VecLane::S4, VecCmpKind::Eq, 0x2ea1_8c00),
+            (VecLane::S4, VecCmpKind::Gt, 0x0ea1_3400),
+        ] {
+            let f = function(vec![
+                Stmt::new(Some(0), Op::VecConstant(VecConstant { lo: 1, hi: 2 })),
+                Stmt::new(Some(1), Op::VecConstant(VecConstant { lo: 3, hi: 4 })),
+                Stmt::new(
+                    Some(2),
+                    Op::VecCmp(VecCmp {
+                        kind,
+                        lhs: 0,
+                        rhs: 1,
+                        lane,
+                    }),
+                ),
+            ]);
+            let code = Lowerer::new().lower_function(&f).unwrap();
+            assert_eq!(code.iter().filter(|word| **word == opcode).count(), 2);
+            assert!(!code.contains(&blr_x(PCMP_HELPER_TARGET_REG)));
+        }
     }
 
     #[test]

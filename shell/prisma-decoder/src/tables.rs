@@ -245,6 +245,8 @@ pub enum TwoByteOpcode {
     Pmovmskb,
     /// PADDD xmm, xmm/m128 (66 0F FE /r).
     Paddd,
+    PackedArithmetic,
+    Shuffle2Src,
     /// MOVD/MOVQ r/m32|r/m64, xmm (66 0F 7E /r).
     MovXmmToGpr,
     /// MOVQ xmm/m64, xmm (66 0F D6 /r).
@@ -509,6 +511,8 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0xEBu8 => TwoByteOpcode::Por,
         0xEFu8 => TwoByteOpcode::Pxor,
         0xFEu8 => TwoByteOpcode::Paddd,
+        0xD4 | 0xF9..=0xFB | 0xFD => TwoByteOpcode::PackedArithmetic,
+        0xC6 => TwoByteOpcode::Shuffle2Src,
         0x38u8 => TwoByteOpcode::ThreeByte0F38,
         0x3Au8 => TwoByteOpcode::ThreeByte0F3A,
         _ => TwoByteOpcode::Unsupported,

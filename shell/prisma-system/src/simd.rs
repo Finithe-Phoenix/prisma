@@ -27,8 +27,8 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     };
     matches!(
         (prefix, body),
-        (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57, ..])
-            | (0x66, [15, 0x12 | 0x16 | 0x64 | 0x72 | 0x73 | 0x74 | 0xf8 | 0xfc | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+        (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57 | 0xc6, ..])
+            | (0x66, [15, 0x12 | 0x16 | 0x64..=0x66 | 0x72..=0x76 | 0xc6 | 0xd4 | 0xf8..=0xfd | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
             | (0x66 | 0xf2 | 0xf3, [15, 0x70, ..])
             | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
@@ -75,6 +75,27 @@ fn unpack(a: [u8; 16], b: [u8; 16], lane: VecLane, high: bool) -> [u8; 16] {
         let src = if (i / width) % 2 == 0 { &a } else { &b };
         src[base + i / (2 * width) * width + i % width]
     })
+}
+
+fn compare<const N: usize, T: Ord>(
+    a: [u8; 16],
+    b: [u8; 16],
+    kind: VecCmpKind,
+    signed: fn([u8; N]) -> T,
+) -> [u8; 16] {
+    let mut out = [0; 16];
+    let lhs = a.as_chunks::<N>().0;
+    let rhs = b.as_chunks::<N>().0;
+    for (i, lane) in out.as_chunks_mut::<N>().0.iter_mut().enumerate() {
+        let yes = match kind {
+            VecCmpKind::Eq => lhs[i] == rhs[i],
+            VecCmpKind::Gt => signed(lhs[i]) > signed(rhs[i]),
+        };
+        if yes {
+            lane.fill(0xff);
+        }
+    }
+    out
 }
 
 // Keep vector scratch off the common scalar path. All stores are terminal.
@@ -187,6 +208,16 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 }
                 Value::Vector(out)
             }
+            Op::VecShuffle2Src(x) => {
+                let lhs = vec(x.lhs)?;
+                let rhs = vec(x.rhs)?;
+                let (width, bits, mask) = if x.is_pd { (8, 1, 1) } else { (4, 2, 3) };
+                Value::Vector(std::array::from_fn(|i| {
+                    let src = if i < 8 { lhs } else { rhs };
+                    let lane = (x.control >> (bits * (i / width))) & mask;
+                    src[width * usize::from(lane) + i % width]
+                }))
+            }
             Op::VecShuffle32x4(x) => {
                 let src = vec(x.src)?;
                 Value::Vector(std::array::from_fn(|i| {
@@ -209,20 +240,15 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 }
                 Value::Vector(out)
             }
-            Op::VecCmp(x) if x.lane == VecLane::B16 => {
+            Op::VecCmp(x) => {
                 let a = vec(x.lhs)?;
                 let b = vec(x.rhs)?;
-                Value::Vector(std::array::from_fn(|i| {
-                    let yes = match x.kind {
-                        VecCmpKind::Eq => a[i] == b[i],
-                        VecCmpKind::Gt => (a[i] as i8) > (b[i] as i8),
-                    };
-                    if yes {
-                        0xff
-                    } else {
-                        0
-                    }
-                }))
+                Value::Vector(match x.lane {
+                    VecLane::B16 => compare(a, b, x.kind, i8::from_le_bytes),
+                    VecLane::H8 => compare(a, b, x.kind, i16::from_le_bytes),
+                    VecLane::S4 => compare(a, b, x.kind, i32::from_le_bytes),
+                    VecLane::D2 => return Err(Error::Unsupported),
+                })
             }
             Op::VecMaskMsb(x) => {
                 let mut mask = 0;
@@ -246,18 +272,25 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                     (VecBinOpKind::And, _) => std::array::from_fn(|i| a[i] & b[i]),
                     (VecBinOpKind::Or, _) => std::array::from_fn(|i| a[i] | b[i]),
                     (VecBinOpKind::Xor, _) => std::array::from_fn(|i| a[i] ^ b[i]),
-                    (VecBinOpKind::Add, VecLane::S4) => {
-                        let mut out = [0u8; 16];
+                    (VecBinOpKind::Add | VecBinOpKind::Sub, _) => {
+                        let width = 1usize << (x.lane as u8);
+                        let mut out = [0; 16];
                         for ((lhs, rhs), dst) in a
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .zip(b.as_chunks::<4>().0)
-                            .zip(out.as_chunks_mut::<4>().0)
+                            .chunks_exact(width)
+                            .zip(b.chunks_exact(width))
+                            .zip(out.chunks_exact_mut(width))
                         {
-                            let l = u32::from_le_bytes(*lhs);
-                            let r = u32::from_le_bytes(*rhs);
-                            dst.copy_from_slice(&l.wrapping_add(r).to_le_bytes());
+                            let mut l = [0; 8];
+                            let mut r = [0; 8];
+                            l[..width].copy_from_slice(lhs);
+                            r[..width].copy_from_slice(rhs);
+                            let (l, r) = (u64::from_le_bytes(l), u64::from_le_bytes(r));
+                            let word = if x.op == VecBinOpKind::Add {
+                                l.wrapping_add(r)
+                            } else {
+                                l.wrapping_sub(r)
+                            };
+                            dst.copy_from_slice(&word.to_le_bytes()[..width]);
                         }
                         out
                     }
