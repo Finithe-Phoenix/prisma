@@ -1,5 +1,7 @@
-//! Polled COM1 for early boot. All ports are virtual and private to one machine.
+//! Virtual COM1 for early boot. All ports are virtual and private to one machine.
 use super::events::Error;
+use super::pic::Pics;
+use std::collections::VecDeque;
 
 pub(super) fn handles(port: u16) -> bool {
     (BASE..BASE + 8).contains(&port) || matches!(port, 0x2f9 | 0x3e9 | 0x2e9)
@@ -16,13 +18,96 @@ pub(super) struct Serial {
     mcr: u8,
     scratch: u8,
     fifo: bool,
-    loopback: Option<u8>,
+    rx: VecDeque<u8>,
+    overrun: bool,
+    trigger: u8,
+    timeout: Option<u64>,
+    timed_out: bool,
+    irq_high: bool,
     pub(super) tx: Vec<u8>,
     pub(super) dropped: usize,
 }
 
 impl Serial {
-    pub(super) fn byte(&mut self, port: u16, write: Option<u8>) -> Result<u8, Error> {
+    fn cause(&self) -> u8 {
+        if self.overrun && self.ier & 4 != 0 {
+            6
+        } else if self.ier & 1 == 0 || self.rx.is_empty() {
+            1
+        } else if self.rx.len() >= usize::from(self.trigger.max(1)) {
+            4
+        } else if self.timed_out {
+            12
+        } else {
+            1
+        }
+    }
+
+    fn signal(&mut self, pics: &mut Pics) {
+        let high = self.mcr & 8 != 0 && self.cause() != 1;
+        if high && !self.irq_high {
+            pics.serial_edge();
+        }
+        self.irq_high = high;
+    }
+
+    fn restart_timeout(&mut self, now: u64) {
+        self.timed_out = false;
+        self.timeout = None;
+        if self.fifo && !self.rx.is_empty() && self.rx.len() < usize::from(self.trigger) {
+            // Four character times at the programmed baud, in 100 MHz guest cycles.
+            let data = 5 + u64::from(self.lcr & 3);
+            let parity = u64::from(self.lcr & 8 != 0);
+            let stop_halves = if self.lcr & 4 == 0 {
+                2
+            } else if data == 5 {
+                3
+            } else {
+                4
+            };
+            let half_bits = 2 * (1 + data + parity) + stop_halves;
+            let divisor = u64::from(u16::from_le_bytes(self.divisor).max(1));
+            let cycles = (2 * half_bits * divisor * 100_000_000).div_ceil(115_200);
+            self.timeout = now.checked_add(cycles);
+        }
+    }
+
+    pub(super) fn wake_deadline(&self) -> Option<u64> {
+        self.timeout
+            .filter(|_| self.ier & 1 != 0 && self.mcr & 8 != 0)
+    }
+
+    #[inline]
+    pub(super) fn tick(&mut self, now: u64, pics: &mut Pics) {
+        if self.timeout.is_some_and(|due| now >= due) {
+            self.timeout = None;
+            self.timed_out = true;
+            self.signal(pics);
+        }
+    }
+
+    pub(super) fn receive(&mut self, byte: u8, now: u64, pics: &mut Pics) {
+        if self.rx.len() == if self.fifo { 16 } else { 1 } {
+            self.overrun = true;
+        } else {
+            self.rx.push_back(byte);
+            self.restart_timeout(now);
+        }
+        self.signal(pics);
+    }
+
+    #[cfg(test)]
+    fn byte(&mut self, port: u16, write: Option<u8>) -> Result<u8, Error> {
+        self.access(port, write, 0, &mut Pics::default())
+    }
+
+    pub(super) fn access(
+        &mut self,
+        port: u16,
+        write: Option<u8>,
+        now: u64,
+        pics: &mut Pics,
+    ) -> Result<u8, Error> {
         if !handles(port) {
             return Err(Error::Port(port));
         }
@@ -40,42 +125,55 @@ impl Serial {
         }
         if let Some(v) = write {
             match reg {
-                0 if self.mcr & 16 != 0 => self.loopback = Some(v),
+                0 if self.mcr & 16 != 0 => self.receive(v, now, pics),
                 0 if self.tx.len() < CAP => self.tx.push(v),
                 0 => self.dropped = self.dropped.saturating_add(1),
                 1 => self.ier = v & 15,
                 2 => {
-                    self.fifo = v & 1 != 0;
-                    if v & 2 != 0 {
-                        self.loopback = None;
+                    let enabled = v & 1 != 0;
+                    if self.fifo != enabled || v & 2 != 0 {
+                        self.rx.clear();
+                        self.overrun = false;
                     }
+                    self.fifo = enabled;
+                    self.trigger = if enabled {
+                        [1, 4, 8, 14][usize::from(v >> 6)]
+                    } else {
+                        1
+                    };
+                    self.restart_timeout(now);
                 }
                 3 => self.lcr = v,
                 4 => self.mcr = v & 31,
                 7 => self.scratch = v,
                 _ => {}
             }
+            self.signal(pics);
             return Ok(0);
         }
-        Ok(match reg {
-            0 => self.loopback.take().unwrap_or_default(),
-            1 => self.ier,
-            2 => {
-                if self.fifo {
-                    0xc1
-                } else {
-                    1
-                }
+        let value = match reg {
+            0 => {
+                let byte = self.rx.pop_front().unwrap_or_default();
+                self.restart_timeout(now);
+                byte
             }
+            1 => self.ier,
+            2 => self.cause() | if self.fifo { 0xc0 } else { 0 },
             3 => self.lcr,
             4 => self.mcr,
-            5 => 0x60 | u8::from(self.loopback.is_some()),
+            5 => {
+                let status = 0x60 | u8::from(!self.rx.is_empty()) | u8::from(self.overrun) << 1;
+                self.overrun = false;
+                status
+            }
             6 if self.mcr & 16 != 0 => {
                 ((self.mcr & 2) << 3) | ((self.mcr & 1) << 5) | ((self.mcr & 12) << 4)
             }
             6 => 0xb0,
             _ => self.scratch,
-        })
+        };
+        self.signal(pics);
+        Ok(value)
     }
 }
 

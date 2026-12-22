@@ -70,7 +70,12 @@ impl Machine {
         let a = self.frame.gpr[0];
         let value = write.then_some(a as u32 & width.mask());
         let data = if width == Width::Byte && super::serial::handles(port) {
-            u32::from(self.serial.byte(port, value.map(|b| b as u8))?)
+            u32::from(self.serial.access(
+                port,
+                value.map(|b| b as u8),
+                self.cycles,
+                &mut self.pics,
+            )?)
         } else if width == Width::Byte && super::pit::handles(port) {
             u32::from(self.pit.byte(port, value.map(|b| b as u8), self.cycles)?)
         } else if width == Width::Byte && super::pic::handles(port) {

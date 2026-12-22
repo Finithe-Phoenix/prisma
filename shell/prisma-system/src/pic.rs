@@ -125,10 +125,14 @@ impl Pics {
         }
     }
 
-    pub(super) fn can_wake(&self, timer_running: bool) -> bool {
-        self.primary
-            .request(self.cascade() | u8::from(timer_running))
-            .is_some()
+    pub(super) fn serial_edge(&mut self) {
+        if self.primary.init == Init::Ready {
+            self.primary.irr |= 1 << 4;
+        }
+    }
+
+    pub(super) fn can_wake(&self, possible: u8) -> bool {
+        self.primary.request(self.cascade() | possible).is_some()
     }
 
     pub(super) fn acknowledge(&mut self) -> Option<u8> {

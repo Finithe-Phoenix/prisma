@@ -326,3 +326,92 @@ fn int3_user_gate_checks_dpl_and_presence_before_committing_rip() {
         }
     }
 }
+
+#[test]
+fn com1_timeout_wakes_hlt_and_guest_reads_the_real_byte() {
+    use crate::io::Width;
+    let mut m = timer_image();
+    let mut t = Translator::for_dispatch();
+    // Extend the test IDT through vector 36. Keep IRQ0 masked even when
+    // its first edge precedes the receive timeout.
+    m.ram.write(0x2810, &591u16.to_le_bytes()).unwrap();
+    let idt = m.ram.read::<7>(ENTRY + 7).unwrap();
+    m.rip = ENTRY + 7;
+    system(&mut m, &idt).unwrap();
+    m.ram.write(IDT + 36 * 16, &gate(IRQ)).unwrap();
+    m.ram.write(IRQ, &[0xec, 0x48, 0xcf]).unwrap(); // in al,dx; iretq
+    m.rip = ENTRY + 22;
+    m.pics.byte(0x21, Some(0xef)).unwrap();
+    for (port, value) in [
+        (0x3fb, 0x83),
+        (0x3f8, 1),
+        (0x3f9, 0),
+        (0x3fb, 3),
+        (0x3fa, 0x81),
+        (0x3fc, 8),
+        (0x3f9, 1),
+    ] {
+        m.frame.gpr[0] = value;
+        m.port(port, Width::Byte, true).unwrap();
+    }
+    m.frame.gpr[prisma_runtime::executor::gpr::RDX] = 0x3f8;
+    assert_eq!(m.step(&mut t), Ok(Step::System)); // sti
+    m.serial.receive(b'P', m.cycles, &mut m.pics);
+    let wake = m.cycles + 34_723;
+    assert_eq!(m.step(&mut t), Ok(Step::System)); // hlt
+    assert!(m.control.halted && m.can_wake());
+    let resume = m.rip;
+    assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::Interrupt(36))));
+    assert_eq!((m.rip, m.cycles), (IRQ, wake));
+    assert_eq!(m.pics.byte(0x20, None), Ok(1));
+    m.port(0x3fa, Width::Byte, false).unwrap();
+    assert_eq!(m.frame.gpr[0] & 255, 0xcc);
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.frame.gpr[0] & 255, u64::from(b'P'));
+    m.pics.byte(0x20, Some(0x64)).unwrap();
+    assert_eq!(m.step(&mut t), Ok(Step::Returned));
+    assert_eq!(m.rip, resume);
+    assert!(!m.can_wake());
+}
+
+#[test]
+fn com1_fifo_priority_overrun_and_reset() {
+    use crate::io::Width;
+    let mut m = timer_image();
+    m.pics.byte(0x21, Some(0xef)).unwrap();
+    for (port, value) in [(0x3fa, 0xc1), (0x3fc, 8), (0x3f9, 5)] {
+        m.frame.gpr[0] = value;
+        m.port(port, Width::Byte, true).unwrap();
+    }
+    for i in 0..13 {
+        m.serial.receive(i, m.cycles, &mut m.pics);
+    }
+    assert_eq!(m.pics.acknowledge(), None);
+    m.serial.receive(13, m.cycles, &mut m.pics);
+    assert_eq!(m.pics.acknowledge(), Some(36));
+    m.pics.byte(0x20, Some(0x20)).unwrap();
+    for i in 14..17 {
+        m.serial.receive(i, m.cycles, &mut m.pics);
+    }
+    assert_eq!(m.pics.acknowledge(), None);
+    let mut read = |port| {
+        m.port(port, Width::Byte, false).unwrap();
+        m.frame.gpr[0] & 255
+    };
+    assert_eq!(read(0x3fa), 0xc6);
+    assert_eq!(read(0x3fd), 0x63);
+    assert_eq!(read(0x3fd), 0x61);
+    assert_eq!(read(0x3fa), 0xc4);
+    for i in 0..16 {
+        assert_eq!(read(0x3f8), i);
+    }
+    assert_eq!(read(0x3fd), 0x60);
+    assert_eq!(read(0x3fa), 0xc1);
+    assert_eq!(m.serial.wake_deadline(), None);
+    m.serial.receive(b'Q', m.cycles, &mut m.pics);
+    m.frame.gpr[0] = 0xc3;
+    m.port(0x3fa, Width::Byte, true).unwrap();
+    assert_eq!(m.serial.wake_deadline(), None);
+    m.port(0x3fd, Width::Byte, false).unwrap();
+    assert_eq!(m.frame.gpr[0] & 255, 0x60);
+}

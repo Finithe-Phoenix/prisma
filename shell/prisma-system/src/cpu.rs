@@ -521,15 +521,36 @@ impl Machine {
         })
     }
 
+    fn next_wake(&self) -> Option<u64> {
+        if !self.control.accepts_maskable(&self.frame) {
+            return None;
+        }
+        if self.pics.can_wake(0) {
+            return Some(self.cycles);
+        }
+        let timer =
+            (self.pit.deadline != u64::MAX && self.pics.can_wake(1)).then_some(self.pit.deadline);
+        let serial = self
+            .serial
+            .wake_deadline()
+            .filter(|_| self.pics.can_wake(1 << 4));
+        timer.into_iter().chain(serial).min()
+    }
+
     pub(super) fn can_wake(&self) -> bool {
-        self.control.accepts_maskable(&self.frame)
-            && self.pics.can_wake(self.pit.deadline != u64::MAX)
+        self.next_wake().is_some()
     }
 
     pub(super) fn step(&mut self, translator: &mut Translator) -> Result<Step> {
         if self.shutdown {
             return Err(Error::Shutdown);
         }
+        if self.control.halted {
+            if let Some(wake) = self.next_wake() {
+                self.cycles = self.cycles.max(wake);
+            }
+        }
+        self.serial.tick(self.cycles, &mut self.pics);
         if self.cycles >= self.pit.deadline && self.pit.deadline != u64::MAX {
             self.pit.advance_edge(self.cycles);
             self.pics.timer_edge();
@@ -540,15 +561,7 @@ impl Machine {
             }
         }
         if self.control.halted {
-            if !self.can_wake() {
-                return Err(Error::Control(Fault::Halted));
-            }
-            // No runnable vCPU. Advance virtual time to the next unmasked edge.
-            self.cycles = self.pit.deadline;
-            self.pit.advance_edge(self.cycles);
-            self.pics.timer_edge();
-            let vector = self.pics.acknowledge().ok_or(Error::Execution)?;
-            return self.raise(Event::Interrupt(vector));
+            return Err(Error::Control(Fault::Halted));
         }
         let result = self.retire(translator);
         if result.is_ok() {
