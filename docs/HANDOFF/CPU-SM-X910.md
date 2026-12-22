@@ -1,10 +1,88 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-22 de diciembre de 2026 · Avance parcial de F3-SYS-002 ·
+22 de diciembre de 2026 · Avance parcial de F3-SYS-002 y F3-SYS-003 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
-## Almacenamiento de bloques en Rust · paso 3.6 parcial
+## Disco del invitado · paso 3.6
+
+Se verificó el [controlador Rust](../../shell/prisma-system/src/virtio.rs)
+en la SM-X910 con el [programa de arranque](../../shell/prisma-system/examples/disk_boot.rs)
+fuera del APK. El perfil usa una vCPU, 96 MiB y el kernel amd64 de Parrot
+7.2.11+parrot7.1-amd64. El ramdisk de diagnóstico de 5 817 344 bytes en
+`0x5a73000` contiene BusyBox amd64 de Ubuntu y los cinco módulos del
+initrd de la ISO. No se inicia el entorno Live en esta prueba.
+
+Linux encontró la función 00:01.0, asignó BAR0 en 0xc000 a 0xc03f
+y activó virtio-pci. El módulo virtio_blk anunció una cola y 32 768
+sectores de 512 bytes. Ext4 montó /dev/vda en /mnt con escritura y diario
+ordenado. El primer proceso comprobó /proof.txt, creó /guest.txt, ejecutó
+sync y desmontó. Un proceso nuevo inició otra máquina sin restaurar RAM,
+leyó ambos archivos y desmontó el mismo volumen. El host detuvo cada
+traza al recibir la línea completa por COM1 y cerró el disco. El motivo
+interno `Cancelled` indica esta parada solicitada por el observador.
+El apagado ordenado del sistema corresponde al paso 3.7.
+
+| Sesión | Pasos | Huella de control | Segundos |
+| --- | --- | --- | --- |
+| PRISMA_DISK_WRITTEN | 4 503 896 064 | f5b2ebba36b75725 | 316,71 |
+| PRISMA_DISK_REOPENED | 4 503 961 600 | 2566a5e1ac89f5d3 | 319,80 |
+
+El primer binario ARM64 tuvo SHA-256
+`05557be77042fa8069043f8b6dd2f8ba5dd03b472d6caff990c33086cb2a9a75`.
+Tras corregir dos avisos de Clippy se usó
+`2321660e2fa2bc518e9bdacc8361ab495c92aea33a328b6597b12ad30b9ef853`.
+El volumen ext4 tras la escritura dio
+`6f48349720267a707bfe5974255c58bb3e8079164f70660b2a055037252b87e9`.
+Tras la recuperación dio
+`eb1002785dc29cbc16218ef69bbd1b5a8fc87a96c24e3cb060ce249f46da6b25`.
+El montaje modifica metadatos. En ambos casos se validaron los archivos
+por contenido y las cinco fases de e2fsck sin montar en el host.
+
+### Reproducción sobre un directorio temporal exclusivo
+
+Usar el kernel, initrd y BusyBox verificados. El
+[extractor](../../tools/android/parrot/tests/extract-disk-modules.sh)
+solo acepta el initrd identificado más abajo. Necesita GNU dd, cpio y xz
+en Ubuntu. Compilar en serie con el NDK del proyecto.
+
+```bash
+work=$(mktemp -d)
+bash tools/android/parrot/tests/extract-disk-modules.sh "$initrd" "$work/modules"
+bash tools/android/parrot/tests/make-block-lab.sh "$work/disk"
+scripts/prisma-local-run.sh disk-boot cargo +stable build --locked --offline \
+  --manifest-path shell/Cargo.toml -p prisma-system --release \
+  --target aarch64-linux-android --example block_lab --example disk_boot
+```
+
+En una carpeta nueva de modo 0700 en /data/local/tmp, transferir los dos
+ejecutables ARM64, los cinco archivos .ko, source.ext4, vmlinuz y busybox.
+Verificar SHA-256 y dar modo 0700 solo a los dos ejecutables del host.
+Ejecutar los siguientes comandos en esa carpeta en la tableta.
+
+```sh
+./block_lab import .
+./disk_boot write .
+./disk_boot reopen .
+```
+
+Después de cada ejecución recuperar prisma-guest.disk en una ruta local
+nueva, comprobar el hash de transferencia y verificar en WSL.
+
+```bash
+tail -c +513 "$disk" > "$work/check.ext4"
+e2fsck -fn "$work/check.ext4"
+debugfs -R 'cat /proof.txt' "$work/check.ext4" | cmp "$work/disk/root/proof.txt" -
+debugfs -R 'cat /guest.txt' "$work/check.ext4" | cmp <(printf 'Prisma amd64 persisted\n') -
+```
+
+En WSL pasaron 318 pruebas de prisma-system, las mismas 318 con ASan
+y detección de fugas y 1 181 pruebas del core con 7 674 aserciones
+sin la familia signal_handler. En la SM-X910 pasaron 298 pruebas
+del binario de pruebas ARM64, sin los casos verified_lab_image que
+dependen de rutas de laboratorio. La consola 0.80 no recibió cambios.
+
+## Ensayo previo de almacenamiento de bloques en Rust
 
 El [módulo de sectores](../../shell/prisma-system/src/block.rs)
 de `f40d090e` se probó en Ubuntu 22.04 y en Android ARM64 en la SM-X910.
@@ -51,18 +129,13 @@ En Android se utilizó el mismo ejemplo con el destino
 `aarch64-linux-android` en release y una carpeta de prueba exclusiva
 del usuario shell en `/data/local/tmp`. El directorio privado de la
 aplicación, la ISO y los datos ARM64 quedaron fuera de la prueba.
-No se montó ext4 en el invitado. Falta proporcionar VirtIO al kernel,
-montar el disco, modificar un archivo desde Linux y volver a leerlo
-tras desmontar, cerrar e iniciar una máquina nueva.
+Este ensayo inicial solo verificaba el archivo desde Android. La prueba
+del paso 3.6 descrita arriba cubre el montaje y la lectura desde Linux.
 
 El kernel y los módulos virtio_blk, virtio_mmio, ext4, crc16,
 mbcache y jbd2 de la ISO comparten la versión 7.2.11+parrot7.1-amd64.
 `virtio_blk` no declaró dependencias de otros módulos y `virtio_mmio`
-no anunció el parámetro device en los metadatos examinados. Para la
-siguiente prueba se propone enumerar el dispositivo por PCI, comprobar
-que Linux asigne sus recursos y verificar que virtio_pci lo reconozca
-antes de cargar virtio_blk. La negociación y la entrega de interrupciones
-quedan pendientes.
+no anunció el parámetro device en los metadatos examinados. Por ello se eligió PCI para el paso 3.6.
 
 En Android la primera ejecución se detuvo al preparar un enlace
 duro porque el usuario shell recibió EACCES. Esa prueba se conserva en
@@ -247,11 +320,7 @@ incluso para alojar ese initrd sin extraer.
 ramdisk contiene virtio_blk.ko.xz, virtio_mmio.ko.xz, ext4.ko.xz,
 squashfs.ko.xz y loop.ko.xz. Según `modules.dep`, ext4 necesita crc16,
 mbcache y jbd2. La copia de laboratorio se mantiene fuera de Git.
-Para 3.6 hay que exponer un transporte al kernel, instalar en el
-ramdisk de prueba los módulos necesarios de la misma versión,
-montar un disco privado de prueba, sincronizar, desmontar y comprobar
-los datos tras reiniciar. El inventario por sí solo no verifica
-ninguno de estos pasos.
+El ensayo de 3.6 usa este inventario para construir el ramdisk reducido.
 
 ## Consola interactiva y reinicio de la máquina · APK 0.79-lab
 

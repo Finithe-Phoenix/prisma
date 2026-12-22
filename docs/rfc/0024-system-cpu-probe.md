@@ -1708,5 +1708,32 @@ los usuarios de esta interfaz, sin impedir la modificación por otros
 programas con acceso al archivo.
 
 El [ensayo ext4](../HANDOFF/CPU-SM-X910.md) comprueba la reapertura por
-un proceso distinto. Falta enlazar el transporte VirtIO, ofrecer el disco
-al kernel y comprobar la persistencia tras el montaje y el reinicio reales.
+un proceso distinto. La prueba con el transporte se detalla a continuación.
+
+### Transporte de bloque PCI en Rust · paso 3.6
+
+El [perfil de prueba](../../shell/prisma-system/src/linux/disk_lab.rs)
+conecta un disco por máquina. Presenta un puente sintético y una
+función PCI 1af4:1001 con subsistema 2, BAR de E/S de 64 bytes e INTA
+en IRQ11. Se admite la interfaz heredada de VirtIO y una cola dividida
+de 128 entradas. El controlador anuncia SEG_MAX de 126, FLUSH y RO
+solo para medios de lectura. Admite IN, OUT, GET_ID de 20 bytes y FLUSH.
+El perfil normal conserva el bus vacío. No hay DMA a punteros del host.
+
+La vCPU se detiene durante cada notificación y no hay otros productores.
+El [dispositivo](../../shell/prisma-system/src/virtio.rs) usa un PFN
+de 4 KiB y comprueba el anillo completo al registrarlo. Antes de procesar
+cada petición comprueba la cadena directa, las direcciones físicas,
+los solapamientos con la cola y entre segmentos, la dirección de los
+datos y el límite de 1 MiB. Exige una cabecera separada de 16 bytes
+y un estado escribible de un byte. Una cadena inválida detiene la
+prueba. Una petición fuera del disco recibe IOERR y una operación
+desconocida recibe UNSUPP. Se actualizan los datos y el estado antes
+de publicar el índice usado. El registro ISR se limpia al leerlo.
+La interrupción se entrega por el PIC secundario y la cascada de IRQ2.
+
+Es una prueba de una sola máquina sin MSI-X, indirectos, EVENT_IDX,
+colas empaquetadas ni acceso concurrente a RAM. No se admite reiniciar
+una cola con trabajo pendiente. El cierre propaga errores de flush.
+La [evidencia física](../HANDOFF/CPU-SM-X910.md) distingue la reapertura
+con un proceso nuevo del apagado del sistema y del arranque Live.

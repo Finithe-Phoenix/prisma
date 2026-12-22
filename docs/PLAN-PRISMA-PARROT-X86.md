@@ -24,8 +24,9 @@ El proceso inicial imprimió su PID por COM1. La consola respondió a órdenes d
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
 En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
 memoria compartida y copia en escritura con Prisma Core en la SM-X910.
-El almacenamiento Rust recuperó una imagen ext4 completa entre dos
-procesos en Android. Sigue pendiente montarla desde el kernel invitado.
+El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
+Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
+SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
 Falta arrancar mediante el cargador de la ISO.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -247,7 +248,7 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
-- [x] Definir [contratos de VirtIO](rfc/0024-system-cpu-probe.md) para bloque, red, entrada y GPU. Falta implementarlos.
+- [x] Definir [contratos de VirtIO](rfc/0024-system-cpu-probe.md) para bloque, red, entrada y GPU. Bloque verificado en el perfil PCI de laboratorio.
 - [x] Cancelar una prueba extensa desde el APK, comprobar que termina
   el hilo y repetir la prueba corta en el mismo proceso en la tableta.
 - [ ] Verificar el reinicio del invitado y la liberación de memoria,
@@ -268,7 +269,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.3 | Verificado en 0.77 con initramfs de diagnóstico y `PID=1` por COM1 |
 | 3.4 | Verificado en 0.78 con órdenes y respuestas de BusyBox amd64 por COM1 |
 | 3.5 | Verificado en 0.80 con fork, SIGTERM, SIGKILL, wait4, memoria compartida y copia en escritura |
-| 3.6 | Parcial. El almacenamiento conserva ext4 al reabrir el archivo en Android. Falta montarlo en el invitado y recuperar un archivo tras reiniciar. |
+| 3.6 | Verificado en la SM-X910. Linux montó ext4 por VirtIO, escribió y desmontó. Un segundo arranque recuperó ambos archivos. |
 | 3.7 | systemd inicializa servicios y permite un apagado ordenado |
 | 3.8 | Debian amd64 mínimo ejecuta programas y gestiona archivos |
 | 3.9 | Kernel e initramfs oficiales de Parrot arrancan directamente |

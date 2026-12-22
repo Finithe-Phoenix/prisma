@@ -46,11 +46,12 @@ en la consola serie. La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
 En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
 memoria compartida y copia en escritura con Prisma Core en la SM-X910.
-El almacenamiento Rust recuperó una imagen ext4 completa entre dos
-procesos en Android. Sigue pendiente montarla desde el kernel invitado.
+El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
+Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
+SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
 Falta arrancar mediante el cargador de la ISO.
 Superó la modificación de código de una llamada y la consulta PCI temprana
-sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
+sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
 operaciones de memoria con LOCK para una vCPU. Falta arrancar
 desde el cargador de la ISO.

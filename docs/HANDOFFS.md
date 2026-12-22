@@ -1,14 +1,15 @@
 # Continuidad de tareas parciales
 
-## F3-SYS-002 · Procesos y señales amd64 · 22 de diciembre de 2026
+## F3-SYS-002 y F3-SYS-003 · Procesos y almacenamiento · 22 de diciembre de 2026
 
 La [prueba física](HANDOFF/CPU-SM-X910.md) confirmó `PID=1` en el
 puerto serie de la SM-X910. La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
 En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
 memoria compartida y copia en escritura con Prisma Core en la SM-X910.
-El almacenamiento Rust recuperó una imagen ext4 completa entre dos
-procesos en Android. Sigue pendiente montarla desde el kernel invitado.
+El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
+Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
+SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
 Falta arrancar mediante el cargador de la ISO.
 
 ## F3-SYS-002 · Comparación de cadenas y vista de COM1 · 22 de diciembre de 2026

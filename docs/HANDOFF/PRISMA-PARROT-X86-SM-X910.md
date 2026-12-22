@@ -2,9 +2,10 @@
 
 ## Almacenamiento · F3-SYS-003 en curso
 
-El almacenamiento Rust recuperó una imagen ext4 completa entre dos
-procesos en Android. Sigue pendiente montarla desde el kernel invitado.
-Reanudar el paso 3.6 desde la [prueba del disco](CPU-SM-X910.md)
+El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
+Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
+SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
+Reanudar el paso 3.7 con systemd amd64 desde la [prueba del disco](CPU-SM-X910.md)
 y la [interfaz de bloques](../rfc/0024-system-cpu-probe.md). Conservar
 el perfil de diagnóstico con el bus vacío y la traza verificada.
 
