@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [primera prueba de CPU](HANDOFF/CPU-SM-X910.md) ejecuta tres bloques JIT.
+La [prueba de CPU 0.11](HANDOFF/CPU-SM-X910.md) verifica eventos y llamadas rápidas en Rust.
 El arranque del kernel por Prisma sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -93,11 +93,14 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   enteros, x87, SSE, AVX, AVX2 y operaciones atómicas. Exponer en CPUID solo
   las capacidades implementadas. Reproducir los diagnósticos de banderas
   guardados antes de decidir qué corregir.
+- [x] Probar en la SM-X910 el subconjunto de modo largo para LGDT, LIDT,
+  LTR, HLT con reanudación, cambio de pila, protección de CR2 e IRETQ.
+  Verificar RDMSR, WRMSR, SWAPGS, SYSCALL y SYSRETQ en el diagnóstico.
 - [ ] Ampliar el modelo de estado con registros de control y de segmento,
   MSR, tablas de descriptores, niveles de privilegio, cambios de modo,
   interrupciones, excepciones precisas y retorno al contexto interrumpido.
-- [ ] Probar CPUID, HLT y reanudación, CLI/STI, RDMSR/WRMSR, LGDT/LIDT,
-  INVLPG, IRETQ, SYSCALL/SYSRET y accesos inválidos. Mantener las
+- [ ] Probar CPUID e INVLPG y ampliar la cobertura de accesos inválidos
+  y codificaciones de sistema más allá de las imágenes integradas. Mantener las
   restricciones del modo usuario. Validar el orden de memoria antes de SMP.
 - [x] Elegir una única ruta de CPU para el APK y demostrar que el código de
   diagnóstico x86 pasa por ella. Comparar registros, memoria y excepciones

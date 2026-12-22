@@ -2,10 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.9-lab en la tablet incluye la [prueba de CPU](CPU-SM-X910.md).
-Se completaron tres ciclos con el traductor Rust de Prisma y controles de
-privilegio. El programa es fijo y no tiene memoria de invitado. Reanudar la
-fase 1 antes de introducir un kernel. El escritorio ARM64 con PRoot conserva
+El APK 0.11-lab en la tableta incluye la [prueba de CPU](CPU-SM-X910.md).
+Pasaron tres ciclos con interrupción, cambio de pila y de privilegio,
+IRETQ, SWAPGS y llamadas rápidas de invitado. Son programas integrados
+en Rust con RAM de prueba acotada. Faltan paginación y kernel.
+Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
 con copia local y respaldo en la rama de archivo. Quedan dos archivos previos
 del diagnóstico de banderas en WSL. No incluirlos en commits ajenos.

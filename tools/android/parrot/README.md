@@ -16,7 +16,9 @@ y el [RFC de dependencias](../../../docs/rfc/0023-parrot-arm64-companion.md).
 
 En la cabecera, **CPU x86-64** ejecuta un programa fijo con el JIT ARM64 de
 Prisma y una CPU de prueba. Se puede ejecutar con el escritorio cerrado.
-El diálogo muestra los pasos y los controles negativos. No ejecuta la ISO.
+El diálogo muestra controles negativos, la reanudación de HLT, la protección
+de CR2 y el retorno de una llamada al servicio invitado. Son ejemplos
+integrados en Rust con memoria acotada. No ejecutan la ISO.
 Consultar el [diseño](../../../docs/rfc/0024-system-cpu-probe.md) y la
 [prueba en SM-X910](../../../docs/HANDOFF/CPU-SM-X910.md).
 

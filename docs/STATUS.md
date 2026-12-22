@@ -11,9 +11,10 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.9 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó un programa
-x86-64 de prueba en la SM-X910, con tres bloques JIT y cinco instrucciones
-de control interpretadas por Prisma. La fase de CPU continúa abierta.
+El [APK 0.11 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó tres ciclos
+en la SM-X910. El motor Rust combina JIT de registros y control interpretado
+para probar interrupciones, excepciones, retorno y llamadas rápidas sobre
+RAM acotada. La fase de CPU continúa abierta.
 
 ## Inventario anterior
 

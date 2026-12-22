@@ -6,6 +6,8 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
 
 [Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)
 
+- Preferir Rust para los cambios de Prisma siempre que sea viable. Mantener
+  la integración de plataforma necesaria y validar el código en el destino.
 - Objetivo de Danny en la SM-X910. Arrancar ParrotOS amd64 desde la ISO
   oficial con Prisma Core como motor de CPU de una sola máquina invitada.
   Primer hito interactivo, terminal y kernel Linux x86-64 ejecutados por Prisma.
