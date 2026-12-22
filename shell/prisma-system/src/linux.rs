@@ -14,7 +14,7 @@ const RAM: usize = 96 << 20;
 const PARAMS: u64 = 0x10000;
 const CMDLINE: u64 = 0x20000;
 const GDT: u64 = 0x5000;
-const LIMIT: usize = 65536;
+const LIMIT: usize = 1_048_576;
 const CMD: &[u8] = b"console=ttyS0 earlyprintk=serial nokaslr\0";
 
 type Result<T> = std::result::Result<T, Error>;
@@ -133,11 +133,14 @@ struct Report {
     moved: Option<u64>,
     jit: usize,
     hits: u64,
+    decoded: u64,
     entry: u64,
     last: u64,
     pc: u64,
     op: [u8; 4],
     reason: Error,
+    serial: String,
+    dropped: usize,
 }
 
 fn trace(mut m: Machine) -> Report {
@@ -168,11 +171,8 @@ fn trace(mut m: Machine) -> Report {
         }
         steps += 1;
         #[cfg(test)]
-        if steps.is_power_of_two() && steps >= 512 {
-            println!(
-                "checkpoint {steps} pc={pc:x} path={path:016x} regs={:x?}",
-                &m.frame.gpr[..8]
-            );
+        if steps == 65536 && m.interpret_only {
+            assert_eq!(path, 0xf033_b3c4_e965_cd86);
         }
         last = pc;
     };
@@ -182,11 +182,14 @@ fn trace(mut m: Machine) -> Report {
         steps,
         jit,
         hits: m.cache.hits,
+        decoded: m.decoded.hits,
         entry,
         last,
         pc: m.rip,
         op: m.fetch(m.rip).unwrap_or_default(),
         reason,
+        serial: String::from_utf8_lossy(&m.serial.tx).into_owned(),
+        dropped: m.serial.dropped,
     }
 }
 
@@ -196,7 +199,13 @@ pub fn diagnostic(image: &[u8]) -> String {
         Err(e) => return format!("Kernel rechazado · {e:?}"),
     };
     let r = trace(m);
-    format!("Parrot 7.5 · amd64 · kernel 7.2.11\nEntrada directa {:#x} · 96 MiB\nInstrucciones {} · JIT {} · aciertos {}\nFuera de la imagen inicial {:#x}\nTraza {:016x}\nÚltima {:#x}\nDetenido en {:#x} · {:02x?} · {:?}\nSin initrd ni disco. Arranque incompleto.",r.entry,r.steps,r.jit,r.hits,r.moved.unwrap_or_default(),r.path,r.last,r.pc,r.op,r.reason)
+    let reason = match r.reason {
+        Error::Unsupported => "Instrucción pendiente".to_string(),
+        Error::Limit if r.steps >= LIMIT => "Límite de instrucciones".to_string(),
+        Error::Port(port) => format!("Puerto pendiente {port:#x}"),
+        other => format!("{other:?}"),
+    };
+    format!("Parrot 7.5 · amd64 · kernel 7.2.11\nEntrada directa {:#x} · 96 MiB\nInstrucciones {} · JIT {} · aciertos {}\nIR reutilizado {} · Primer salto fuera {:#x}\nTraza {:016x}\nÚltima {:#x}\nDetenido en {:#x} · {:02x?} · {}\nSin initrd ni disco. Arranque incompleto.\nCOM1 · {} bytes omitidos\n{}",r.entry,r.steps,r.jit,r.hits,r.decoded,r.moved.unwrap_or_default(),r.path,r.last,r.pc,r.op,reason,r.dropped,r.serial)
 }
 
 #[cfg(test)]
@@ -233,7 +242,11 @@ mod tests {
         m.interpret_only = true;
         let r = trace(m);
         println!("HOST IR {r:?}");
-        assert!(r.steps > 30, "{r:?}");
+        assert!(r.steps > 500_000, "{r:?}");
+        assert_eq!(r.moved, Some(0x4da4bc0));
+        assert_eq!(r.dropped, 0);
+        assert!(r.serial.contains("KASLR disabled"));
+        assert_eq!(r.jit, 0);
         image[0x5200] ^= 1;
         assert!(matches!(load(&image), Err(Error::Image)));
         for index in [0x1f4, 0x206, 0x211, 0x230, 0x234, 0x236, 0x258, 0x260] {

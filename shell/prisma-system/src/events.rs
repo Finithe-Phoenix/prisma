@@ -13,8 +13,10 @@ const TF: u64 = 1 << 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error {
     Address,
+    Divide,
     Shutdown,
     Image,
+    Port(u16),
     PageFault(u32),
     Limit,
     Descriptor,
@@ -107,6 +109,7 @@ impl Table {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     DoubleFault,
+    DivideError,
     Interrupt(u8),
     GeneralProtection(u32),
     PageFault(u32),
@@ -115,7 +118,9 @@ pub(super) enum Event {
 #[derive(Default)]
 pub(super) struct Machine {
     pub(super) ram: Ram,
+    pub(super) serial: super::serial::Serial,
     pub(super) cache: super::jit::Cache,
+    pub(super) decoded: super::scalar::DecodeCache,
     pub(super) shutdown: bool,
     pub(super) frame: CpuStateFrame,
     pub(super) control: Control,
@@ -307,6 +312,7 @@ impl Machine {
         }
         let (vector, error) = match event {
             Event::DoubleFault => (8, Some(0)),
+            Event::DivideError => (0, None),
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
             Event::Interrupt(_) => return Err(Error::Masked),
             Event::GeneralProtection(code) => (13, Some(code)),
@@ -343,7 +349,12 @@ impl Machine {
             old_rsp
         };
         // The saved flags for a fault set RF. The handler starts with RF clear.
-        let saved = self.frame.rflags | if error.is_some() { RF } else { 0 };
+        let saved = self.frame.rflags
+            | if !matches!(event, Event::Interrupt(_)) {
+                RF
+            } else {
+                0
+            };
         let words = [
             u64::from(error.unwrap_or_default()),
             self.rip,

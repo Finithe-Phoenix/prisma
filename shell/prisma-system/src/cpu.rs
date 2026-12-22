@@ -27,7 +27,23 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             _ => return Err(Error::Unsupported),
         }
     }
+    if long {
+        if let Some(len) = super::scalar::register_op(m, code)? {
+            m.control.after_ordinary();
+            m.frame.rflags &= !(1 << 16);
+            m.rip = pc.wrapping_add(len);
+            return Ok(());
+        }
+    }
     let len = match code {
+        [op @ (0xec | 0xee), ..] => {
+            m.port(m.frame.gpr[2] as u16, *op == 0xee)?;
+            1
+        }
+        [op @ (0xe4 | 0xe6), port, ..] => {
+            m.port((*port).into(), *op == 0xe6)?;
+            2
+        }
         [0x9d, ..] if long => {
             m.privileged()?;
             let f = u64::from_le_bytes(m.load(rsp, 0)?);
@@ -36,14 +52,6 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.frame.cf = m.frame.rflags & 1;
             m.frame.gpr[RSP] = rsp.wrapping_add(8);
             1
-        }
-        [0xc1, mr @ 0xe0..=0xff, n, ..] if long => {
-            super::scalar::shift32(m, usize::from(mr & 7), (mr >> 3) & 7, *n)?;
-            3
-        }
-        [15, cc @ 0x90..=0x9f, mr @ 0xc0..=0xc7, ..] if long => {
-            super::scalar::setcc(m, *cc, *mr);
-            3
         }
         [0xf3, ..] if long => return super::scalar::repeat(m),
         [0xfc | 0xfd, ..] if long => {
@@ -61,11 +69,6 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         [15, 1, mr @ (0x10 | 0x18), ..] if long => {
             m.load_table(m.frame.gpr[0], *mr == 0x18)?;
             3
-        }
-        [0x48, 0xc1, mr @ 0xe0..=0xff, n, ..] if long => {
-            let reg = usize::from(mr & 7);
-            super::scalar::shift(m, reg, (mr >> 3) & 7, *n)?;
-            4
         }
         [op @ (0xe2 | 0xeb), rel, ..] => {
             let next = pc.wrapping_add(2);
@@ -163,10 +166,12 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
-            [15, 0 | 1 | 0x20 | 0x22 | 0x90..=0x9f, ..] => 3,
-            [15 | 0xe2 | 0xeb, ..] => 2,
-            [0x83 | 0xc1, ..] => 3,
-            [0x8e, ..] => 2,
+            [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xa3 | 0xaf | 0xbc | 0xbd, ..] => {
+                3
+            }
+            [15 | 0xe2 | 0xe4 | 0xe6 | 0xeb, ..] => 2,
+            [0x83 | 0xc0 | 0xc1, ..] => 3,
+            [0x11 | 0x13 | 0x19 | 0x1b | 0x8e | 0xd0..=0xd3 | 0xf7, ..] => 2,
             [0xb8..=0xba, ..] => 5,
             [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
             _ => 1,
@@ -227,15 +232,18 @@ impl Machine {
                     event = match (event, err) {
                         (Event::DoubleFault, _) => {
                             self.cache.clear();
+                            self.decoded = Default::default();
                             self.shutdown = true;
                             return Err(Error::Shutdown);
                         }
-                        (Event::GeneralProtection(_), Error::PageFault(code)) => {
-                            Event::PageFault(code)
-                        }
-                        (Event::GeneralProtection(_) | Event::PageFault(_), _) => {
-                            Event::DoubleFault
-                        }
+                        (
+                            Event::DivideError | Event::GeneralProtection(_),
+                            Error::PageFault(code),
+                        ) => Event::PageFault(code),
+                        (
+                            Event::DivideError | Event::GeneralProtection(_) | Event::PageFault(_),
+                            _,
+                        ) => Event::DoubleFault,
                         (Event::Interrupt(_), Error::PageFault(code)) => Event::PageFault(code),
                         _ => return Err(err),
                     };
@@ -280,6 +288,7 @@ impl Machine {
             return Err(Error::Control(Fault::Halted));
         }
         match self.retire(translator) {
+            Err(Error::Divide) => self.raise(Event::DivideError),
             Err(Error::PageFault(code)) => self.raise(Event::PageFault(code)),
             Err(Error::Control(Fault::Protection) | Error::Privilege) => {
                 self.raise(Event::GeneralProtection(0))

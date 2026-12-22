@@ -202,3 +202,32 @@ instrucción. Permite contrastar dos recorridos del mismo motor. No acredita
 toda la memoria, las banderas, la semántica de cada instrucción ni el
 arranque del sistema. El informe muestra el último RIP completado, el de
 detención y la causa. No avanzar el RIP al encontrar un opcode desconocido.
+
+### Caché de decodificación y puerto serie en 0.16
+
+Para una vCPU se conservan 32 instrucciones de IR de modo largo. Se
+comparan RIP y los bytes completos tras comprobar el permiso de ejecución
+de cada byte. El contenido se vuelve a decodificar en la primera
+diferencia. El coste de reservar, traducir y sellar bloques de código ARM64
+se contabiliza por separado. El despacho actualizado admite, entre otros,
+CMOV con memoria, desplazamientos variables, ADC, SBB, IMUL y DIV e IDIV
+de registros. El fallo de división guarda la dirección de reintento
+sin código de error. La prueba de host mantiene la huella a 65 536 pasos
+del ensayo 0.15.
+
+El [puerto serie](../../shell/prisma-system/src/serial.rs) implementa el
+subconjunto de COM1 por sondeo, en 0x3f8 a 0x3ff. La vCPU posee sus
+registros, divisor, estado y salida. Las escrituras de configuración del
+divisor y de bucle local jamás entran en la salida. Se guardan los
+primeros 4 KiB transmitidos y se cuentan los bytes descartados. El puerto
+no se conecta al hardware del host. Se devuelve un error explícito por
+puertos desconocidos. Este modelo carece de IRQ, temporización y entrada
+interactiva.
+
+La línea de órdenes de laboratorio usa `console=ttyS0 earlyprintk=serial
+nokaslr`. La opción final se eligió para repetir direcciones en una prueba
+acotada, sin disco ni red y con una única imagen. No propagarla a la
+configuración de uso normal. La traza se detiene al detectar una
+instrucción pendiente o un límite de 1 048 576 instrucciones. El contador
+de REP representa una instrucción por repetición completa, no una por
+elemento. Cada REP tiene además un límite de 4 194 304 elementos.

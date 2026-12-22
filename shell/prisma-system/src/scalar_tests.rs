@@ -124,3 +124,186 @@ fn register_jit_never_accepts_memory_control_or_trailing_bytes() {
     }
     assert!(crate::scalar::jit_safe(&[0x31, 0xc0], ENTRY));
 }
+
+#[test]
+fn scalar_cache_refetches_code_and_permissions() {
+    let mut m = raw(&[0x8b, 0x06]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[6] = 0xc000;
+    for _ in 0..2 {
+        m.rip = ENTRY;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[0], 41);
+    }
+    assert_eq!(m.decoded.hits, 1);
+    m.rip = ENTRY;
+    m.ram.write(ENTRY, &[0x8b, 0x0e]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[1], m.decoded.hits), (41, 1));
+    m.rip = ENTRY;
+    m.control.paging.set_nxe(true);
+    m.ram
+        .write(0xb010, &((1u64 << 63) | 0x2007).to_le_bytes())
+        .unwrap();
+    m.control.paging.flush();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(17))
+    );
+    assert_eq!(m.rip, ENTRY);
+}
+
+#[test]
+fn count_from_cl_and_condition_codes_use_full_register_indices() {
+    let mut m = raw(&[
+        0x49, 0xd3, 0xe8, 0x4d, 0x0f, 0x42, 0xf8, 0x45, 0x0f, 0x43, 0xf0,
+    ]);
+    m.frame.gpr[1] = 65;
+    m.frame.gpr[8] = 0x8000_0000_0000_0001;
+    m.frame.gpr[14] = u64::MAX;
+    let mut t = Translator::for_dispatch();
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.frame.gpr[15], 1 << 62);
+    assert_eq!(m.frame.gpr[14], 0xffff_ffff);
+    assert_eq!((m.frame.cf, m.frame.rflags & 0x801), (1, 0x801));
+    assert_eq!(m.rip, ENTRY + 11);
+}
+
+#[test]
+fn setcc_byte_registers_change_with_rex() {
+    let mut m = raw(&[
+        0x0f, 0x97, 0xc6, 0x40, 0x0f, 0x97, 0xc6, 0x41, 0x0f, 0x97, 0xc6,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[6] = 0xabba;
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(
+        (m.frame.gpr[2], m.frame.gpr[6], m.frame.gpr[14]),
+        (256, 0xab01, 1)
+    );
+}
+
+#[test]
+fn carry_and_borrow_respect_operand_size_and_overflow() {
+    let mut m = raw(&[]);
+    m.frame.gpr[0] = 0x8000_0000;
+    m.frame.rflags = 3;
+    system(&mut m, &[0x19, 0xc0]).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.rflags & 0x8d5, m.frame.cf),
+        (0xffff_ffff, 0x95, 1)
+    );
+    m.frame.gpr[1] = 0;
+    system(&mut m, &[0x11, 0xc8]).unwrap();
+    assert_eq!((m.frame.gpr[0], m.frame.rflags & 0x8d5), (0, 0x55));
+    m.frame.gpr[8] = 0x7fff_ffff_ffff_ffff;
+    system(&mut m, &[0x4c, 0x13, 0xc0]).unwrap();
+    assert_eq!((m.frame.gpr[8], m.frame.rflags & 0x8d5), (1 << 63, 0x894));
+}
+
+#[test]
+fn register_divide_checks_overflow_before_commit() {
+    let mut m = raw(&[]);
+    for (bits, divisor, high, low) in [
+        (32, 0, 0, 1),
+        (32, 1, 0xffff_ffff, 0x8000_0000),
+        (64, 0, 0, 1),
+        (64, 1, u64::MAX, 1 << 63),
+    ] {
+        m.frame.gpr[0] = low;
+        m.frame.gpr[1] = divisor;
+        m.frame.gpr[2] = high;
+        let bytes = if bits == 64 {
+            &[0x48, 0xf7, 0xf9][..]
+        } else {
+            &[0xf7, 0xf9][..]
+        };
+        let before = m.frame.gpr;
+        if divisor == 0 {
+            assert_eq!(system(&mut m, bytes), Err(Error::Divide));
+        } else {
+            m.frame.gpr[1] = u64::MAX;
+            assert_eq!(system(&mut m, bytes), Err(Error::Divide));
+            m.frame.gpr[1] = divisor;
+        }
+        assert_eq!((m.rip, m.frame.gpr), (ENTRY, before));
+    }
+    m.frame.gpr[0] = (-11i64) as u64;
+    m.frame.gpr[2] = u64::MAX;
+    m.frame.gpr[1] = 3;
+    system(&mut m, &[0xf7, 0xf9]).unwrap();
+    assert_eq!((m.frame.gpr[0], m.frame.gpr[2]), (0xffff_fffd, 0xffff_fffe));
+    m.frame.gpr[2] = 1;
+    assert_eq!(system(&mut m, &[0x48, 0xf7, 0xf2]), Err(Error::Divide));
+}
+
+#[test]
+fn divide_error_saves_pc_with_rf_and_without_error_code() {
+    let mut m = raw(&[0xf7, 0xf1]);
+    m.load_table(0x2800, false).unwrap();
+    m.load_table(0x2810, true).unwrap();
+    m.ram.write(IDT, &gate(GP)).unwrap();
+    let mut t = Translator::for_dispatch();
+    assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::DivideError)));
+    assert_eq!(m.frame.gpr[RSP], RETURN - 40);
+    assert_eq!(m.ram.word(RETURN - 40), Ok(ENTRY));
+    assert_eq!(m.ram.word(RETURN - 24).unwrap() & (1 << 16), 1 << 16);
+    m.iretq().unwrap();
+    assert_eq!(m.rip, ENTRY);
+}
+
+#[test]
+fn high_bytes_low_bytes_and_signed_mul_overflow() {
+    let mut m = raw(&[0x40, 0xc0, 0xef, 6, 0xc0, 0xef, 6]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[7] = 0x80c0;
+    m.frame.gpr[3] = 0x80c0;
+    m.step(&mut t).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[7], m.frame.gpr[3]), (0x8003, 0x02c0));
+    m.frame.gpr[0] = i64::MAX as u64;
+    m.frame.gpr[7] = 2;
+    system(&mut m, &[0x48, 0x0f, 0xaf, 0xc7]).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.rflags & 0x801),
+        (u64::MAX - 1, 0x801)
+    );
+    m.frame.gpr[7] = 64;
+    system(&mut m, &[0x48, 15, 0xa3, 0xf8]).unwrap();
+    assert_eq!(m.frame.cf, 0);
+}
+
+#[test]
+fn cmov_reads_even_if_false_and_uses_rip_after_modrm() {
+    let mut m = raw(&[0x48, 15, 0x44, 5, 0xf8, 0xdf, 0, 0]);
+    let mut t = Translator::for_dispatch();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.rip, m.control.cr2), (ENTRY, 0x10000));
+    m.ram.write(PTE, &0xc003u64.to_le_bytes()).unwrap();
+    m.frame.rflags |= 64;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 41);
+}
+
+#[test]
+fn bit_scan_uses_rex_width_and_zero_flag() {
+    let mut m = raw(&[
+        0x41, 0x0f, 0xbd, 0xc0, 0x49, 0x0f, 0xbc, 0xc0, 0x49, 0x0f, 0xbd, 0xc0,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[8] = 1 << 40;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.rflags & 64, 64);
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[0], m.frame.rflags & 64), (40, 0));
+    m.frame.gpr[8] |= 1 << 60;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 60);
+}

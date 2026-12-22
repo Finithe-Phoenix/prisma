@@ -10,6 +10,7 @@ pub mod linux;
 mod mmu;
 mod scalar;
 mod scenario;
+mod serial;
 use control::{Control, Fault};
 use prisma_runtime::executor::{execute_block, CpuStateFrame, EXIT_NORMAL};
 use prisma_translator::Translator;

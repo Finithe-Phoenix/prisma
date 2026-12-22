@@ -113,6 +113,7 @@ fn supported(code: &[u8]) -> bool {
         | 0x35
         | 0x38..=0x3d
         | 0x50..=0x5f
+        | 0x63
         | 0x68
         | 0x6a
         | 0x70..=0x7f
@@ -121,6 +122,8 @@ fn supported(code: &[u8]) -> bool {
         | 0x88..=0x8b
         | 0x8d
         | 0x90
+        | 0xa8
+        | 0xa9
         | 0xb8..=0xbf
         | 0xc3
         | 0xc6
@@ -131,7 +134,7 @@ fn supported(code: &[u8]) -> bool {
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
-        [15, 0x1f | 0x80..=0x8f | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
+        [15, 0x1f | 0x40..=0x4f | 0x80..=0x8f | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
         _ => false,
     }
 }
@@ -240,6 +243,13 @@ fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
                 continue;
             }
             Op::LoadRflags(_) => arch,
+            Op::Select(x) => {
+                get(if condition(x.cc, temp) {
+                    x.true_value
+                } else {
+                    x.false_value
+                })? & x.size.mask()
+            }
             Op::CmpFlags(x) => {
                 temp = flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size)?;
                 temp
@@ -270,6 +280,13 @@ fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
             }
             Op::JumpRel(x) => {
                 pc = x.target_guest_pc;
+                continue;
+            }
+            Op::CallReg(x) if store.is_none() => {
+                let target = get(x.target)?;
+                gpr[RSP] = gpr[RSP].wrapping_sub(8);
+                store = Some(Write(gpr[RSP], x.return_guest_pc, Size::I64));
+                pc = target;
                 continue;
             }
             Op::CallRel(x) if store.is_none() => {
@@ -305,39 +322,103 @@ fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
     Ok(())
 }
 
+// The scalar dispatch path runs only with CS.L set. Never use the cache
+// until the current MMU has granted fetch access to every matching byte.
+struct Cached {
+    pc: u64,
+    code: [u8; 15],
+    ir: Decoded,
+    native: bool,
+}
+
+#[derive(Default)]
+pub(super) struct DecodeCache {
+    slots: [Option<std::rc::Rc<Cached>>; 32],
+    pub(super) hits: u64,
+}
+
+fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
+    use std::rc::Rc;
+    let index = (m.rip as usize) & 31;
+    if let Some(entry) = m.decoded.slots[index].clone().filter(|e| e.pc == m.rip) {
+        let mut matched = true;
+        for (i, want) in entry.code[..entry.ir.bytes_consumed].iter().enumerate() {
+            if m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0] != *want {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            m.decoded.hits = m.decoded.hits.saturating_add(1);
+            return Ok(entry);
+        }
+    }
+    let (code, ir) = fetch(m)?;
+    let native = jit_safe(&code[..ir.bytes_consumed], m.rip);
+    let entry = Rc::new(Cached {
+        pc: m.rip,
+        code,
+        ir,
+        native,
+    });
+    m.decoded.slots[index] = Some(Rc::clone(&entry));
+    Ok(entry)
+}
+
 pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
-    let (code, d) = fetch(m)?;
-    let bytes = &code[..d.bytes_consumed];
-    if jit_safe(bytes, m.rip) && !m.reference() {
-        super::cpu::execute(m, t, bytes)?;
+    let entry = lookup(m)?;
+    if entry.native && !m.reference() {
+        super::cpu::execute(m, t, &entry.code[..entry.ir.bytes_consumed])?;
         Ok(Step::Translated)
     } else {
-        interpret(m, &d)?;
+        interpret(m, &entry.ir)?;
         Ok(Step::System)
     }
 }
 
-pub(super) fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8) -> Result<()> {
-    let count = count & 63;
-    if count == 0 {
+fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: bool) -> Result<()> {
+    let bits = size.bit_width();
+    let n = u32::from(count) & if bits == 64 { 63 } else { 31 };
+    let offset = if high { 8 } else { 0 };
+    let a = (m.frame.gpr[reg] >> offset) & size.mask();
+    if n == 0 {
+        if size == Size::I32 {
+            m.frame.gpr[reg] = a;
+        }
         return Ok(());
     }
-    let a = m.frame.gpr[reg];
-    let (r, carry, of) = match kind {
-        4 => (a << count, a >> (64 - count), ((a >> 63) ^ (a >> 62)) & 1),
-        5 => (a >> count, a >> (count - 1), a >> 63),
-        7 => (((a as i64) >> count) as u64, a >> (count - 1), 0),
+    let op = match kind {
+        4 => B::Shl,
+        5 => B::Shr,
+        7 => B::Sar,
         _ => return Err(Error::Unsupported),
     };
-    m.frame.gpr[reg] = r;
-    m.frame.cf = carry & 1;
-    m.frame.rflags = (m.frame.rflags & !FLAGS)
-        | status(r, Size::I64)
-        | m.frame.cf
-        | if count == 1 { of << 11 } else { 0 };
+    let r = binary(op, a, n.into(), size)?;
+    let carry = match kind {
+        4 if n <= bits => a >> (bits - n),
+        4 => 0,
+        7 => (signed(a, size) >> (n - 1)) as u64,
+        _ => a >> (n - 1),
+    } & 1;
+    let overflow = if n == 1 {
+        match kind {
+            4 => (r >> (bits - 1)) ^ carry,
+            5 => a >> (bits - 1),
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    let keep = if bits < 32 {
+        m.frame.gpr[reg] & !(size.mask() << offset)
+    } else {
+        0
+    };
+    m.frame.gpr[reg] = keep | (r << offset);
+    m.frame.cf = carry;
+    m.frame.rflags = (m.frame.rflags & !FLAGS) | status(r, size) | carry | (overflow << 11);
     Ok(())
 }
-
 // Retire a string instruction element by element. A fault leaves RSI, RDI
 // and RCX pointing at the first uncommitted element for the retry.
 pub(super) fn repeat(m: &mut Machine) -> Result<()> {
@@ -385,8 +466,7 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
     m.frame.rflags &= !(1 << 16);
     Ok(())
 }
-pub(super) fn setcc(m: &mut Machine, cc: u8, mr: u8) {
-    let f = m.frame.rflags;
+fn check(f: u64, cc: u8) -> bool {
     let positive = match (cc >> 1) & 7 {
         0 => f & OF != 0,
         1 => f & CF != 0,
@@ -397,29 +477,164 @@ pub(super) fn setcc(m: &mut Machine, cc: u8, mr: u8) {
         6 => condition(C::Slt, f),
         _ => condition(C::Sle, f),
     };
-    let bit = u64::from(positive ^ (cc & 1 != 0));
-    let shift = if mr & 4 != 0 { 8 } else { 0 };
-    let target = &mut m.frame.gpr[usize::from(mr & 3)];
-    *target = (*target & !(255 << shift)) | (bit << shift);
+    positive ^ (cc & 1 != 0)
 }
-pub(super) fn shift32(m: &mut Machine, reg: usize, kind: u8, count: u8) -> Result<()> {
-    let count = count & 31;
-    let a = m.frame.gpr[reg] as u32;
-    if count == 0 {
-        m.frame.gpr[reg] = a.into();
-        return Ok(());
-    }
-    let (r, carry, of) = match kind {
-        4 => (a << count, a >> (32 - count), ((a >> 31) ^ (a >> 30)) & 1),
-        5 => (a >> count, a >> (count - 1), a >> 31),
-        7 => (((a as i32) >> count) as u32, a >> (count - 1), 0),
-        _ => return Err(Error::Unsupported),
+// Register forms of group 2 shifts and CMOVcc in long mode.
+pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    let (rex, body) = match code {
+        [r @ 0x40..=0x4f, tail @ ..] => (*r, tail),
+        _ => (0, code),
     };
-    m.frame.gpr[reg] = r.into();
-    m.frame.cf = u64::from(carry & 1);
+    let wide = rex & 8 != 0;
+    let rm = |mr: u8| usize::from((mr & 7) | ((rex & 1) << 3));
+    let n = match body {
+        [15, op @ (0xbc | 0xbd), mr @ 0xc0..=0xff, ..] => {
+            let dest = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
+            let src = m.frame.gpr[rm(*mr)] & if wide { u64::MAX } else { 0xffff_ffff };
+            if src == 0 {
+                m.frame.rflags |= ZF;
+            } else {
+                m.frame.rflags &= !ZF;
+                m.frame.gpr[dest] = u64::from(if *op == 0xbd {
+                    63 - src.leading_zeros()
+                } else {
+                    src.trailing_zeros()
+                });
+            }
+            3
+        }
+        [15, 0xaf, mr @ 0xc0..=0xff, ..] => {
+            let size = if wide { Size::I64 } else { Size::I32 };
+            let dst = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
+            let product = i128::from(signed(m.frame.gpr[dst], size))
+                * i128::from(signed(m.frame.gpr[rm(*mr)], size));
+            let result = product as u64 & size.mask();
+            let overflow = product != i128::from(signed(result, size));
+            m.frame.gpr[dst] = result;
+            m.frame.cf = u64::from(overflow);
+            m.frame.rflags = (m.frame.rflags & !(CF | OF)) | if overflow { CF | OF } else { 0 };
+            3
+        }
+        [15, 0xa3, mr @ 0xc0..=0xff, ..] => {
+            let index = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
+            let shift = m.frame.gpr[index] & if wide { 63 } else { 31 };
+            m.frame.cf = (m.frame.gpr[rm(*mr)] >> shift) & 1;
+            m.frame.rflags = (m.frame.rflags & !CF) | m.frame.cf;
+            3
+        }
+        [0xf7, mr @ 0xf0..=0xff, ..] => {
+            let bits = if wide { 64 } else { 32 };
+            let mask = (1u128 << bits) - 1;
+            let divisor = u128::from(m.frame.gpr[rm(*mr)]) & mask;
+            let dividend =
+                ((u128::from(m.frame.gpr[2]) & mask) << bits) | (u128::from(m.frame.gpr[0]) & mask);
+            let (q, r) = if mr & 8 == 0 {
+                let q = dividend.checked_div(divisor).ok_or(Error::Divide)?;
+                if q > mask {
+                    return Err(Error::Divide);
+                }
+                (q, dividend % divisor)
+            } else {
+                let signed = |n: u128, width: u32| ((n << (128 - width)) as i128) >> (128 - width);
+                let a = signed(dividend, bits * 2);
+                let b = signed(divisor, bits);
+                let q = a.checked_div(b).ok_or(Error::Divide)?;
+                if signed(q as u128, bits) != q {
+                    return Err(Error::Divide);
+                }
+                (q as u128 & mask, (a % b) as u128 & mask)
+            };
+            m.frame.gpr[0] = q as u64;
+            m.frame.gpr[2] = r as u64;
+            2
+        }
+        [op @ (0x11 | 0x13 | 0x19 | 0x1b), mr @ 0xc0..=0xff, ..] => {
+            let reg = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
+            let (dst, src) = if op & 2 == 0 {
+                (rm(*mr), reg)
+            } else {
+                (reg, rm(*mr))
+            };
+            carry(m, wide, dst, m.frame.gpr[src], op & 8 != 0);
+            2
+        }
+        [0x83, mr @ 0xd0..=0xdf, imm, ..] => {
+            carry(m, wide, rm(*mr), i64::from(*imm as i8) as u64, mr & 8 != 0);
+            3
+        }
+
+        [op @ (0xc0 | 0xc1 | 0xd0..=0xd3), mr @ 0xe0..=0xff, rest @ ..] => {
+            let count = match *op {
+                0xc0 | 0xc1 => *rest.first().ok_or(Error::Unsupported)?,
+                0xd0 | 0xd1 => 1,
+                _ => m.frame.gpr[1] as u8,
+            };
+            let which = (*mr >> 3) & 7;
+            if !matches!(which, 4 | 5 | 7) {
+                return Err(Error::Unsupported);
+            }
+            let byte = op & 1 == 0;
+            let high = byte && rex == 0 && mr & 4 != 0;
+            let reg = if high { usize::from(mr & 3) } else { rm(*mr) };
+            let size = if byte {
+                Size::I8
+            } else if wide {
+                Size::I64
+            } else {
+                Size::I32
+            };
+            shift(m, reg, which, count, size, high)?;
+            2 + u64::from(*op == 0xc1 || *op == 0xc0)
+        }
+        [15, cc @ 0x90..=0x9f, mr @ 0xc0..=0xff, ..] => {
+            let bit = u64::from(check(m.frame.rflags, *cc));
+            let high = rex == 0 && mr & 4 != 0;
+            let shift = if high { 8 } else { 0 };
+            let reg = if high { usize::from(mr & 3) } else { rm(*mr) };
+            let target = &mut m.frame.gpr[reg];
+            *target = (*target & !(255 << shift)) | (bit << shift);
+            3
+        }
+        [15, cc @ 0x40..=0x4f, mr @ 0xc0..=0xff, ..] => {
+            let dest = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
+            let value = if check(m.frame.rflags, *cc) {
+                m.frame.gpr[rm(*mr)]
+            } else {
+                m.frame.gpr[dest]
+            };
+            m.frame.gpr[dest] = if wide { value } else { value & 0xffff_ffff };
+            3
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(n + u64::from(rex != 0)))
+}
+
+fn carry(m: &mut Machine, wide: bool, dst: usize, src: u64, sub: bool) {
+    let size = if wide { Size::I64 } else { Size::I32 };
+    let mask = size.mask();
+    let a = m.frame.gpr[dst] & mask;
+    let b = src & mask;
+    let c = m.frame.rflags & CF;
+
+    let sign = 1 << (size.bit_width() - 1);
+    let (r, carry, ov) = if sub {
+        let r = a.wrapping_sub(b).wrapping_sub(c) & mask;
+        (
+            r,
+            a < b || (a == b && c != 0),
+            (a ^ b) & (a ^ r) & sign != 0,
+        )
+    } else {
+        let sum = u128::from(a) + u128::from(b) + u128::from(c);
+        let r = sum as u64 & mask;
+        (r, sum > u128::from(mask), !(a ^ b) & (a ^ r) & sign != 0)
+    };
+    m.frame.gpr[dst] = r;
+    m.frame.cf = u64::from(carry);
     m.frame.rflags = (m.frame.rflags & !FLAGS)
-        | status(r.into(), Size::I32)
+        | status(r, size)
         | m.frame.cf
-        | if count == 1 { u64::from(of) << 11 } else { 0 };
-    Ok(())
+        | ((a ^ b ^ r) & AF)
+        | (u64::from(ov) << 11);
 }
