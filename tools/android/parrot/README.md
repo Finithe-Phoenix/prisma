@@ -1,7 +1,8 @@
 # Prisma Linux · ARM64
 
 Compilación local experimental para la Galaxy Tab S9 Ultra (SM-X910).
-Consulta el [ensayo de pantalla](../../../docs/HANDOFF/PARROT-SM-X910-UI.md),
+Consulta el [informe adaptativo](../../../docs/HANDOFF/PARROT-SM-X910-ADAPTATIVO.md),
+el [ensayo de pantalla](../../../docs/HANDOFF/PARROT-SM-X910-UI.md),
 el [registro de la prueba](../../../docs/HANDOFF/ESCRITORIOS-SM-X910.md)
 y el [RFC de dependencias](../../../docs/rfc/0023-parrot-arm64-companion.md).
 
