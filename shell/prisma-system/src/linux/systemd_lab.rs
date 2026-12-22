@@ -160,6 +160,13 @@ fn populate(files: &mut Archive, dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn frozen(tx: &[u8]) -> bool {
+    tx.rsplit(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .find(|line| !line.is_empty())
+        == Some(b"Freezing execution.")
+}
+
 fn completed(serial: &str, reason: Error) -> bool {
     if reason != Error::Control(Fault::Halted) {
         return false;
@@ -179,7 +186,12 @@ pub fn run(dir: &Path) -> io::Result<()> {
     populate(&mut files, dir)?;
     let (base, len) = initramfs::install_archive(&mut m, files, INIT).map_err(invalid)?;
     println!("systemd initramfs={base:#x}+{len}");
-    let r = run_serial(m, |_| false);
+    let r = run_serial(m, frozen);
+    if r.reason == Error::Cancelled && frozen(r.serial.as_bytes()) {
+        return Err(io::Error::other(
+            "systemd froze during guest initialization",
+        ));
+    }
     if r.dropped != 0 || !completed(&r.serial, r.reason) {
         return Err(io::Error::other("systemd boot or shutdown incomplete"));
     }
@@ -189,6 +201,21 @@ pub fn run(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn freeze_ends_the_lab_early_without_certifying_shutdown() {
+        let msg = "Failed to allocate manager object.\r\n\r\nFreezing execution.\r\n\r\n";
+        assert!(frozen(msg.as_bytes()));
+        assert!(!completed(msg, Error::Cancelled));
+        for partial in [
+            "",
+            "Freezing execution",
+            "Other: Freezing execution.",
+            "Freezing execution.\nmore",
+        ] {
+            assert!(!frozen(partial.as_bytes()));
+        }
+    }
 
     #[test]
     fn guest_services_must_start_and_stop_in_order_before_kernel_halt() {
@@ -232,9 +259,10 @@ mod tests {
             assert!(prisma_cache::sha256::from_hex(fields.next().unwrap()).is_some());
             assert_eq!(fields.next(), None);
         }
-        assert_eq!((seen.len(), bytes), (22, 20420600));
+        assert_eq!((seen.len(), bytes), (23, 20570600));
         for file in [
             "systemd",
+            "systemd-executor",
             "systemd-shutdown",
             "libc.so.6",
             "ld-linux-x86-64.so.2",
