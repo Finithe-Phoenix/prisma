@@ -495,6 +495,14 @@ fn trace(
                     assert_eq!(m.fetch::<1>(m.rip), Ok([0xee]));
                 }
                 1_335_452_925 => assert_eq!(m.rip, 0xffff_ffff_83b6_62d8),
+                1_429_754_397 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_814d_2a44, 0x90a6_be51_7473_6780)
+                    );
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([0xf3, 0x90, 0xc3, 0xcc]));
+                }
+                1_429_754_398 => assert_eq!(m.rip, 0xffff_ffff_814d_2a46),
                 _ => {}
             }
         }
@@ -988,6 +996,10 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_429_754_398 {
+                    assert!(r.steps >= 1_429_754_398, "{r:?}");
+                    assert!(r.serial.contains("vgaarb: loaded"));
+                }
                 if limit >= 1_335_452_925 {
                     assert!(r.steps >= 1_335_452_925, "{r:?}");
                     assert!(r.serial.contains("devtmpfs: initialized"));

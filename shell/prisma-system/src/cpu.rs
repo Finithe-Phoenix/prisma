@@ -132,6 +132,11 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             stack_flags(m, code[op], word)?;
             op as u64 + 1
         }
+        // F3 is part of PAUSE here, not a repeat count on a string operation.
+        [0xf3, 0x90, ..] if long => {
+            core::hint::spin_loop();
+            2
+        }
         [0xf3, ..] | [0x66, 0xf3, ..] if long => return super::scalar::repeat(m),
         [0xfc | 0xfd, ..] if long => {
             m.frame.rflags = (m.frame.rflags & !(1 << 10)) | (u64::from(code[0] & 1) << 10);

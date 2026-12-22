@@ -4612,3 +4612,54 @@ fn legacy_pci_probe_checks_iopl_before_port_access() {
         }
     }
 }
+
+#[test]
+fn pause_retires_once_without_touching_string_operands_or_flags() {
+    let mut t = Translator::for_dispatch();
+    for count in [0, 1, u64::MAX] {
+        let mut m = raw(&[0xfb, 0xf3, 0x90, 0xc3, 0xcc]);
+        m.frame.rflags = 0xc47;
+        m.frame.cf = 1;
+        m.frame.gpr[1] = count;
+        m.frame.gpr[6] = 1 << 47;
+        m.frame.gpr[7] = u64::MAX;
+        m.frame.gpr[4] = 0xc000;
+        m.ram.write(0xc000, &0x1234u64.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert!(!m.control.accepts_maskable(&m.frame));
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, ENTRY + 3);
+        assert!(!m.control.halted && m.control.accepts_maskable(&m.frame));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[4]), (0x1234, 0xc008));
+    }
+}
+
+#[test]
+fn pause_fetches_exactly_two_bytes_and_rechecks_the_opcode() {
+    let mut m = raw(&[]);
+    let mut t = Translator::for_dispatch();
+    m.rip = 0xdfff;
+    m.ram.write(m.rip, &[0xf3]).unwrap();
+    assert!(matches!(
+        crate::cpu::instruction(&mut m),
+        Err(Error::PageFault(_))
+    ));
+    assert_eq!((m.rip, m.control.cr2), (0xdfff, 0xe000));
+    m.rip = 0xdffe;
+    m.ram.write(m.rip, &[0xf3, 0x90]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, 0xe000);
+    m.rip = 0xdffe;
+    m.ram.write(0xdfff, &[0xaa]).unwrap();
+    m.frame.gpr[0] = 0x5a;
+    m.frame.gpr[1] = 1;
+    m.frame.gpr[7] = 0xc000;
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.ram.read(0xc000)),
+        (0xe000, 0, Ok([0x5a]))
+    );
+}
