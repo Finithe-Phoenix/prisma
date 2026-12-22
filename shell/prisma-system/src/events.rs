@@ -61,6 +61,10 @@ impl Ram {
         Self(vec![0; size].into_boxed_slice())
     }
 
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) fn check(&self, addr: u64, len: usize) -> Result<()> {
         self.0
             .get(range(addr, len)?)

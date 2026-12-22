@@ -6,6 +6,16 @@
 ))]
 pub mod disk_lab;
 mod initramfs;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod lab;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod systemd_lab;
 use super::{
     control::Fault,
     cpu::Step,
@@ -85,11 +95,18 @@ fn layout(image: &[u8]) -> Result<Layout> {
 }
 
 fn load(image: &[u8]) -> Result<Machine> {
+    load_with_ram(image, RAM)
+}
+
+fn load_with_ram(image: &[u8], size: usize) -> Result<Machine> {
+    if !(RAM..=160 << 20).contains(&size) || !size.is_multiple_of(2 << 20) {
+        return Err(Error::Limit);
+    }
     if image.len() != LENGTH || to_hex(sha256(image)) != EXPECTED {
         return Err(Error::Image);
     }
     let l = layout(image)?;
-    let mut m = Machine::try_new(RAM)?;
+    let mut m = Machine::try_new(size)?;
     let ram = &mut m.ram;
     ram.write(l.base, &image[l.offset..l.offset + l.size])?;
     ram.write(PARAMS + 0x1f1, &image[0x1f1..l.header_end])?;
@@ -103,7 +120,7 @@ fn load(image: &[u8]) -> Result<Machine> {
     for (i, (start, size, kind)) in [
         (0u64, 0x9f000u64, 1u32),
         (0x9f000, 0x61000, 2),
-        (0x100000, RAM as u64 - 0x100000, 1),
+        (0x100000, size as u64 - 0x100000, 1),
     ]
     .into_iter()
     .enumerate()
@@ -115,7 +132,7 @@ fn load(image: &[u8]) -> Result<Machine> {
     }
     ram.write(0x1000, &0x2003u64.to_le_bytes())?;
     ram.write(0x2000, &0x3003u64.to_le_bytes())?;
-    for page in 0..(RAM as u64 >> 21) {
+    for page in 0..(size as u64 >> 21) {
         ram.write(0x3000 + page * 8, &((page << 21) | 0x83).to_le_bytes())?;
     }
     ram.write(GDT + 16, &0x00af_9b00_0000_ffffu64.to_le_bytes())?;

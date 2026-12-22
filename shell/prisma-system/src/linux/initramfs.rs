@@ -1,5 +1,7 @@
 //! Fixed diagnostic initramfs for the directly booted amd64 kernel.
-use super::{sha256, to_hex, Error, Machine, Result, PARAMS, RAM};
+#[cfg(test)]
+use super::RAM;
+use super::{sha256, to_hex, Error, Machine, Result, PARAMS};
 use std::io::Write;
 
 pub(super) const BUSYBOX_SIZE: usize = 2_193_272;
@@ -17,7 +19,7 @@ while true; do
 done
 "#;
 
-struct Archive {
+pub(super) struct Archive {
     bytes: Vec<u8>,
     inode: u32,
 }
@@ -28,7 +30,13 @@ impl Archive {
             .resize(self.bytes.len().next_multiple_of(boundary), 0);
     }
 
-    fn entry(&mut self, name: &str, mode: u32, device: (u32, u32), data: &[u8]) -> Result<()> {
+    pub(super) fn entry(
+        &mut self,
+        name: &str,
+        mode: u32,
+        device: (u32, u32),
+        data: &[u8],
+    ) -> Result<()> {
         self.inode += 1;
         let namesize = name.len() + 1;
         let nlink = if mode & 0o170000 == 0o040000 { 2 } else { 1 };
@@ -59,7 +67,7 @@ impl Archive {
     }
 }
 
-fn archive(busybox: &[u8], init: &[u8], extra: &[(&str, Vec<u8>)]) -> Result<Vec<u8>> {
+pub(super) fn archive(busybox: &[u8]) -> Result<Archive> {
     if busybox.len() != BUSYBOX_SIZE || to_hex(sha256(busybox)) != BUSYBOX_HASH {
         return Err(Error::Image);
     }
@@ -86,18 +94,23 @@ fn archive(busybox: &[u8], init: &[u8], extra: &[(&str, Vec<u8>)]) -> Result<Vec
     ] {
         files.entry(&format!("bin/{cmd}"), 0o120777, (0, 0), b"busybox")?;
     }
-    for (name, data) in extra {
-        files.entry(name, 0o100400, (0, 0), data)?;
-    }
+    Ok(files)
+}
+
+pub(super) fn install_archive(
+    m: &mut Machine,
+    mut files: Archive,
+    init: &[u8],
+) -> Result<(u64, usize)> {
     files.entry("init", 0o100755, (0, 0), init)?;
     files.entry("TRAILER!!!", 0, (0, 0), &[])?;
     files.align(512);
-    Ok(files.bytes)
+    place(m, &files.bytes)
 }
 
-fn placement(base: u64, init_size: u32, max: u32, len: usize) -> Result<u64> {
+fn placement(ram: usize, base: u64, init_size: u32, max: u32, len: usize) -> Result<u64> {
     // initrd_addr_max is inclusive. Protect the entire decompressor scratch area.
-    let end = (u64::from(max) + 1).min(RAM as u64);
+    let end = (u64::from(max) + 1).min(ram as u64);
     let start = end.checked_sub(len as u64).ok_or(Error::Limit)? & !4095;
     if len == 0 || start < base.checked_add(u64::from(init_size)).ok_or(Error::Limit)? {
         return Err(Error::Limit);
@@ -115,12 +128,19 @@ pub(super) fn install_with(
     init: &[u8],
     extra: &[(&str, Vec<u8>)],
 ) -> Result<(u64, usize)> {
-    let bytes = archive(busybox, init, extra)?;
+    let mut files = archive(busybox)?;
+    for (name, data) in extra {
+        files.entry(name, 0o100400, (0, 0), data)?;
+    }
+    install_archive(m, files, init)
+}
+
+fn place(m: &mut Machine, bytes: &[u8]) -> Result<(u64, usize)> {
     let base = m.ram.word(PARAMS + 0x258)?;
     let init_size = u32::from_le_bytes(m.ram.read(PARAMS + 0x260)?);
     let max = u32::from_le_bytes(m.ram.read(PARAMS + 0x22c)?);
-    let start = placement(base, init_size, max, bytes.len())?;
-    m.ram.write(start, &bytes)?;
+    let start = placement(m.ram.len(), base, init_size, max, bytes.len())?;
+    m.ram.write(start, bytes)?;
     m.ram.write(PARAMS + 0x218, &(start as u32).to_le_bytes())?;
     m.ram
         .write(PARAMS + 0x21c, &(bytes.len() as u32).to_le_bytes())?;
@@ -133,6 +153,7 @@ mod tests {
 
     #[test]
     fn placement_respects_inclusive_limit_scratch_and_wraparound() {
+        let placement = |base, size, max, len| super::placement(RAM, base, size, max, len);
         assert_eq!(placement(0x100000, 0x200000, 0x300fff, 4096), Ok(0x300000));
         assert_eq!(
             placement(0x100000, 0x200001, 0x300fff, 4096),

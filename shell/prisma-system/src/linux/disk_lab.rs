@@ -1,12 +1,11 @@
 //! Headless, opt-in disk experiment. The ordinary console has no PCI functions.
-use super::{initramfs, load, sha256, to_hex, trace_console, Error, LENGTH};
-use crate::{block::Disk, virtio::Device};
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
+use super::{
+    initramfs,
+    lab::{invalid, read, run_serial},
+    load, sha256, to_hex, Error, LENGTH,
 };
-
+use crate::{block::Disk, virtio::Device};
+use std::{io, path::Path};
 const MODULES: [(&str, usize, &str); 5] = [
     (
         "virtio_blk.ko",
@@ -67,23 +66,6 @@ echo "$result"
 while true; do sleep 60; done
 "#;
 
-fn read(dir: &Path, name: &str, size: usize) -> io::Result<Vec<u8>> {
-    let f = File::open(dir.join(name))?;
-    if !f.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut data = Vec::with_capacity(size + 1);
-    f.take(size as u64 + 1).read_to_end(&mut data)?;
-    if data.len() != size {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, name.to_owned()));
-    }
-    Ok(data)
-}
-
-fn invalid(e: Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}"))
-}
-
 /// Boot a fixed 16 MiB lab volume and verify a complete write or recovery line on COM1.
 pub fn run(dir: &Path, reopen: bool) -> io::Result<()> {
     let mut m = load(&read(dir, "vmlinuz", LENGTH)?).map_err(invalid)?;
@@ -110,28 +92,10 @@ pub fn run(dir: &Path, reopen: bool) -> io::Result<()> {
     } else {
         "PRISMA_DISK_WRITTEN"
     };
-    let mut shown = 0;
-    let report = trace_console(m, 4 * u32::MAX as usize, |steps, pc, jit, _, tx, _| {
-        if steps.is_multiple_of(1 << 28) {
-            println!("steps={steps} pc={pc:#x} jit={jit}");
-        }
-        if tx.len() > shown {
-            print!("{}", String::from_utf8_lossy(&tx[shown..]));
-            shown = tx.len();
-            if tx
-                .split_inclusive(|&c| c == b'\n')
-                .any(|l| l.starts_with(b"PRISMA_DISK_") && l.ends_with(b"\n"))
-            {
-                return Ok(None);
-            }
-        }
-        Ok(Some(0))
+    let report = run_serial(m, |tx| {
+        tx.split_inclusive(|&c| c == b'\n')
+            .any(|l| l.starts_with(b"PRISMA_DISK_") && l.ends_with(b"\n"))
     });
-    print!("{}", report.serial.get(shown..).unwrap_or_default());
-    println!(
-        "steps={} jit={} pc={:#x} op={:02x?} path={:016x} reason={:?}",
-        report.steps, report.jit, report.pc, report.op, report.path, report.reason
-    );
     if report.reason != Error::Cancelled
         || report.dropped != 0
         || !report.serial.lines().any(|l| l.trim_end() == expected)
