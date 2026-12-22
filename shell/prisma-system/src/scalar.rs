@@ -753,7 +753,12 @@ fn shift_memory(m: &mut Machine, code: &[u8]) -> Result<u64> {
 // and RCX pointing at the first uncommitted element for the retry.
 pub(super) fn repeat(m: &mut Machine) -> Result<()> {
     use prisma_runtime::executor::gpr::{RCX, RDI, RSI};
-    let second = m.fetch::<1>(m.rip.wrapping_add(1))?[0];
+    // The operand-size and REP prefixes can occur in either order.
+    let second = match m.fetch::<2>(m.rip)? {
+        [0x66, 0xf3] => 0x66,
+        [0xf3, byte] => byte,
+        _ => return Err(Error::Unsupported),
+    };
     if second == 15
         || (matches!(second, 0x40..=0x4f) && m.fetch::<1>(m.rip.wrapping_add(2))? == [15])
     {
@@ -784,10 +789,13 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         0xa5 | 0xab => (second, 2, Size::I32),
         0x48 | 0x66 => {
             let op = m.fetch::<1>(m.rip.wrapping_add(2))?[0];
-            if !matches!(op, 0xa5 | 0xab) {
-                return Err(Error::Unsupported);
-            }
-            (op, 3, if second == 0x48 { Size::I64 } else { Size::I16 })
+            let size = match op {
+                0xa4 | 0xaa => Size::I8,
+                0xa5 | 0xab if second == 0x48 => Size::I64,
+                0xa5 | 0xab => Size::I16,
+                _ => return Err(Error::Unsupported),
+            };
+            (op, 3, size)
         }
         _ => return Err(Error::Unsupported),
     };

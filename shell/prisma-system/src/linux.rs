@@ -610,6 +610,11 @@ fn trace(
                 ),
                 1_177_743_044 => assert_eq!(m.rip, 0xffff_ffff_812e_fd8d),
                 1_177_743_045 => assert_eq!(m.rip, 0xffff_ffff_812e_fd8f),
+                1_177_978_559 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_81ce_36fb, 0xf43d_1c75_057c_e737)
+                ),
+                1_177_978_560 => assert_eq!((m.rip, m.frame.gpr[1]), (0xffff_ffff_81ce_36fe, 0)),
                 _ => {}
             }
         }
@@ -774,7 +779,10 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_177_743_045), "{r:?}");
+            assert!(r.steps >= limit.min(1_177_978_560), "{r:?}");
+        }
+        if limit >= 1_177_978_559 {
+            assert!(r.serial.contains("clocksource: jiffies:"));
         }
         if limit >= 1_177_743_043 {
             assert!(r.serial.contains("nr_irqs: 32, preallocated irqs: 16"));

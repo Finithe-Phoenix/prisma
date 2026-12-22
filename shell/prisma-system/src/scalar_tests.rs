@@ -3820,3 +3820,90 @@ fn system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring(
         }
     }
 }
+
+#[test]
+fn repeat_operand_size_prefix_order_preserves_byte_and_word_semantics() {
+    let mut t = Translator::for_dispatch();
+    for prefix in [[0xf3, 0x66], [0x66, 0xf3]] {
+        for op in [0xa4, 0xa5, 0xaa, 0xab] {
+            let width = if op & 1 == 0 { 1 } else { 2 };
+            let copying = op < 0xaa;
+            for reverse in [false, true] {
+                let mut m = raw(&[prefix[0], prefix[1], op]);
+                let flags = if reverse { 0x447 } else { 0x47 };
+                m.frame.rflags = flags;
+                m.frame.gpr[0] = 0x9876_5432;
+                m.frame.gpr[1] = 3;
+                let offset = if reverse { 2 * width } else { 0 };
+                m.frame.gpr[6] = 0xc000 + offset;
+                m.frame.gpr[7] = 0xd001 + offset;
+                m.ram.write(0xc000, b"abc123").unwrap();
+                m.ram.write(0xd000, &[0xcc; 8]).unwrap();
+                assert_eq!(m.step(&mut t), Ok(Step::System));
+                let expected = match op {
+                    0xa4 => b"\xccabc\xcc\xcc\xcc\xcc",
+                    0xa5 => b"\xccabc123\xcc",
+                    0xaa => b"\xcc222\xcc\xcc\xcc\xcc",
+                    _ => b"\xcc2T2T2T\xcc",
+                };
+                assert_eq!(m.ram.read(0xd000), Ok(*expected));
+                let end = if reverse {
+                    0xc000 - width
+                } else {
+                    0xc000 + 3 * width
+                };
+                assert_eq!(m.frame.gpr[6], if copying { end } else { 0xc000 + offset });
+                assert_eq!(m.frame.gpr[7], end + 0x1001);
+                assert_eq!(
+                    (m.frame.gpr[0], m.frame.gpr[1], m.frame.rflags, m.rip),
+                    (0x9876_5432, 0, flags, ENTRY + 3)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stosw_fault_never_splits_a_word_and_retry_skips_committed_store() {
+    let mut m = raw(&[0x66, 0xf3, 0xab]);
+    m.frame.gpr[0] = 0x1234;
+    m.frame.gpr[1] = 2;
+    m.frame.gpr[7] = 0xdffd;
+    m.ram.write(0xdffd, &[0x77; 3]).unwrap();
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::PageFault(2)));
+    assert_eq!(m.ram.read(0xdffd), Ok([0x34, 0x12, 0x77]));
+    assert_eq!(
+        (m.control.cr2, m.rip, m.frame.gpr[1], m.frame.gpr[7]),
+        (0xe000, ENTRY, 1, 0xdfff)
+    );
+    m.frame.gpr[0] = 0x5678;
+    m.ram.write(0xb070, &0xa003u64.to_le_bytes()).unwrap();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!(m.ram.read(0xdffd), Ok([0x34, 0x12, 0x78]));
+    assert_eq!(m.ram.read(0xa000), Ok([0x56]));
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.gpr[7]),
+        (ENTRY + 3, 0, 0xe001)
+    );
+}
+
+#[test]
+fn reordered_repeat_fetches_only_the_required_opcode_even_with_zero_count() {
+    let mut m = raw(&[]);
+    m.rip = 0xdffe;
+    m.ram.write(m.rip, &[0x66, 0xf3]).unwrap();
+    m.frame.gpr[1] = 0;
+    m.frame.gpr[7] = 1 << 47;
+    for (nx, code) in [(false, 0), (true, 16)] {
+        m.control.paging.set_nxe(nx);
+        assert_eq!(crate::scalar::repeat(&mut m), Err(Error::PageFault(code)));
+        assert_eq!((m.rip, m.control.cr2), (0xdffe, 0xe000));
+    }
+    m.rip = 0xdffd;
+    m.ram.write(m.rip, &[0x66, 0xf3, 0xab]).unwrap();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!(m.rip, 0xe000);
+    m.rip = ENTRY;
+    m.ram.write(ENTRY, &[0x66, 0xf3, 0x90]).unwrap();
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::Unsupported));
+}
