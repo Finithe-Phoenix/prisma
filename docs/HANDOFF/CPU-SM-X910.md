@@ -4,6 +4,47 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Lectura por CPU con extensión de signo · APK 0.42-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
+Prisma completó MOVSXD en 0xffffffff812fec9a. Linux volvió a consultar
+el mismo desplazamiento relativo a GS antes de ejecutar SGDT. La
+última línea de COM1 sigue siendo el anuncio de la caché de inodos.
+La prueba usa el vmlinuz extraído, con 96 MiB de RAM y sin initramfs
+ni disco. Falta la consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 574 791 |
+| Avance desde 0.41 | 1 610 pasos |
+| Huella de RIP y registros generales | `bd5f68f89ccbc858` |
+| JIT en la SM-X910 | 459 835 667 instrucciones y 458 039 813 aciertos |
+| Reutilizaciones de IR | 962 798 189 |
+| Última instrucción completada | 0xffffffff81337fa8 |
+| Operación pendiente | SGDT [RSP+6] en 0xffffffff81337faf |
+| SHA-256 del APK instalado | `8e95dafea13be16e7ae43df01de9a0e653f5fef386877aec40f4536dd8de100f` |
+| SHA-256 del informe extenso | `0dc14a2fcaba9297c9759e3bd170e4a00e88fec281b3a8ad03d1e17fbc21da54` |
+
+El cambio `981bde37` pasó 148 pruebas de sistema en WSL y 144 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 055 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001aj`, `fluidSys001aj` y `sys001iEntryAJ`. Capturas en
+`sys001aj_ex-done.png` y `sys001aj_ex-tail.png`, informe de la pantalla en
+`sys001aj_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+El ELF contiene 0F 01 44 24 06. Guardar el límite de la GDT y su
+base en diez bytes desde RSP+6. La operación siguiente se encuentra
+en 0xffffffff81337fb4. Linux compara la base en RSP+8 y utiliza LTR.
+
 ## Cachés de directorios e inodos · APK 0.41-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
@@ -40,7 +81,7 @@ Se conserva el procedimiento de 0.36. Los registros usan los prefijos
 `sys001ai_ex-done.png` y `sys001ai_ex-tail.png`, informe de la pantalla en
 `sys001ai_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.42
 
 El ELF contiene 65 4C 63 35 92 23 C3 02. El operando se lee en la
 base de GS más 0xffffffff83f31034. La operación siguiente es LEA en
@@ -700,6 +741,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | MOV inmediato con FS o GS | Decodificación exclusiva de sistema, LoadSegBase y StoreMem | RIP final, cambio de base, último byte del código y reintento de escritura | `kernel_gs_immediate_byte_store_tracks_base_and_refetches_the_immediate` y 0.39 |
 | DIV e IDIV de 8 a 64 bits | Decodificación de sistema y lectura por MMU | Pila, SIB, FS, GS, #PF, #DE, alias de AH y reintento | `kernel_stack_divisor_is_read_again_after_rsp_changes` y 0.40 |
 | ADC y SBB | IR escalar y accesos paginados | Acarreo, préstamo, escritura y fallos de página | `carry_memory_write_fault_retries_without_consuming_input_cf` y 0.41 |
+| MOVSXD con FS y GS | IR escalar y MMU | Base dinámica, extensión de signo y #PF de lectura | `kernel_movsxd_reads_live_per_cpu_dword_on_every_hit` y 0.42 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

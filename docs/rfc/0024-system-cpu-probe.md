@@ -692,3 +692,20 @@ En el host x86-64, la comparación de 144 casos con LOCK incluye 64 de
 ADC y SBB. La garantía de exclusión en Prisma sigue limitada al modelo
 actual de una sola vCPU. La secuencia de Parrot compara R8D con EAX,
 actualiza una palabra de 32 bits en la pila y vuelve a leerla.
+
+### Cargas por CPU y consola serie · 0.42
+
+La forma de memoria de [MOVSXD](https://www.felixcloutier.com/x86/movsx:movsxd)
+con FS o GS usa la ruta existente de direcciones de ModR/M. El PC
+relativo incluye todos los prefijos y el desplazamiento. El IR conserva
+la lectura de la base de segmento para que un acierto de caché lea la
+base vigente. Se leen cuatro bytes incluso con un destino de 64 bits.
+REX.W selecciona la extensión de signo. La escritura de un registro de
+32 bits limpia su mitad alta. Se conserva el estado de las banderas.
+
+La versión anterior transmitió 4 055 bytes por COM1 en el ensayo largo,
+con solo 41 bytes libres. Se amplió el límite por máquina de 4 a 64 KiB,
+con asignación bajo demanda y descarte contabilizado al saturarse. La
+prueba del límite verifica el final de la captura, el recuento de exceso
+y el estado inicial de una segunda máquina. La validación del kernel
+sigue exigiendo cero descartes.
