@@ -372,7 +372,7 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
     };
     for op in [
         0xef, 0xd4, 0xfd, 0xf9, 0xfa, 0xfb, 0xfe, 0x64, 0x65, 0x66, 0x74, 0x75, 0x76, 0xda, 0xde,
-        0xf8, 0xfc,
+        0xdf, 0xf8, 0xfc,
     ] {
         for memory in [false, true] {
             let mut m = guest(&[0x66, 15, op, if memory { 3 } else { 0xc1 }]);
@@ -403,6 +403,7 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
                         0xfc => _mm_add_epi8(lhs, rhs),
                         0xda => _mm_min_epu8(lhs, rhs),
                         0xde => _mm_max_epu8(lhs, rhs),
+                        0xdf => std::arch::x86_64::_mm_andnot_si128(lhs, rhs),
                         _ => _mm_xor_si128(lhs, rhs),
                     };
                     _mm_storeu_si128(expected.as_mut_ptr().cast(), out);
@@ -539,6 +540,36 @@ fn movhlps_loader_bytes_preserve_high_lane_flags_and_extended_source() {
 }
 
 #[test]
+fn pandn_in_libc_preserves_source_and_updates_extended_registers() {
+    let mut t = Translator::for_dispatch();
+    for reference in [true, !cfg!(target_arch = "aarch64")] {
+        let mut m = guest(&[
+            0x66, 0x44, 15, 0xdf, 0xc7, 0x66, 0x44, 15, 0xdf, 0xcf, 0x66, 0x41, 15, 0xfc, 0xc8,
+        ]);
+        m.interpret_only = reference;
+        m.frame.rflags = 0x246;
+        for (reg, value) in [(7, 0x56), (8, 0xab), (9, 0x73), (1, 0xff)] {
+            assert!(m.frame.set_xmm(reg, [value; 16]));
+        }
+        for i in 1..=3 {
+            assert_eq!(
+                m.step(&mut t),
+                Ok(if reference {
+                    Step::System
+                } else {
+                    Step::Translated
+                })
+            );
+            assert_eq!((m.rip, m.frame.rflags), (ENTRY + 5 * i, 0x246));
+        }
+        assert_eq!(m.frame.xmm(7), Some([0x56; 16]));
+        assert_eq!(m.frame.xmm(8), Some([0x54; 16]));
+        assert_eq!(m.frame.xmm(9), Some([0x04; 16]));
+        assert_eq!(m.frame.xmm(1), Some([0x53; 16]));
+    }
+}
+
+#[test]
 fn xmm_half_moves_and_logic_keep_width_and_read_both_operands_before_commit() {
     let mut t = Translator::for_dispatch();
     let a = 0x1234_5678_90ab_cdef_1234_5678_90ab_cdefu128;
@@ -547,6 +578,8 @@ fn xmm_half_moves_and_logic_keep_width_and_read_both_operands_before_commit() {
     for (code, expected) in [
         (&[0x66, 15, 0xdb, 0xc1][..], a & b),
         (&[0x66, 15, 0xeb, 0xc1], a | b),
+        (&[0x66, 15, 0xdf, 0xc1], !a & b),
+        (&[0x66, 15, 0xdf, 0xc0], 0),
         (&[0x66, 15, 0xd6, 0xc8], b & mask),
         (&[0xf3, 15, 0x7e, 0xc1], b & mask),
         (&[0xf3, 15, 0x7e, 0xc0], a & mask),

@@ -243,6 +243,11 @@ impl Arm64Assembler {
         self.emit_word(and_x(dst, lhs, rhs));
     }
 
+    /// Emits `BIC Xd, Xn, Xm`.
+    pub fn bic_x(&mut self, dst: u8, lhs: u8, rhs: u8) {
+        self.emit_word(encode_logical_x_reg(0x8A20_0000, dst, lhs, rhs));
+    }
+
     /// Emits `ANDS Xd, Xn, Xm`.
     pub fn ands_x(&mut self, dst: u8, lhs: u8, rhs: u8) {
         self.emit_word(ands_x(dst, lhs, rhs));

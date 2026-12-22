@@ -264,6 +264,7 @@ pub enum TwoByteOpcode {
     Pminub,
     Pmaxub,
     Pand,
+    Pandn,
     Por,
     /// MOVSS/MOVSD scalar load (F3/F2 0F 10 /r).
     MovScalarLoad,
@@ -508,6 +509,7 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0xDAu8 => TwoByteOpcode::Pminub,
         0xDEu8 => TwoByteOpcode::Pmaxub,
         0xDBu8 => TwoByteOpcode::Pand,
+        0xDFu8 => TwoByteOpcode::Pandn,
         0xEBu8 => TwoByteOpcode::Por,
         0xEFu8 => TwoByteOpcode::Pxor,
         0xFEu8 => TwoByteOpcode::Paddd,

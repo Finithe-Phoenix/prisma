@@ -216,6 +216,8 @@ pub enum VecBinOpKind {
     SadBw,
     PairAddInt,
     PairSubInt,
+    /// PANDN: (!lhs) & rhs, bitwise across the full vector.
+    AndNot,
 }
 
 /// SIMD FP comparison predicates (CMPPS/PD/SS/SD imm8 & 7).

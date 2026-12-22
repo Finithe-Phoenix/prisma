@@ -1176,6 +1176,7 @@ fn decode_two_byte(
         | tables::TwoByteOpcode::Pmaxub
         | tables::TwoByteOpcode::Pxor
         | tables::TwoByteOpcode::Pand
+        | tables::TwoByteOpcode::Pandn
         | tables::TwoByteOpcode::Por => {
             decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
@@ -2020,7 +2021,7 @@ fn decode_vec_logic(
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
         0x57 => !prefixes.operand_override && prefixes.rep.is_none(),
-        0xda | 0xdb | 0xde | 0xeb | 0xef | 0xf8 | 0xfc => {
+        0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef | 0xf8 | 0xfc => {
             prefixes.operand_override && prefixes.rep.is_none()
         }
         _ => false,
@@ -2071,6 +2072,7 @@ fn decode_vec_logic(
                 0xda => VecBinOpKind::UMin,
                 0xde => VecBinOpKind::UMax,
                 0xdb => VecBinOpKind::And,
+                0xdf => VecBinOpKind::AndNot,
                 0xeb => VecBinOpKind::Or,
                 _ => VecBinOpKind::Xor,
             },
@@ -2079,6 +2081,7 @@ fn decode_vec_logic(
             lane: VecLane::B16,
         }),
     ));
+
     stmts.push(Stmt::new(
         None,
         Op::StoreVecReg(StoreVecReg {
@@ -13663,6 +13666,50 @@ mod tests {
         ] {
             assert!(decode_one(bad, 0).is_err(), "{bad:x?}");
         }
+    }
+
+    #[test]
+    fn pandn_reads_extended_registers_once_and_requires_sse2_prefix() {
+        let code = [0x66, 0x44, 15, 0xdf, 0xc7];
+        for i in 0..code.len() {
+            assert_eq!(
+                decode_one(&code[..i], 0),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        for bad in [
+            &[15, 0xdf, 0xc7][..],
+            &[0xf3, 15, 0xdf, 0xc7],
+            &[0xf0, 0x66, 15, 0xdf, 0xc7],
+        ] {
+            assert!(decode_one(bad, 0).is_err());
+        }
+        let d = decode_one(&code, 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
+        assert!(matches!(
+            d.stmts.as_slice(),
+            [
+                Stmt {
+                    op: Op::LoadVecReg(LoadVecReg { xmm_index: 8 }),
+                    ..
+                },
+                Stmt {
+                    op: Op::LoadVecReg(LoadVecReg { xmm_index: 7 }),
+                    ..
+                },
+                Stmt {
+                    op: Op::VecBinOp(VecBinOp {
+                        op: VecBinOpKind::AndNot,
+                        ..
+                    }),
+                    ..
+                },
+                Stmt {
+                    op: Op::StoreVecReg(StoreVecReg { xmm_index: 8, .. }),
+                    ..
+                }
+            ]
+        ));
     }
 
     #[test]

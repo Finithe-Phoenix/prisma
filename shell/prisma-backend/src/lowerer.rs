@@ -1009,6 +1009,11 @@ fn lower_stmt(
                     asm.and_x(dst_lo, lhs_lo, rhs_lo);
                     asm.and_x(dst_hi, lhs_hi, rhs_hi);
                 }
+                prisma_ir::VecBinOpKind::AndNot => {
+                    // PANDN complements its first input. BIC complements the second.
+                    asm.bic_x(dst_lo, rhs_lo, lhs_lo);
+                    asm.bic_x(dst_hi, rhs_hi, lhs_hi);
+                }
                 prisma_ir::VecBinOpKind::Or => {
                     asm.orr_x(dst_lo, lhs_lo, rhs_lo);
                     asm.orr_x(dst_hi, lhs_hi, rhs_hi);
@@ -5979,6 +5984,30 @@ mod tests {
         assert!(code.contains(&mov_x(ALU_FLAGS_TMP_REG, 0)));
         assert!(code.contains(&mov_x(WIDE_SHIFT_REG, 0)));
         assert!(code.contains(&mov_x(value_reg(4), 0)));
+    }
+
+    #[test]
+    fn lowers_pandn_using_two_reversed_bic_operations() {
+        let func = function(vec![
+            Stmt::new(Some(0), Op::VecConstant(VecConstant { lo: 1, hi: 2 })),
+            Stmt::new(Some(1), Op::VecConstant(VecConstant { lo: 3, hi: 4 })),
+            Stmt::new(
+                Some(2),
+                Op::VecBinOp(VecBinOp {
+                    op: VecBinOpKind::AndNot,
+                    lhs: 0,
+                    rhs: 1,
+                    lane: VecLane::B16,
+                }),
+            ),
+        ]);
+        let code = Lowerer::new().lower_function(&func).unwrap();
+        let [a, b, d] = VEC_REG_PAIRS;
+        for (lhs, rhs, dst) in [(a.0, b.0, d.0), (a.1, b.1, d.1)] {
+            assert!(code.contains(
+                &(0x8a20_0000 | (u32::from(lhs) << 16) | (u32::from(rhs) << 5) | u32::from(dst))
+            ));
+        }
     }
 
     #[test]
