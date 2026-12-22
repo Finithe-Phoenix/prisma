@@ -4,6 +4,45 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Registros de depuración de la vCPU · APK 0.46-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU
+completó MOV DR7,RSI y se detuvo en LOCK XADD. La última línea de COM1
+sigue siendo el anuncio de la caché de inodos. Se conserva la entrada
+directa de 96 MiB sin initramfs ni disco. Falta la consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 579 297 |
+| Avance desde 0.45 | 1 055 pasos |
+| Huella de RIP y registros generales | `441f45e491fa50e2` |
+| JIT en la SM-X910 | 459 836 852 instrucciones y 458 040 587 aciertos |
+| Reutilizaciones de IR | 962 801 028 |
+| Última instrucción completada | 0xffffffff8141e969 |
+| Operación pendiente | LOCK XADD qword [RDI],RAX en 0xffffffff8141e971 |
+| SHA-256 del APK instalado | `bd552e6833405b31f490e8277dc59c4ca6cfaf1ce91cfd242daa7fd7736d2ed9` |
+| SHA-256 del informe extenso | `be8287f4d0c90990b41d797f7849b54c0c276561012021269664dc226520e92e` |
+
+El cambio `9d0ec2e1` pasó 160 pruebas de sistema en WSL y 156 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 055 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001an`, `fluidSys001an` y `sys001iEntryAN`. Capturas en
+`sys001an_ex-done.png` y `sys001an_ex-tail.png`, informe de la pantalla en
+`sys001an_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+En el ELF se observa F0 48 0F C1 07. La instrucción TEST AL,2 en
+0xffffffff8141e976 consulta el valor anterior. Conservar la propiedad
+exclusiva de la RAM por una vCPU hasta confirmar toda la operación.
+
 ## Desactivación de la tabla local · APK 0.45-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU
@@ -45,7 +84,7 @@ a 0x174, 0x175 y 0x176 en los pasos previos 1 061 575 826,
 El perfil no anuncia SEP. Linux usa la [ruta de escritura con recuperación](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/cpu/common.c)
 y continúa hasta LLDT. Mantener la excepción de los MSR ausentes.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.46
 
 En el ELF se observa 0F 23 FE. La rama selecciona DR7 y continúa en
 0xffffffff8217c00e. Modelar el estado de depuración de cada vCPU
@@ -884,6 +923,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | WRMSR y RDMSR de CSTAR | vCPU de sistema | #GP, separación de LSTAR y CPL | `guest_wrmsr_cstar_delivers_gp_without_losing_the_previous_target` y 0.44 |
 | CMOVcc de memoria con FS y GS | IR escalar y MMU | 512 combinaciones y #PF con ZF a cero | `kernel_gs_cmove_checks_the_source_even_when_zf_is_clear` en la suite física |
 | LLDT y SLDT en registros | Descriptores de la vCPU | TI, CPL, #GP, #NP, #PF y reintento | `kernel_lldt_si_invalidates_a_cached_local_table_but_not_the_gdt` y 0.45 |
+| MOV de DR0 a DR3, DR6 y DR7 | Control por vCPU | Privilegios, #GP, reinicio y rechazo de puntos activos | `kernel_debug_reset_and_aliases_use_only_guest_registers` y 0.46 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

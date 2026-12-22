@@ -761,3 +761,20 @@ estado ante un fallo y la independencia de la GDT. Se incorporó
 [SLDT](https://www.felixcloutier.com/x86/sldt) con destino de registro
 de 32 o 64 bits y se generalizó LTR a los registros, incluido REX.B.
 Quedan pendientes las formas de memoria y el destino de 16 bits de SLDT.
+
+### Inicialización de registros de depuración · 0.46
+
+La vCPU admite [MOV a y desde registros de depuración](https://www.felixcloutier.com/x86/mov-2)
+en modo largo, con ModR/M de registro y REX.B. El estado reside en la
+estructura de control de cada máquina. Las lecturas y escrituras exigen
+CPL 0. Se modelan DR0 a DR3, DR6 y DR7. DR4 y DR5 son alias porque el
+perfil actual no permite activar CR4.DE. Los 32 bits altos de DR6 y DR7
+deben ser cero. El valor inicial de DR6 sigue las
+[definiciones de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/include/uapi/asm/debugreg.h).
+
+La vCPU permite preparar direcciones y desactivar la depuración. Las
+solicitudes de habilitar puntos de interrupción o detección general se
+rechazan antes de modificar el registro, porque falta la entrega de #DB.
+No se manipula ningún registro de depuración del host. Los ensayos
+cubren los 16 registros generales, el reinicio, alias, privilegios, #GP,
+la sombra de interrupciones y la lectura del último byte de una página.
