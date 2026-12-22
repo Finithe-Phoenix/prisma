@@ -2,11 +2,11 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.36](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.37](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
-GS. Tras las consultas PCI se detuvo en XCHG AL,AH en 0xffffffff83ae0815.
+GS. Superó XCHG AL,AH y se detuvo en MUL RDX en 0xffffffff8142de20.
 Faltan la consola, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -116,6 +116,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   en una vCPU y el marco de IRETQ construido con SS y CS. Verificar
   la sustitución de una llamada por XOR con prefijos CS y la consulta
   PCI temprana por IN y OUT en un bus vacío.
+- [x] Verificar XCHG en registros y memoria, bytes altos, REX, GS,
+  dirección relativa a RIP y reintento de escritura al cruzar páginas.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.

@@ -11,11 +11,11 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.36 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.37 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
-El kernel llegó a XCHG AL,AH en 0xffffffff83ae0815 tras 1 016 562 668 pasos.
+El kernel llegó a MUL RDX en 0xffffffff8142de20 tras 1 016 594 686 pasos.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

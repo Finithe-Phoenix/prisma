@@ -4,6 +4,43 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## XCHG en el kernel · APK 0.37-lab
+
+En la SM-X910 elegir **Kernel amd64** y **Prueba extensa**. La misma
+imagen amd64 de Parrot 7.5 avanzó 32 018 pasos respecto de 0.36.
+Se superó XCHG AL,AH en 0xffffffff83ae0815 y REP MOVSD copió 123
+elementos de 32 bits. La referencia en WSL comprueba RCX y el RIP
+siguiente después de ambas instrucciones. Continúa el arranque directo
+sin initramfs ni disco. Aún falta llegar a una consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 016 594 686 |
+| Huella de RIP y registros generales | `75aea29b441db38e` |
+| JIT en la SM-X910 | 438 582 867 instrucciones y 436 940 036 aciertos |
+| Reutilizaciones de IR | 924 026 034 |
+| Última instrucción completada | 0xffffffff8142de1c |
+| Operación pendiente | MUL RDX en 0xffffffff8142de20 |
+| SHA-256 del APK instalado | `3f284d0081b79710cb4038b112febdb674e686b1608bb43449d6b2047eb47893` |
+| SHA-256 del informe extenso | `b5c06de9e5d2fa904baecf0b86e584bfe4e62964d9c33b937be6077a7d1ebcc1` |
+
+El cambio `9ce79de2` pasó 131 pruebas de sistema en WSL y 128 en
+ARM64 físico, 302 de decodificación, cinco de integración, 22 pruebas
+locales de Android y 1 188 con CTest. Los tres informes de cada tipo
+coincidieron por SHA-256 con el procedimiento de 0.36. Las cinco muestras
+del ELF y el paso de entrada se mantuvieron. La comparación con el
+intérprete de WSL coincide en recuento, huella, última dirección y parada.
+Registros en el mismo directorio con prefijos `sys001ae`,
+`fluidSys001ae` y `sys001iEntryAE`.
+
+### Siguiente operación en Rust
+
+Los bytes 48 F7 E2 multiplican RAX por RDX con resultado de 128 bits.
+El kernel copia la mitad superior en RSI en 0xffffffff8142de23 y vuelve
+a multiplicar en 0xffffffff8142de42, esta vez por RCX. Comprobar
+el par RDX y RAX, las banderas CF y OF y las lecturas antes de publicar
+el producto, especialmente cuando el operando también es el destino.
+
 ## Consultas PCI tempranas · APK 0.36-lab
 
 En la SM-X910, seleccionar **Kernel amd64** y **Prueba extensa**.
@@ -25,7 +62,7 @@ los dispositivos de almacenamiento, el initramfs y la carga desde la ISO.
 | SHA-256 del APK instalado | `ff4fbbd160b2952a440f1abdbb01e8550b70a86113d5041665a10a25a46c1882` |
 | SHA-256 del informe extenso | `23424b82c6dbe00078f9eb42a0313b5f8a360197deb775ecb338580e6528d793` |
 
-### Próximo trabajo de CPU en Rust
+### Diagnóstico previo a 0.37
 
 El ELF contiene MOV ECX,123, XCHG AL,AH y REP MOVSD. Comprobar el
 intercambio de ambos bytes del mismo registro conservando las banderas
@@ -461,6 +498,8 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | MOV desde registro de segmento | ModR/M de sistema y MMU | Seis selectores, bases, 16 a 64 bits, fallo de escritura y retorno IRETQ | `kernel_segment_pushes_construct_a_same_ring_iretq_frame` y 0.33 |
 | XOR con prefijos CS | Decodificación y JIT de registros | Cambio de CALL a XOR, variación del ModR/M e invalidación del bloque | `replaced_kernel_call_refetches_prefixes_and_last_modrm_byte` y 0.34 |
 | IN y OUT | Despacho de puertos privado por máquina | Ancho, permisos, ambas palabras de configuración PCI y aislamiento de COM1 | `kernel_early_pci_word_query_selects_each_lane_on_the_empty_bus` y 0.36 |
+| XCHG de registros | Dos cargas, dos escrituras, AH en intérprete y SPL con REX en JIT | Estado de RAX, RSP y banderas tras intercambio y repetición | `kernel_xchg_swaps_both_halves_of_ax_without_touching_flags_or_rsp` y 0.37 |
+| XCHG de memoria | AtomicXchg y MMU en una vCPU | RIP, GS, #PF de escritura, reintento con y sin LOCK | `xchg_memory_faults_as_write_before_changing_either_operand` y 0.37 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

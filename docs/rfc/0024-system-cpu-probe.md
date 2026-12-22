@@ -591,3 +591,20 @@ PF se calcula a partir del resultado. CMPXCHG sigue calculando AF y PF
 con la resta, incluso cuando el IR de comparación omite esos campos.
 Las pruebas cubren ambos valores iniciales de AF, la secuencia de pila
 observada en el kernel y actualizaciones de memoria con LOCK.
+
+### XCHG con ModR/M · 0.37
+
+El [intercambio XCHG](https://www.felixcloutier.com/x86/xchg) usa dos
+lecturas antes de escribir los registros y mantiene las banderas
+aritméticas. Con 86 E0 sin REX, AH y AL comparten RAX. El intérprete
+mantiene los otros 48 bits y RSP. El JIT de sistema rechaza los bytes
+altos heredados. Con 40 86 E0, Prisma selecciona SPL y AL y ya puede
+usar la ruta de registros de ARM64.
+
+Para 86 y 87 con memoria, el decodificador incluye prefijos y
+desplazamiento en el cálculo de la dirección relativa a RIP. El IR
+AtomicXchg usa la MMU con permisos de escritura en todos los fragmentos,
+con o sin LOCK. Solo se publica el nuevo registro tras la escritura.
+La exclusión depende de la propiedad de la RAM por la única vCPU
+durante todo el paso. Para SMP o DMA concurrente habrá que revisar ese
+supuesto. El perfil de sistema rechaza LOCK entre registros.
