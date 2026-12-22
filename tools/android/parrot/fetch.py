@@ -11,6 +11,8 @@ from tempfile import NamedTemporaryFile
 from pack import MANIFEST, verified
 
 PACKAGES = {
+    "pool/main/v/virglrenderer-bin/virglrenderer-bin_1.3.0-3_aarch64.deb":
+        "d181b1f318fa23fa7826b476a6a11ca7892f345643f4de1df9b66f1f55face5b",
     "pool/main/p/proot/proot_5.1.107.105_aarch64.deb":
         "da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439",
     "pool/main/liba/libandroid-shmem/libandroid-shmem_0.7_aarch64.deb":

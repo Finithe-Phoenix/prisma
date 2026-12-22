@@ -147,6 +147,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         loaded=false;
     }
 
+    Runnable firstFrame;
     private int viewWidth,viewHeight;
 
     @Override public void onSurfaceChanged(GL10 unused,int width,int height) {
@@ -190,14 +191,22 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         pixels.flip();
         // Keep video and autonomous animations responsive after the last gesture.
         int hash=1;
-        for(int i=0;i<pixels.limit();i+=4092) hash=31*hash+pixels.getInt(i);
+        int color=0;
+        for(int i=0;i<pixels.limit();i+=4092) {
+            int sample=pixels.getInt(i);
+            hash=31*hash+sample;
+            color|=sample;
+        }
         if(hash!=fingerprint) motionUntil=SystemClock.uptimeMillis()+300;
         fingerprint=hash;
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,viewWidth,viewHeight,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         glDrawArrays(GL_TRIANGLES,0,3);
-        if(!loaded) {
+        if(!loaded && (color & 0xffffff00)!=0) {
             loaded=true;
-            post(()->setContentDescription("Escritorio de Parrot activo"));
+            post(()->{
+                setContentDescription("Escritorio de Parrot activo");
+                if(firstFrame!=null)firstFrame.run();
+            });
         }
     }
 

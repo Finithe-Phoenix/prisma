@@ -24,7 +24,8 @@ public final class DesktopActivity extends Activity {
         super.onNewIntent(intent);
         if(screen==null || closing) return;
         Launch launch=Launch.from(intent);
-        if(launch!=Launch.DESKTOP) send(launch.id);
+        if(launch==Launch.WEB)startActivity(new android.content.Intent(this,WebActivity.class));
+        else if(launch!=Launch.DESKTOP) send(launch.id);
         controls(false);
         screen.requestFocus();
     }
@@ -87,6 +88,17 @@ public final class DesktopActivity extends Activity {
         page.setBackgroundColor(Studio.NIGHT);
         screen=new Screen(this,this::send);
         page.addView(screen,-1,-1);
+        LinearLayout splash=ui.group(true,24);
+        splash.setGravity(Gravity.CENTER);
+        splash.setBackground(ui.panel(Studio.CARD,22));
+        boolean plasma=getSharedPreferences("display",0).getBoolean("plasma",false);
+        ui.label(splash,plasma?"Iniciando KDE Plasma":"Iniciando XFCE",22,Studio.WHITE,true);
+        ui.space(splash,12);
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        splash.addView(progress,ui.dp(240),ui.dp(8));
+        page.addView(splash,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        screen.firstFrame=()->splash.setVisibility(View.GONE);
         handle=ui.button(null,"‹",false,()->controls(true));
         handle.setTextSize(24);
         handle.setPadding(0,0,0,0);
@@ -109,6 +121,7 @@ public final class DesktopActivity extends Activity {
         });
         if(new File(getFilesDir(),"parrot/usr/bin/wmctrl").isFile())
             action("Ajustar",()->{send("fit");controls(false);});
+        action("Internet",()->{controls(false);browse(null);});
         action("Archivos",()->{send("files");controls(false);});
         action("Compartido",()->{send("shared");controls(false);});
         action("Editor",()->{send("editor");controls(false);});
@@ -116,7 +129,7 @@ public final class DesktopActivity extends Activity {
         if(new File(getFilesDir(),"parrot/usr/bin/xfce4-appfinder").isFile())
             action("Aplicaciones",()->{send("apps");controls(false);});
         if(new File(getFilesDir(),"parrot/usr/bin/netsurf-gtk").isFile())
-            action("Web",()->{send("web");controls(false);});
+            action("NetSurf",()->{send("web");controls(false);});
         action("Intro",()->send("key Return"));
         action("Esc",()->send("key Escape"));
         action("Cambiar",()->send("key alt+Tab"));
@@ -189,22 +202,60 @@ public final class DesktopActivity extends Activity {
         return true;
     }
 
+    private String sessionError;
+
+    private void recover() {
+        if(closing || isFinishing() || isDestroyed())return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("El escritorio se detuvo")
+            .setMessage(sessionError+"\nPuedes abrir una sesión ligera. Los archivos guardados siguen en tu perfil.")
+            .setPositiveButton("Abrir XFCE",(d,w)->{
+                getSharedPreferences("display",0).edit()
+                    .putBoolean("plasma",false).putBoolean("virgl",false).apply();
+                setIntent(new android.content.Intent(this,DesktopActivity.class));
+                recreate();
+            })
+            .setNegativeButton("Volver a Inicio",(d,w)->{dashboard();finish();})
+            .setCancelable(false).show();
+    }
+
     private void error(String text) {
+        sessionError=text;
         runOnUiThread(()->{if(!closing){controls(true);status.setText(text);}});
     }
 
+    private void browse(String url) {
+        if(!closing && !isFinishing() && hasWindowFocus())
+            startActivity(new android.content.Intent(this,WebActivity.class).putExtra("url",url));
+    }
+
     private void session() {
-        Thread writer=null,reader=null;
+        WebLink links=null;
+        GuestNetwork network=null;
+        GuestGraphics graphics=null;
+        Thread writer=null;
         try {
             File root=new File(getFilesDir(),"parrot");
             File buffer=new File(root,"tmp/prisma-ui/Xvfb_screen0");
             if(!new File(root,"usr/bin/Xvfb").isFile()) throw new IOException("Instala XFCE y Xvfb");
             if(buffer.exists()&&!buffer.delete()) throw new IOException("Pantalla en uso");
+            File directory=buffer.getParentFile();
+            if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("No se pudo abrir la pantalla");
+            links=new WebLink(directory,url->runOnUiThread(()->browse(url)));
+            network=new GuestNetwork(this,root);
+            network.update();
+            android.content.SharedPreferences prefs=getSharedPreferences("display",0);
+            java.nio.file.Files.deleteIfExists(new File(directory,"virgl.ready").toPath());
+            graphics=new GuestGraphics(this,directory);
+            boolean requested=prefs.getBoolean("virgl",false);
+            boolean virgl=requested && graphics.start();
+            String profile=prefs.getBoolean("plasma",false)?"plasma":"xfce";
             String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"));
-            String launch=Launch.from(getIntent()).id;
-            Process p=Parrot.start(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.stride),
+            Launch app=Launch.from(getIntent());
+            String launch=app==Launch.WEB?"":app.id;
+            Process p=Parrot.desktop(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.stride),
                 Integer.toString(screen.rows),Integer.toString(screen.initialW),
-                Integer.toString(screen.initialH));
+                Integer.toString(screen.initialH),profile,virgl?"virgl":"software");
             child=p;
             writer=new Thread(()->{
                 try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8))) {
@@ -216,34 +267,43 @@ public final class DesktopActivity extends Activity {
                 }catch(InterruptedException e){Thread.currentThread().interrupt();}
                 catch(IOException e){p.destroy();}
             },"prisma-events");
-            reader=new Thread(()->{
-                try(InputStream stream=p.getInputStream()){
-                    byte[] data=new byte[8192];
-                    while(stream.read(data)>=0) { /* Drain guest diagnostics without retaining input. */ }
-                } catch(IOException ignored) {}
-            },"prisma-display-log");
-            reader.start();
             writer.start();
+            if(requested) {
+                File enabled=new File(directory,"virgl.ready");
+                for(int i=0;i<150 && !closing && virgl && p.isAlive() && !enabled.isFile();i++)
+                    Thread.sleep(100);
+                boolean accelerated=virgl && enabled.isFile();
+                if(!accelerated)graphics.close();
+                runOnUiThread(()->{
+                    status.setText(accelerated?"Parrot · VirGL":"Parrot · Software");
+                    if(!accelerated && !closing)
+                        Toast.makeText(this,"VirGL no disponible. Se usará software.",Toast.LENGTH_LONG).show();
+                });
+            }
             screen.render(buffer,p);
             if(!closing) error("Se cerró la pantalla de Linux");
         } catch(IOException e) {error(e.getMessage());}
         catch(InterruptedException e) {Thread.currentThread().interrupt();}
         finally {
+            if(links!=null)links.close();
+            if(network!=null)network.close();
+            if(graphics!=null)graphics.close();
             try {
                 if(child!=null) {
                     if(closing && child.isAlive()) child.waitFor(4,TimeUnit.SECONDS);
                     if(child.isAlive()) child.destroy();
                     if(!child.waitFor(4,TimeUnit.SECONDS))child.destroyForcibly().waitFor();
+                    child.getInputStream().close();
                     child.getErrorStream().close();
                 }
                 if(writer!=null) {writer.interrupt();writer.join();}
-                if(reader!=null) reader.join();
             } catch(IOException ignored) {}
             catch(InterruptedException e) {Thread.currentThread().interrupt();}
             finally {
                 screen.close();
                 inUse.set(false);
                 runOnUiThread(LinuxActivity::desktopClosed);
+                if(sessionError!=null)runOnUiThread(this::recover);
             }
         }
     }

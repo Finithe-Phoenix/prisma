@@ -20,6 +20,14 @@ APPS = {
 }
 
 
+if os.getenv("PRISMA_DESKTOP") == "plasma":
+    APPS.update({
+        "term": ["konsole", "--separate"],
+        "files": ["dolphin", "/root"],
+        "shared": ["dolphin", "/root/Compartido"],
+    })
+
+
 class Pointer:
     def __init__(self):
         ptr, string, window = c.c_void_p, c.c_char_p, c.c_ulong
@@ -77,7 +85,7 @@ class Pointer:
 
 
 WINDOW_CLASS = {
-    "term": "xfce4-terminal",
+    "term": APPS["term"][0],
     "editor": "mousepad",
     "code": "geany",
     "web": "netsurf-gtk",

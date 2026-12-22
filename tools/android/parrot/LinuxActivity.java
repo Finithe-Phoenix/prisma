@@ -3,11 +3,6 @@ package dev.prismaemu.linux;
 import android.app.Activity;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.net.ConnectivityManager;
-import android.net.LinkProperties;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
-import java.net.InetAddress;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
@@ -28,7 +23,35 @@ public final class LinuxActivity extends Activity {
     private final StringBuilder transcript = new StringBuilder();
     private Studio ui;
     private Button open;
-    private Button resolution;
+    private Button resolution,profile;
+    private boolean starting;
+    private android.content.SharedPreferences settings() {
+        return getSharedPreferences("display",0);
+    }
+
+    private void chooseProfile() {
+        String[] profiles={"XFCE · ligero","KDE Plasma","Gráficos 3D de Linux"};
+        new android.app.AlertDialog.Builder(this).setTitle("Escritorio y gráficos")
+            .setItems(profiles,(dialog,index)->{
+                if(index==2) {
+                    boolean enabled=settings().getBoolean("virgl",false);
+                    new android.app.AlertDialog.Builder(this).setTitle("Renderizado de aplicaciones")
+                        .setSingleChoiceItems(new String[]{"Software","VirGL · experimental"},enabled?1:0,
+                            (d,mode)->{settings().edit().putBoolean("virgl",mode==1).apply();d.dismiss();refreshDesktop();})
+                        .show();
+                    return;
+                }
+                if(index==1 && !new File(getFilesDir(),"parrot/usr/bin/plasmashell").isFile()) {
+                    new android.app.AlertDialog.Builder(this).setTitle("Instalar KDE Plasma")
+                        .setMessage("Descarga Plasma, Dolphin y Konsole. Reserva 2 GB y deja la terminal libre hasta que termine.")
+                        .setPositiveButton("Instalar",(d,w)->send("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install plasma-desktop kwin-x11 konsole dolphin xdg-utils libglib2.0-bin mesa-utils && echo 'Plasma instalado. Selecciona KDE Plasma.'"))
+                        .setNegativeButton("Cancelar",null).show();
+                    return;
+                }
+                settings().edit().putBoolean("plasma",index==1).apply();
+                refreshDesktop();
+            }).show();
+    }
 
     // The dashboard can resume before X11 has released its files and processes.
     private static java.lang.ref.WeakReference<LinuxActivity> visible =
@@ -54,6 +77,11 @@ public final class LinuxActivity extends Activity {
         boolean active=DesktopActivity.active();
         if(open!=null)open.setText(active?"Volver al escritorio   →":"Abrir escritorio   →");
         if(resolution!=null)resolution.setEnabled(!active);
+        if(profile!=null) {
+            if(resolution!=null)profile.setText((settings().getBoolean("plasma",false)?"KDE Plasma":"XFCE")+
+                (settings().getBoolean("virgl",false)?"   ·   VirGL":"   ·   Software")+"   ▾");
+            profile.setEnabled(!active);
+        }
     }
 
 
@@ -69,7 +97,7 @@ public final class LinuxActivity extends Activity {
     }
 
     private void layout() {
-        open=null;resolution=null;
+        open=null;resolution=null;profile=null;
         ui=new Studio(this);
         int width=getResources().getConfiguration().screenWidthDp;
         boolean wide=width>=850;
@@ -100,13 +128,15 @@ public final class LinuxActivity extends Activity {
             left.setFillViewport(true);
             left.addView(card);
             body.addView(left,ui.dp(Math.min(480,width*37/100)),-1);
-            card.addView(new Studio.Sky(this),new LinearLayout.LayoutParams(-1,ui.dp(190),1));
+            card.addView(new Studio.Sky(this),new LinearLayout.LayoutParams(-1,ui.dp(135),1));
             LinearLayout info=ui.group(true,24);
             card.addView(info);
             ui.label(info,"ENTORNO LOCAL   /   ARM64",12,Studio.MINT,true).setLetterSpacing(.12f);
             ui.space(info,6);
             ui.label(info,"Parrot OS",36,Studio.WHITE,true);
-            ui.label(info,"Escritorio XFCE  ·  Perfil persistente",15,Studio.MUTED,false);
+            ui.space(info,8);
+            profile=ui.button(null,"Escritorio",false,this::chooseProfile);
+            info.addView(profile,-1,ui.dp(48));
             ui.space(info,12);
             android.content.SharedPreferences prefs=getSharedPreferences("display",0);
             android.graphics.Point size=Screen.displaySize(this);
@@ -149,6 +179,8 @@ public final class LinuxActivity extends Activity {
             LinearLayout slim=ui.group(false,8);
             card.addView(slim);
             ui.stretch(ui.label(slim,"Parrot OS",18,Studio.WHITE,true));
+            profile=ui.button(slim,"Perfil",false,this::chooseProfile);
+            ui.button(slim,"Internet",false,()->desktop(Launch.WEB));
             ui.button(slim,"Apps",false,this::suite);
             ui.space(slim,6);
             ui.button(slim,"Escritorio",true,()->desktop(Launch.DESKTOP));
@@ -160,7 +192,7 @@ public final class LinuxActivity extends Activity {
         LinearLayout bar=ui.group(false,0);
         ui.label(bar,">_",20,Studio.MINT,true).setTypeface(Typeface.MONOSPACE);
         ui.space(bar,12);
-        ui.stretch(ui.label(bar,"Terminal",20,Studio.WHITE,true));
+        ui.stretch(ui.label(bar,"Consola Bash",20,Studio.WHITE,true));
         toggle=ui.button(bar,"Cerrar",false,()->{if(child!=null)send("exit");else if(!stopping)start();});
         console.addView(bar);
         ui.space(console,12);
@@ -246,26 +278,39 @@ public final class LinuxActivity extends Activity {
         layout();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Launch.publish(this);
-        start();
+        if(!new File(getFilesDir(),"parrot/usr/bin/bash").isFile())start();
+        else {
+            state.setText("●   Parrot listo");
+            toggle.setText("Abrir Bash");
+            display("Parrot OS   ·   ARM64\n\nEscribe una orden o pulsa Abrir Bash para iniciar la terminal.\nLos archivos se conservan en tu perfil local.\n");
+        }
+        if(Launch.from(getIntent())==Launch.WEB)desktop(Launch.WEB);
+    }
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        if(Launch.from(intent)==Launch.WEB)desktop(Launch.WEB);
     }
     private void desktop(Launch app) {
+        if(app==Launch.WEB) {
+            startActivity(new android.content.Intent(this,WebActivity.class));
+            return;
+        }
         File base=new File(getFilesDir(),"parrot/usr/bin");
         boolean ready=true;
         for(String command:new String[]{"Xvfb","xfdesktop","xfwm4","xfce4-panel","xdotool","python3","thunar","mousepad"})
             ready &= new File(base,command).isFile();
         if(ready && (((app==Launch.WRITER || app==Launch.CALC) && !new File(base,"libreoffice").isFile()) ||
-           (app==Launch.WEB && !new File(base,"netsurf-gtk").isFile()) ||
            (app==Launch.CODE && !new File(base,"geany").isFile()))) {
             suite();
         } else if(ready) {
             startActivity(app.intent(this));
-        } else if(child!=null) {
+        } else if(!stopping) {
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Preparar escritorio XFCE")
                 .setMessage("Se descargarán paquetes de Parrot. Reserva 2 GB y mantén abierta la terminal sin otra orden en curso.")
                 .setPositiveButton("Instalar",(dialog,which)->send(
                     "export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a && apt-get update && "+
-                    "apt-get -y --no-remove --no-install-recommends install python3 wmctrl x11-xserver-utils xfce4-appfinder xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
+                    "apt-get -y --no-remove --no-install-recommends install python3 xdg-utils libglib2.0-bin mesa-utils wmctrl x11-xserver-utils xfce4-appfinder xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
                     "&& localedef --no-archive -i es_MX -f UTF-8 es_MX.UTF-8 && echo 'XFCE listo. Pulsa Escritorio XFCE.'"))
                 .setNegativeButton("Cancelar",null).show();
         } else Toast.makeText(this,"Espera a que se abra Bash",Toast.LENGTH_SHORT).show();
@@ -276,7 +321,8 @@ public final class LinuxActivity extends Activity {
         if(send(command)) line.setText("");
     }
     private boolean send(String command) {
-        if(child==null || stopping || command.length()>4096 || !input.offer(command)) {
+        if(child==null && !starting && !stopping) start();
+        if(stopping || command.length()>4096 || !input.offer(command)) {
             Toast.makeText(this,"Terminal ocupada o cerrada",Toast.LENGTH_SHORT).show();
             return false;
         }
@@ -311,6 +357,8 @@ public final class LinuxActivity extends Activity {
         });
     }
     private void start() {
+        if(starting||child!=null)return;
+        starting=true;
         toggle.setEnabled(false);
         state.setText("Preparando Parrot");
         stopping=false;
@@ -319,33 +367,15 @@ public final class LinuxActivity extends Activity {
         output.setText("");
         worker.execute(this::run);
     }
-    private void network(File root) throws IOException {
-        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
-        LinkProperties props=cm.getLinkProperties(cm.getActiveNetwork());
-        StringBuilder servers=new StringBuilder();
-        if(props!=null && !props.isPrivateDnsActive()) {
-            for(InetAddress address:props.getDnsServers()) {
-                if(!address.isLinkLocalAddress()) {
-                    servers.append("nameserver ").append(address.getHostAddress()).append("\n");
-                }
-            }
-        }
-        if(servers.length()==0) display("DNS de la red no disponible para Linux. Modo local.\n");
-        File etc=new File(root,"etc");
-        if(Files.isSymbolicLink(etc.toPath())) throw new IOException("Directorio de red inválido");
-        File tmp=File.createTempFile("resolver-", ".new",etc);
-        try {
-            Files.write(tmp.toPath(), servers.toString().getBytes(StandardCharsets.US_ASCII));
-            Files.move(tmp.toPath(),new File(etc,"resolv.conf").toPath(),StandardCopyOption.REPLACE_EXISTING);
-        } finally { tmp.delete(); }
-    }
     private void run() {
         Thread writer=null;
+        GuestNetwork network=null;
         try {
             File root=new File(getFilesDir(),"parrot");
             if(!root.exists()) display("Extrayendo Parrot ARM64 en la tableta. El primer inicio puede tardar un minuto.\n");
             Provision.ensure(this,root,()->stopping);
-            network(root);
+            network=new GuestNetwork(this,root);
+            if(!network.update()) display("DNS de Linux no disponible. Internet usa la red de Android.\n");
             Documents.directory(this);
             Process process=Parrot.start(root,getApplicationInfo().nativeLibraryDir,
                 "/usr/bin/script","-qefc",
@@ -378,6 +408,7 @@ public final class LinuxActivity extends Activity {
         } catch(IOException e) { display(e.getMessage()+"\n"); }
         catch(InterruptedException e) { Thread.currentThread().interrupt(); }
         finally {
+            if(network!=null)network.close();
             Process p=child;
             if(p!=null) {
                 p.destroy();
@@ -394,7 +425,7 @@ public final class LinuxActivity extends Activity {
             }
             child=null;
             runOnUiThread(()->{
-                stopping=false;
+                starting=false;stopping=false;
                 state.setText("Sesión cerrada");
                 toggle.setText("Abrir Bash");
                 toggle.setEnabled(true);

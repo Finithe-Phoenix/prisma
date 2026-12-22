@@ -8,6 +8,14 @@ import java.util.Map;
 
 final class Parrot {
     static Process start(File root, String lib, String... command) throws IOException {
+        return spawn(root,lib,true,command);
+    }
+
+    static Process desktop(File root, String lib, String... command) throws IOException {
+        return spawn(root,lib,false,command);
+    }
+
+    private static synchronized Process spawn(File root, String lib, boolean console, String[] command) throws IOException {
         if (!new File(root, "usr/bin/bash").isFile()) {
             throw new IOException("Falta el sistema Parrot ARM64 en este perfil.");
         }
@@ -16,8 +24,11 @@ final class Parrot {
         File links = new File(root.getParentFile(), "libraries");
         if (!links.isDirectory() && !links.mkdir()) throw new IOException("No se pudo preparar el motor");
         java.nio.file.Path alias = new File(links, "libtalloc.so.2").toPath();
-        java.nio.file.Files.deleteIfExists(alias);
-        java.nio.file.Files.createSymbolicLink(alias, new File(lib, "libtalloc.so").toPath());
+        java.nio.file.Path target = new File(lib, "libtalloc.so").toPath();
+        if (!java.nio.file.Files.isSymbolicLink(alias) || !java.nio.file.Files.readSymbolicLink(alias).equals(target)) {
+            java.nio.file.Files.deleteIfExists(alias);
+            java.nio.file.Files.createSymbolicLink(alias, target);
+        }
         ArrayList<String> args = new ArrayList<>(Arrays.asList(
             lib + "/libpr_launcher.so", "--kill-on-exit", "--link2symlink", "--sysvipc", "-0", "-r", root.getPath(),
             "-b", "/dev", "-b", shared.getPath()+":/dev/shm", "-b", "/proc", "-b", "/sys", "-w", "/root",
@@ -34,6 +45,8 @@ final class Parrot {
         env.put("LD_LIBRARY_PATH", lib + ":" + links.getPath());
         env.put("PROOT_LOADER", lib + "/libpr_loader.so");
         env.put("PROOT_TMP_DIR", root.getParent());
+        // A surviving guest process must not keep the display reader blocked.
+        if(!console) builder.redirectOutput(new File("/dev/null"));
         return builder.start();
     }
 }

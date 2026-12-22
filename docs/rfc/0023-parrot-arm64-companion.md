@@ -62,6 +62,33 @@ remain available for smaller memory budgets. wmctrl implements window
 maximization through the window manager protocol. These dependencies come
 from the guest package manager and require no Android system privileges.
 
+## Local browsing, Plasma and 3D
+
+The Internet action opens the Android WebView in an unexported activity.
+This keeps page rendering outside the PRoot process tree. HTTPS navigation
+uses Android DNS and TLS. The guest launcher sends one bounded request by
+atomic rename inside the private runtime directory. A foreground desktop
+checks the scheme, authority and port before opening it. The page has
+no JavaScript interface to the shell or local files. Only install trusted
+guest software. PRoot shares the app UID and is not a security boundary.
+
+The guest tracks Android DNS changes while either session is running.
+With Android Private DNS active the app does not copy plaintext resolvers
+to the guest. The WebView remains available. XFCE and Plasma have separate
+configuration directories in the same persistent home. The Plasma option
+uses plasma-desktop, kwin-x11, Konsole and Dolphin with a session bus.
+The Android host owns the system services. xdg-utils and libglib2.0-bin
+provide URL handler discovery. Bash starts on demand after provisioning
+to limit concurrent processes under Android.
+
+Optional VirGL uses the ARM64 Termux virglrenderer-bin 1.3.0-3 package.
+The project pins its SHA-256 in fetch.py and packages the included license
+files. The server uses GLES and a private Unix socket for one desktop.
+The guest mesa-utils package supplies eglinfo. Only an X11 probe that
+reports virgl enables virpipe. The desktop uses a software fallback
+and keeps Qt Quick in software. The Android display still uses GLES.
+The probe does not certify Vulkan, all OpenGL versions or all programs.
+
 ## Operational limits
 
 Package retrieval and profile transfer require a development machine at setup.
