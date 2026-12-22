@@ -1165,7 +1165,9 @@ fn decode_two_byte(
         tables::TwoByteOpcode::ScalarFpBin => {
             decode_scalar_fp_bin(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::Pminub
+        tables::TwoByteOpcode::Psubb
+        | tables::TwoByteOpcode::Paddb
+        | tables::TwoByteOpcode::Pminub
         | tables::TwoByteOpcode::Pmaxub
         | tables::TwoByteOpcode::Pxor
         | tables::TwoByteOpcode::Pand
@@ -1933,9 +1935,9 @@ fn decode_shift_d_imm(
     if modrm.mod_ != 3 {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
-    let kind = match modrm.reg {
-        2 => VecShiftKind::LogicalShr,
-        6 => VecShiftKind::ShiftL,
+    let kind = match (opcode, modrm.reg) {
+        (0x72, 2) | (0x73, 3) => VecShiftKind::LogicalShr,
+        (0x72, 6) | (0x73, 7) => VecShiftKind::ShiftL,
         _ => return Err(crate::DecodeError::UnsupportedOpcode(opcode)),
     };
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
@@ -1951,12 +1953,20 @@ fn decode_shift_d_imm(
     let shifted = alloc_ref(stmts);
     stmts.push(Stmt::new(
         Some(shifted),
-        Op::VecShiftImm(VecShiftImm {
-            kind,
-            src,
-            count,
-            lane: VecLane::S4,
-        }),
+        if opcode == 0x73 {
+            Op::VecShiftBytes(VecShiftBytes {
+                src,
+                count,
+                is_left: kind == VecShiftKind::ShiftL,
+            })
+        } else {
+            Op::VecShiftImm(VecShiftImm {
+                kind,
+                src,
+                count,
+                lane: VecLane::S4,
+            })
+        },
     ));
     stmts.push(Stmt::new(
         None,
@@ -1978,7 +1988,9 @@ fn decode_vec_logic(
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
         0x57 => !prefixes.operand_override && prefixes.rep.is_none(),
-        0xda | 0xdb | 0xde | 0xeb | 0xef => prefixes.operand_override && prefixes.rep.is_none(),
+        0xda | 0xdb | 0xde | 0xeb | 0xef | 0xf8 | 0xfc => {
+            prefixes.operand_override && prefixes.rep.is_none()
+        }
         _ => false,
     };
     if !valid_prefix
@@ -2022,6 +2034,8 @@ fn decode_vec_logic(
         Some(result),
         Op::VecBinOp(VecBinOp {
             op: match opcode {
+                0xf8 => VecBinOpKind::Sub,
+                0xfc => VecBinOpKind::Add,
                 0xda => VecBinOpKind::UMin,
                 0xde => VecBinOpKind::UMax,
                 0xdb => VecBinOpKind::And,
@@ -13165,6 +13179,41 @@ mod tests {
                 }
             ]
         ));
+    }
+
+    #[test]
+    fn decode_byte_shifts_keeps_the_entire_count() {
+        for (mr, left) in [(0xff, true), (0xdf, false)] {
+            for count in [0, 7, 8, 15, 16, 255] {
+                let code = [0x66, 0x41, 15, 0x73, mr, count];
+                let d = decode_one(&code, 0).unwrap();
+                assert_eq!(d.bytes_consumed, code.len());
+                assert_eq!(d.stmts[0].op, Op::LoadVecReg(LoadVecReg { xmm_index: 15 }));
+                assert_eq!(
+                    d.stmts[1].op,
+                    Op::VecShiftBytes(VecShiftBytes {
+                        src: 0,
+                        count,
+                        is_left: left
+                    })
+                );
+                assert_eq!(
+                    d.stmts[2].op,
+                    Op::StoreVecReg(StoreVecReg {
+                        xmm_index: 15,
+                        value: 1
+                    })
+                );
+                assert!(decode_one(&code[..5], 0).is_err());
+            }
+        }
+        for code in [
+            [0x66, 15, 0x73, 0xd0, 1],
+            [0x66, 15, 0x73, 0x18, 2],
+            [0x66, 15, 0x72, 0xd8, 4],
+        ] {
+            assert!(decode_one(&code, 0).is_err());
+        }
     }
 
     #[test]

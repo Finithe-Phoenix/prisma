@@ -697,6 +697,18 @@ fn trace(
                 3_188_591_978 => {
                     assert_eq!((m.rip, m.control.cpl), (0x454386, 3));
                 }
+                3_188_607_464 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x403653, 0xbb0a_59f0_454a_d925, 3)
+                    );
+                    assert_eq!(m.fetch::<5>(m.rip), Ok([0x66, 15, 0x70, 0xc0, 0]));
+                }
+                3_188_607_465 => {
+                    assert_eq!((m.rip, m.control.cpl), (0x403658, 3));
+                    let byte = m.frame.gpr[prisma_runtime::executor::gpr::RSI] as u8;
+                    assert_eq!(m.frame.xmm(0), Some([byte; 16]));
+                }
                 _ => {}
             }
         }

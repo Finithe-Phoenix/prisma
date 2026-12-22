@@ -265,6 +265,11 @@ fn unaligned_sse_operands_do_not_commit_on_gp() {
         &[0x66, 15, 0x64, 3],
         &[0x66, 15, 0xda, 3],
         &[0x66, 15, 0xde, 3],
+        &[0x66, 15, 0xf8, 3],
+        &[0x66, 15, 0xfc, 3],
+        &[0x66, 15, 0x70, 3, 0],
+        &[0xf2, 15, 0x70, 3, 0],
+        &[0xf3, 15, 0x70, 3, 0],
     ] {
         let mut m = guest(code);
         m.frame.gpr[3] = 0xc001;
@@ -341,8 +346,8 @@ fn fences_fetch_exactly_three_bytes_without_aliasing_fxsave() {
 #[test]
 fn compare_xmm_integer_lanes_against_native_sse2() {
     use std::arch::x86_64::{
-        _mm_add_epi32, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_min_epu8,
-        _mm_storeu_si128, _mm_xor_si128,
+        _mm_add_epi32, _mm_add_epi8, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_max_epu8,
+        _mm_min_epu8, _mm_storeu_si128, _mm_sub_epi8, _mm_xor_si128,
     };
     let mut t = Translator::for_dispatch();
     let mut seed = 0xb617_cafe_u32;
@@ -352,7 +357,7 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
             (seed >> 24) as u8
         })
     };
-    for op in [0xef, 0xfe, 0x64, 0x74, 0xda, 0xde] {
+    for op in [0xef, 0xfe, 0x64, 0x74, 0xda, 0xde, 0xf8, 0xfc] {
         for memory in [false, true] {
             let mut m = guest(&[0x66, 15, op, if memory { 3 } else { 0xc1 }]);
             m.frame.gpr[3] = 0xc000;
@@ -369,6 +374,8 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
                         0xfe => _mm_add_epi32(lhs, rhs),
                         0x64 => _mm_cmpgt_epi8(lhs, rhs),
                         0x74 => _mm_cmpeq_epi8(lhs, rhs),
+                        0xf8 => _mm_sub_epi8(lhs, rhs),
+                        0xfc => _mm_add_epi8(lhs, rhs),
                         0xda => _mm_min_epu8(lhs, rhs),
                         0xde => _mm_max_epu8(lhs, rhs),
                         _ => _mm_xor_si128(lhs, rhs),
@@ -720,4 +727,103 @@ fn pmovmskb_packs_every_mask_in_byte_order_and_zero_extends_r8d() {
         assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 5, 0xad7, 1));
     }
     assert!(prisma_decoder::decode_one(&[0x66, 15, 0xd7, 0], 0).is_err());
+}
+
+#[test]
+fn shuffle_selects_four_lanes_for_all_immediates() {
+    let mut t = Translator::for_dispatch();
+    let src = std::array::from_fn(|i| (i as u8) * 13 + 2);
+    for prefix in [0x66, 0xf2, 0xf3] {
+        let mut m = guest(&[]);
+        for control in 0..=255u8 {
+            let width = if prefix == 0x66 { 4 } else { 2 };
+            let start = if prefix == 0xf3 { 8 } else { 0 };
+            let mut expected = src;
+            let mut c = control;
+            for i in 0..4 {
+                let dst = start + width * i;
+                let from = start + width * usize::from(c % 4);
+                expected[dst..dst + width].copy_from_slice(&src[from..from + width]);
+                c /= 4;
+            }
+            for mr in [0xf8, 0xff, 0x38] {
+                let memory = mr == 0x38;
+                let code = [prefix, 0x45, 15, 0x70, mr, control];
+                assert_eq!(crate::scalar::jit_safe(&code, ENTRY), !memory);
+                if !memory {
+                    t.translate_dispatch_instruction(ENTRY, &code).unwrap();
+                }
+                m.rip = ENTRY;
+                m.frame.rflags = 0xad7;
+                m.frame.cf = 1;
+                m.frame.gpr[8] = 0xc000;
+                m.frame.set_xmm(15, if mr == 0xff { src } else { [0; 16] });
+                m.frame.set_xmm(8, if memory { [0; 16] } else { src });
+                m.ram.write(ENTRY, &code).unwrap();
+                m.ram.write(0xc000, &src).unwrap();
+                assert_eq!(
+                    m.step(&mut t),
+                    Ok(if memory {
+                        Step::System
+                    } else {
+                        preferred_step()
+                    }),
+                    "code {code:x?}"
+                );
+                assert_eq!(m.frame.xmm(15), Some(expected), "code {code:x?}");
+                assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 6, 0xad7, 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn shifts_stay_within_the_selected_width_for_every_count() {
+    let mut t = Translator::for_dispatch();
+    let a = std::array::from_fn(|i| (i * 13 + 49) as u8);
+    let mut m = guest(&[]);
+    for count in 0..=255u8 {
+        for (op, mr, left) in [
+            (0x73, 0xff, true),
+            (0x73, 0xdf, false),
+            (0x72, 0xf7, true),
+            (0x72, 0xd7, false),
+        ] {
+            let mut expected = [0u8; 16];
+            let width = if op == 0x73 { 128 } else { 32 };
+            let shift = usize::from(count) * if op == 0x73 { 8 } else { 1 };
+            for bit in 0..128usize {
+                let to = if left {
+                    bit.checked_add(shift)
+                } else {
+                    bit.checked_sub(shift)
+                };
+                if let Some(dst) = to.filter(|i| i / width == bit / width) {
+                    expected[dst / 8] |= ((a[bit / 8] >> (bit % 8)) & 1) << (dst % 8);
+                }
+            }
+            let code = [0x66, 0x41, 15, op, mr, count];
+            assert!(crate::scalar::jit_safe(&code, ENTRY));
+            t.translate_dispatch_instruction(ENTRY, &code).unwrap();
+            m.rip = ENTRY;
+            m.ram.write(ENTRY, &code).unwrap();
+            m.frame.set_xmm(15, a);
+            assert_eq!(m.step(&mut t), Ok(preferred_step()));
+            assert_eq!(m.frame.xmm(15), Some(expected), "code {code:x?}");
+        }
+    }
+}
+
+#[test]
+fn byte_arithmetic_wraps_without_carrying_between_neighbors() {
+    let mut t = Translator::for_dispatch();
+    let a = [0, 255, 127, 128].repeat(4);
+    let b = [1, 1, 128, 255].repeat(4);
+    for (op, expected) in [(0xf8, [255, 254, 255, 129]), (0xfc, [1, 0, 255, 127])] {
+        let mut m = guest(&[0x66, 15, op, 0xc1]);
+        m.frame.set_xmm(0, a.as_slice().try_into().unwrap());
+        m.frame.set_xmm(1, b.as_slice().try_into().unwrap());
+        assert_eq!(m.step(&mut t), Ok(preferred_step()));
+        assert_eq!(m.frame.xmm(0).unwrap().as_slice(), expected.repeat(4));
+    }
 }

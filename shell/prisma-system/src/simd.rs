@@ -15,7 +15,7 @@ pub(super) fn xmm(code: &[u8]) -> bool {
         return true;
     }
     let (prefix, body) = match code {
-        [p @ (0x66 | 0xf3), tail @ ..] => (*p, tail),
+        [p @ (0x66 | 0xf2 | 0xf3), tail @ ..] => (*p, tail),
         _ => (0, code),
     };
     let body = match body {
@@ -25,7 +25,8 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     matches!(
         (prefix, body),
         (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57, ..])
-            | (0x66, [15, 0x64 | 0x74 | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0x66, [15, 0x64 | 0x72 | 0x73 | 0x74 | 0xf8 | 0xfc | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0x66 | 0xf2 | 0xf3, [15, 0x70, ..])
             | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
 }
@@ -77,8 +78,10 @@ fn unpack(a: [u8; 16], b: [u8; 16], lane: VecLane, high: bool) -> [u8; 16] {
 #[inline(never)]
 pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(), Error> {
     let pc = canonical(m.rip.wrapping_add(d.bytes_consumed as u64))?;
-    let aligned =
-        code[0] != 0xf3 && !matches!(super::scalar::operands(code), [15, 0x10 | 0x11, ..]);
+    let aligned = !matches!(
+        code,
+        [0xf3, 15, 0x6f | 0x7f, ..] | [0xf3, 0x40..=0x47, 15, 0x6f | 0x7f, ..]
+    ) && !matches!(super::scalar::operands(code), [15, 0x10 | 0x11, ..]);
     let mut values = [None; 16];
     for (number, stmt) in d.stmts.iter().enumerate() {
         let get = |id: Ref| {
@@ -152,6 +155,52 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                     .ok_or(Error::Unsupported)?,
             ),
             Op::LoadVec(x) => Value::Vector(m.load(address(x.addr, 16)?, m.control.cpl)?),
+            Op::VecShiftBytes(x) => {
+                let source = u128::from_le_bytes(vec(x.src)?);
+                let bits = u32::from(x.count) * 8;
+                let shifted = if x.is_left {
+                    source.checked_shl(bits)
+                } else {
+                    source.checked_shr(bits)
+                };
+                Value::Vector(shifted.unwrap_or_default().to_le_bytes())
+            }
+            Op::VecShiftImm(x) if x.lane == VecLane::S4 => {
+                let mut out = vec(x.src)?;
+                for word in out.as_chunks_mut::<4>().0 {
+                    let old = u32::from_le_bytes(*word);
+                    let shift = u32::from(x.count);
+                    let new = match x.kind {
+                        prisma_ir::VecShiftKind::ShiftL => old.checked_shl(shift),
+                        prisma_ir::VecShiftKind::LogicalShr => old.checked_shr(shift),
+                        _ => return Err(Error::Unsupported),
+                    };
+                    *word = new.unwrap_or_default().to_le_bytes();
+                }
+                Value::Vector(out)
+            }
+            Op::VecShuffle32x4(x) => {
+                let src = vec(x.src)?;
+                Value::Vector(std::array::from_fn(|i| {
+                    let lane = (x.control >> (2 * (i / 4))) & 3;
+                    src[4 * usize::from(lane) + i % 4]
+                }))
+            }
+            Op::VecShuffleH4(x) => {
+                let src = vec(x.src)?;
+                let base = if x.is_high { 8 } else { 0 };
+                let mut out = src;
+                for (i, lane) in out[base..base + 8]
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .enumerate()
+                {
+                    let start = base + 2 * usize::from((x.control >> (2 * i)) & 3);
+                    lane.copy_from_slice(&src[start..start + 2]);
+                }
+                Value::Vector(out)
+            }
             Op::VecCmp(x) if x.lane == VecLane::B16 => {
                 let a = vec(x.lhs)?;
                 let b = vec(x.rhs)?;
@@ -178,6 +227,12 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 let a = vec(x.lhs)?;
                 let b = vec(x.rhs)?;
                 Value::Vector(match (x.op, x.lane) {
+                    (VecBinOpKind::Add, VecLane::B16) => {
+                        std::array::from_fn(|i| a[i].wrapping_add(b[i]))
+                    }
+                    (VecBinOpKind::Sub, VecLane::B16) => {
+                        std::array::from_fn(|i| a[i].wrapping_sub(b[i]))
+                    }
                     (VecBinOpKind::UMin, VecLane::B16) => std::array::from_fn(|i| a[i].min(b[i])),
                     (VecBinOpKind::UMax, VecLane::B16) => std::array::from_fn(|i| a[i].max(b[i])),
                     (VecBinOpKind::And, _) => std::array::from_fn(|i| a[i] & b[i]),

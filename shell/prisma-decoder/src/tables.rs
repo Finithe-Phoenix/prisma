@@ -235,7 +235,7 @@ pub enum TwoByteOpcode {
     MovGprToXmm,
     /// PSHUFD xmm, xmm/m128, imm8 (66 0F 70 /r ib).
     Pshufd,
-    /// Packed dword shift by immediate group (66 0F 72 /2,/6 ib).
+    /// Packed dword or whole-register byte shifts (66 0F 72 or 73).
     ShiftDImm,
     /// PUNPCKL*/PUNPCKH* xmm, xmm/m128 (66 0F 60..6D /r).
     Punpck,
@@ -255,6 +255,8 @@ pub enum TwoByteOpcode {
     XorPs,
     /// PXOR xmm, xmm/m128 (66 0F EF /r).
     Pxor,
+    Psubb,
+    Paddb,
     Pminub,
     Pmaxub,
     Pand,
@@ -466,7 +468,7 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0x6Eu8 => TwoByteOpcode::MovGprToXmm,
         0x6Fu8 => TwoByteOpcode::MovVecLoad,
         0x70u8 => TwoByteOpcode::Pshufd,
-        0x72u8 => TwoByteOpcode::ShiftDImm,
+        0x72u8 | 0x73u8 => TwoByteOpcode::ShiftDImm,
         0x77u8 => TwoByteOpcode::MmxStateNoop,
         0x7Eu8 => TwoByteOpcode::MovXmmToGpr,
         0x7Fu8 | 0xE7u8 => TwoByteOpcode::MovVecStore,
@@ -496,6 +498,8 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0x16u8 => TwoByteOpcode::MovHigh,
         0xD6u8 => TwoByteOpcode::MovqStore,
         0xD7u8 => TwoByteOpcode::Pmovmskb,
+        0xF8u8 => TwoByteOpcode::Psubb,
+        0xFCu8 => TwoByteOpcode::Paddb,
         0xDAu8 => TwoByteOpcode::Pminub,
         0xDEu8 => TwoByteOpcode::Pmaxub,
         0xDBu8 => TwoByteOpcode::Pand,

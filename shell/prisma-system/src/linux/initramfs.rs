@@ -232,7 +232,7 @@ mod tests {
                 r.context.first_user,
                 Some((3_188_375_533, 0x40b300, 0x40b304))
             );
-            assert!(r.steps >= limit.min(3_188_591_978), "{r:?}");
+            assert!(r.steps >= limit.min(3_188_607_465), "{r:?}");
         }
         if limit >= 3_188_359_916 {
             assert!(r.steps >= 3_188_359_916, "{r:?}");
@@ -427,6 +427,37 @@ fn verified_lab_image_busybox_strlen() {
                 "start={start:#x}"
             );
             assert_eq!(m.ram.region(start - 1, s.len()).unwrap(), &s[..]);
+        }
+    }
+}
+
+#[test]
+fn verified_lab_image_busybox_memset() {
+    use prisma_runtime::executor::gpr::{RDI, RDX, RSI};
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let bytes = std::fs::read(binary).unwrap();
+    let mut m = busybox_before_syscall(&bytes);
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    for n in [
+        0usize, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 4095, 16384,
+    ] {
+        for value in [0u64, 0x1234_ab80, u64::MAX] {
+            let mut expected = vec![0x5a; n + 35];
+            m.ram.write(0x710000, &expected).unwrap();
+            m.frame.gpr[RDI] = 0x710003;
+            m.frame.gpr[RSI] = value;
+            m.frame.gpr[RDX] = n as u64;
+            assert_eq!(invoke_guest(&mut m, &mut t, 0x403640), 0x710003);
+            expected[3..3 + n].fill(value as u8);
+            let actual = m.ram.region(0x710000, expected.len()).unwrap();
+            assert_eq!(
+                actual.iter().zip(&expected).position(|(a, b)| a != b),
+                None,
+                "size {n}, value {value:#x}"
+            );
         }
     }
 }

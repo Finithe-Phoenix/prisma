@@ -965,13 +965,19 @@ fn lower_stmt(
                     emit_vec_add_u32x2(asm, dst_lo, lhs_lo, rhs_lo);
                     emit_vec_add_u32x2(asm, dst_hi, lhs_hi, rhs_hi);
                 }
-                prisma_ir::VecBinOpKind::UMin | prisma_ir::VecBinOpKind::UMax
+                prisma_ir::VecBinOpKind::Add
+                | prisma_ir::VecBinOpKind::Sub
+                | prisma_ir::VecBinOpKind::UMin
+                | prisma_ir::VecBinOpKind::UMax
                     if bin.lane == prisma_ir::VecLane::B16 =>
                 {
-                    let op = if bin.op == prisma_ir::VecBinOpKind::UMin {
-                        0x2e21_6c00 // UMIN v0.8b, v0.8b, v1.8b
-                    } else {
-                        0x2e21_6400 // UMAX v0.8b, v0.8b, v1.8b
+                    // v0.8b, v0.8b, v1.8b
+                    let op = match bin.op {
+                        prisma_ir::VecBinOpKind::Add => 0x0e21_8400,
+                        prisma_ir::VecBinOpKind::Sub => 0x2e21_8400,
+                        prisma_ir::VecBinOpKind::UMin => 0x2e21_6c00,
+                        prisma_ir::VecBinOpKind::UMax => 0x2e21_6400,
+                        _ => return Err(LowerError::UnsupportedOp("VecBinOp")),
                     };
                     emit_byte_pair(
                         asm,
@@ -1010,6 +1016,14 @@ fn lower_stmt(
         }
         Op::VecShiftImm(shift) => {
             lower_vec_shift_imm(stmt, asm, vec_values, shift)?;
+        }
+        Op::VecShiftBytes(shift) => {
+            let result = stmt
+                .result
+                .ok_or(LowerError::MissingResult("VecShiftBytes"))?;
+            let src = vec_pair(vec_values, shift.src)?;
+            let dst = alloc_vec_pair(vec_values, result)?;
+            emit_byte_shift(asm, dst, src, shift.count, shift.is_left);
         }
         Op::LoadVecReg(load) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("LoadVecReg"))?;
@@ -3196,6 +3210,7 @@ fn defines_scalar_register(stmt: &Stmt) -> bool {
                 | Op::VecShuffleH4(_)
                 | Op::VecCmp(_)
                 | Op::VecShiftImm(_)
+                | Op::VecShiftBytes(_)
                 | Op::LoadVecReg(_)
                 | Op::LoadVec(_)
                 | Op::IntToFpScalar(_)
@@ -3393,6 +3408,45 @@ fn emit_vec_add_u32x2(asm: &mut Arm64Assembler, dst: u8, lhs: u8, rhs: u8) {
     asm.uxtw_x(FLAG_ALIGN_LHS_REG, FLAG_ALIGN_LHS_REG);
     asm.lsl_x_imm(FLAG_ALIGN_LHS_REG, FLAG_ALIGN_LHS_REG, 32);
     asm.orr_x(dst, dst, FLAG_ALIGN_LHS_REG);
+}
+
+fn emit_byte_shift(asm: &mut Arm64Assembler, dst: (u8, u8), src: (u8, u8), count: u8, left: bool) {
+    let ((a, b), (lo, hi)) = if left {
+        (src, dst)
+    } else {
+        ((src.1, src.0), (dst.1, dst.0))
+    };
+    let shift = if left {
+        Arm64Assembler::lsl_x_imm
+    } else {
+        Arm64Assembler::lsr_x_imm
+    };
+    let reverse = if left {
+        Arm64Assembler::lsr_x_imm
+    } else {
+        Arm64Assembler::lsl_x_imm
+    };
+    match count {
+        0 => {
+            asm.mov_x(lo, a);
+            asm.mov_x(hi, b);
+        }
+        1..=7 => {
+            let bits = count * 8;
+            shift(asm, lo, a, bits);
+            shift(asm, hi, b, bits);
+            reverse(asm, CAS_STATUS_REG, a, 64 - bits);
+            asm.orr_x(hi, hi, CAS_STATUS_REG);
+        }
+        8..=15 => {
+            asm.mov_x(lo, 31);
+            shift(asm, hi, a, (count - 8) * 8);
+        }
+        _ => {
+            asm.mov_x(lo, 31);
+            asm.mov_x(hi, 31);
+        }
+    }
 }
 
 fn lower_vec_shift_imm(
@@ -6070,6 +6124,45 @@ mod tests {
             assert!(code.contains(&uxtw_x(dst, dst)));
             assert!(code.contains(&lsr_x_imm(FLAG_ALIGN_LHS_REG, lhs, 32)));
             assert!(code.contains(&lsr_x_imm(CAS_STATUS_REG, rhs, 32)));
+        }
+    }
+
+    #[test]
+    fn lowers_byte_shifts_across_the_register_pair() {
+        let (src, dst) = (VEC_REG_PAIRS[0], VEC_REG_PAIRS[1]);
+        for is_left in [false, true] {
+            for count in [0, 1, 8, 15, 16, 255] {
+                let func = function(vec![
+                    Stmt::new(Some(0), Op::VecConstant(VecConstant { lo: 1, hi: 2 })),
+                    Stmt::new(
+                        Some(1),
+                        Op::VecShiftBytes(prisma_ir::VecShiftBytes {
+                            src: 0,
+                            count,
+                            is_left,
+                        }),
+                    ),
+                ]);
+                let code = Lowerer::new().lower_function(&func).unwrap();
+                let (a, b) = if is_left {
+                    (src.0, dst.1)
+                } else {
+                    (src.1, dst.0)
+                };
+                match count {
+                    0 => assert!(
+                        code.contains(&mov_x(dst.0, src.0)) && code.contains(&mov_x(dst.1, src.1))
+                    ),
+                    1 => assert!(code.contains(&orr_x(b, b, CAS_STATUS_REG))),
+                    8 | 15 => {
+                        let shift = if is_left { lsl_x_imm } else { lsr_x_imm };
+                        assert!(code.contains(&shift(b, a, (count - 8) * 8)));
+                    }
+                    _ => assert!(
+                        code.contains(&mov_x(dst.0, 31)) && code.contains(&mov_x(dst.1, 31))
+                    ),
+                }
+            }
         }
     }
 
