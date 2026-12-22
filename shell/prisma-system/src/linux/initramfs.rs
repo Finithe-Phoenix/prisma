@@ -232,7 +232,7 @@ mod tests {
                 r.context.first_user,
                 Some((3_188_375_533, 0x40b300, 0x40b304))
             );
-            assert!(r.steps >= limit.min(3_188_607_465), "{r:?}");
+            assert!(r.steps >= limit.min(3_188_615_859), "{r:?}");
         }
         if limit >= 3_188_359_916 {
             assert!(r.steps >= 3_188_359_916, "{r:?}");
@@ -458,6 +458,52 @@ fn verified_lab_image_busybox_memset() {
                 None,
                 "size {n}, value {value:#x}"
             );
+        }
+    }
+}
+
+#[test]
+fn verified_lab_image_busybox_strcmp() {
+    use prisma_runtime::executor::gpr::{RDI, RSI};
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let bytes = std::fs::read(binary).unwrap();
+    let mut m = busybox_before_syscall(&bytes);
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    // Each input terminates at or before the final mapped byte, with
+    // all possible relative alignments and both pointer orders.
+    for entry in [0x430360, 0x4317b0] {
+        for n in [0usize, 1, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 255, 1023] {
+            let a = 0x7fffff - n as u64;
+            let mut lhs = vec![0x81; n + 1];
+            lhs[n] = 0;
+            m.ram.write(a, &lhs).unwrap();
+            for alignment in 0..16 {
+                let b = 0x710000 + alignment;
+                for (i, value, want) in [
+                    (n, 0, 0),
+                    (n, 255, -255),
+                    (n / 2, 1, if n == 0 { -1 } else { 128 }),
+                ] {
+                    let mut rhs = lhs.clone();
+                    rhs.push(0);
+                    rhs[i] = value;
+                    m.ram.write(b, &rhs).unwrap();
+                    for (rdi, rsi, expected) in [(a, b, want), (b, a, -want)] {
+                        m.frame.gpr[RDI] = rdi;
+                        m.frame.gpr[RSI] = rsi;
+                        assert_eq!(
+                            invoke_guest(&mut m, &mut t, entry) as i32,
+                            expected,
+                            "entry={entry:#x}, rdi={rdi:#x}, rsi={rsi:#x}, n={n}, i={i}"
+                        );
+                    }
+                    assert_eq!(m.ram.region(b, rhs.len()).unwrap(), rhs);
+                }
+            }
+            assert_eq!(m.ram.region(a, lhs.len()).unwrap(), lhs);
         }
     }
 }

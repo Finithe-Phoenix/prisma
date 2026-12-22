@@ -5,7 +5,10 @@ use prisma_decoder::Decoded;
 use prisma_ir::{FenceKind, Op, OpSize, Ref, VecBinOpKind, VecCmpKind, VecLane};
 
 pub(super) fn xmm(code: &[u8]) -> bool {
-    if matches!(code, [0x66, 0x48..=0x4f, 15, 0x6e | 0x7e | 0xd6, ..]) {
+    if matches!(
+        code,
+        [0x66, 0x48..=0x4f, 15, 0x12 | 0x16 | 0x6e | 0x7e | 0xd6, ..]
+    ) {
         return true;
     }
     if matches!(
@@ -25,7 +28,7 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     matches!(
         (prefix, body),
         (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57, ..])
-            | (0x66, [15, 0x64 | 0x72 | 0x73 | 0x74 | 0xf8 | 0xfc | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0x66, [15, 0x12 | 0x16 | 0x64 | 0x72 | 0x73 | 0x74 | 0xf8 | 0xfc | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
             | (0x66 | 0xf2 | 0xf3, [15, 0x70, ..])
             | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
@@ -155,6 +158,11 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                     .ok_or(Error::Unsupported)?,
             ),
             Op::LoadVec(x) => Value::Vector(m.load(address(x.addr, 16)?, m.control.cpl)?),
+            Op::VecInsertLane(x) if x.lane == VecLane::D2 && x.lane_idx < 2 => {
+                let mut out = vec(x.lhs_xmm)?;
+                out.as_chunks_mut::<8>().0[usize::from(x.lane_idx)] = word(x.value)?.to_le_bytes();
+                Value::Vector(out)
+            }
             Op::VecShiftBytes(x) => {
                 let source = u128::from_le_bytes(vec(x.src)?);
                 let bits = u32::from(x.count) * 8;

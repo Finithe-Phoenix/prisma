@@ -1094,6 +1094,18 @@ fn lower_stmt(
         Op::FpToIntScalar(convert) => {
             lower_fp_to_int_scalar(stmt, asm, values, vec_values, convert)?;
         }
+        Op::VecInsertLane(x) if x.lane == prisma_ir::VecLane::D2 && x.lane_idx < 2 => {
+            let result = stmt
+                .result
+                .ok_or(LowerError::MissingResult("VecInsertLane"))?;
+            let src = values
+                .get(x.value)
+                .ok_or(LowerError::MissingValue(x.value))?;
+            let (lo, hi) = vec_pair(vec_values, x.lhs_xmm)?;
+            let (dst_lo, dst_hi) = alloc_vec_pair(vec_values, result)?;
+            asm.mov_x(dst_lo, if x.lane_idx == 0 { src } else { lo });
+            asm.mov_x(dst_hi, if x.lane_idx == 1 { src } else { hi });
+        }
         Op::XmmFromGpr(x) => {
             let result = stmt.result.ok_or(LowerError::MissingResult("XmmFromGpr"))?;
             let src = values
@@ -3216,6 +3228,7 @@ fn defines_scalar_register(stmt: &Stmt) -> bool {
                 | Op::IntToFpScalar(_)
                 | Op::VecFpScalarBinOp(_)
                 | Op::FpCvtScalar(_)
+                | Op::VecInsertLane(_)
                 | Op::XmmFromGpr(_)
                 | Op::VecClMul(_)
                 | Op::VecF16Cvt(_)
@@ -5607,6 +5620,36 @@ mod tests {
         assert!(words.contains(&strb_unsigned(REP_VALUE_REG, MEM_ADDR_SCRATCH, 0)));
         assert!(words.contains(&sub_x_imm(REP_RDI_REG, REP_RDI_REG, 1)));
         assert_eq!(words.last(), Some(&0xD65F_03C0));
+    }
+
+    #[test]
+    fn insert_qword_keeps_the_opposite_register() {
+        for lane_idx in [0, 1] {
+            let func = function(vec![
+                Stmt::new(
+                    Some(0),
+                    Op::Constant(Constant {
+                        value: 7,
+                        size: OpSize::I64,
+                    }),
+                ),
+                Stmt::new(Some(1), Op::VecConstant(VecConstant { lo: 1, hi: 2 })),
+                Stmt::new(
+                    Some(2),
+                    Op::VecInsertLane(prisma_ir::VecInsertLane {
+                        lhs_xmm: 1,
+                        value: 0,
+                        lane_idx,
+                        lane: VecLane::D2,
+                    }),
+                ),
+            ]);
+            let code = Lowerer::new().lower_function(&func).unwrap();
+            let (lo, hi) = VEC_REG_PAIRS[0];
+            let (a, b) = VEC_REG_PAIRS[1];
+            assert!(code.contains(&mov_x(a, if lane_idx == 0 { value_reg(0) } else { lo })));
+            assert!(code.contains(&mov_x(b, if lane_idx == 1 { value_reg(0) } else { hi })));
+        }
     }
 
     #[test]

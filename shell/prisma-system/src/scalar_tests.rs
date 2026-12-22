@@ -2316,6 +2316,9 @@ fn xchg_rex_selects_spl_and_register_widths_match_on_arm() {
         (&[0x66, 0x87, 0xd8][..], 3, 0xffff, false),
         (&[0x87, 0xd8][..], 3, 0xffff_ffff, true),
         (&[0x4c, 0x87, 0xd8][..], 11, u64::MAX, false),
+        (&[0x91][..], 1, 0xffff_ffff, true),
+        (&[0x66, 0x97][..], 7, 0xffff, false),
+        (&[0x49, 0x93][..], 11, u64::MAX, false),
     ] {
         for scalar in [true, false] {
             if !scalar && !cfg!(target_arch = "aarch64") {

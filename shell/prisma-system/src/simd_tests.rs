@@ -531,6 +531,8 @@ fn xmm_scalar_memory_checks_exact_width_and_retries_without_partial_stores() {
         (&[0x66, 0x48, 15, 0x7e, 0], 8, true),
         (&[0xf3, 15, 0x7e, 0], 8, false),
         (&[15, 0x16, 0], 8, false),
+        (&[0x66, 15, 0x12, 0], 8, false),
+        (&[0x66, 15, 0x16, 0], 8, false),
         (&[0x66, 15, 0xd6, 0], 8, true),
     ] {
         let mut m = guest(code);
@@ -559,7 +561,10 @@ fn xmm_scalar_memory_checks_exact_width_and_retries_without_partial_stores() {
             );
         } else {
             let mut expected = [0; 16];
-            if code[0] == 15 {
+            if code == [0x66, 15, 0x12, 0] {
+                expected[..8].fill(0x55);
+                expected[8..].fill(0x11);
+            } else if code[0] == 15 || code == [0x66, 15, 0x16, 0] {
                 expected[..8].fill(0x11);
                 expected[8..].fill(0x55);
             } else {
@@ -825,5 +830,31 @@ fn byte_arithmetic_wraps_without_carrying_between_neighbors() {
         m.frame.set_xmm(1, b.as_slice().try_into().unwrap());
         assert_eq!(m.step(&mut t), Ok(preferred_step()));
         assert_eq!(m.frame.xmm(0).unwrap().as_slice(), expected.repeat(4));
+    }
+}
+
+#[test]
+fn mov_pd_halves_use_a_live_unaligned_address_and_keep_the_other_half() {
+    let mut t = Translator::for_dispatch();
+    for op in [0x12, 0x16] {
+        let code = [0x66, 0x45, 15, op, 0x78, 3];
+        let mut m = guest(&code);
+        assert!(!crate::scalar::jit_safe(&code, ENTRY));
+        for base in [0xc000, 0xd000] {
+            let input = base + 3u64;
+            let mut expected = [0xba; 16];
+            m.frame.gpr[8] = base;
+            m.frame.rflags = 0xad7;
+            m.frame.cf = 1;
+            m.frame.set_xmm(15, expected);
+            m.rip = ENTRY;
+            m.ram.write(input, &input.to_le_bytes()).unwrap();
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+            let offset = if op == 0x12 { 0 } else { 8 };
+            expected[offset..offset + 8].copy_from_slice(&input.to_le_bytes());
+            assert_eq!(m.frame.xmm(15), Some(expected));
+            assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 6, 0xad7, 1));
+        }
+        assert!(prisma_decoder::decode_one(&[0x66, 15, op, 0xc1], 0).is_err());
     }
 }

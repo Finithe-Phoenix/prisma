@@ -1150,6 +1150,12 @@ fn decode_two_byte(
         tables::TwoByteOpcode::MovXmmToGpr if prefixes.rep == Some(0xf3) => {
             decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
+        tables::TwoByteOpcode::MovLowPd | tables::TwoByteOpcode::MovHigh
+            if prefixes.operand_override =>
+        {
+            decode_mov_pd_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
+        tables::TwoByteOpcode::MovLowPd => Err(crate::DecodeError::UnsupportedOpcode(op2)),
         tables::TwoByteOpcode::MovHigh => {
             decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
@@ -2265,6 +2271,64 @@ fn decode_mov_xmm_to_gpr(
             }),
         ));
     }
+    Ok(1 + used)
+}
+
+// Both PD forms read exactly eight bytes and keep the other destination lane.
+fn decode_mov_pd_half(
+    prefixes: &PrefixSet,
+    opcode: u8,
+    bytes: &[u8],
+    cursor: usize,
+    opcode_guest_pc: u64,
+    stmts: &mut Vec<Stmt>,
+) -> Result<usize, crate::DecodeError> {
+    if prefixes.lock
+        || prefixes.rep.is_some()
+        || prefixes.segment.is_some()
+        || prefixes.addr_override
+    {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let (mr, _) = modrm::parse_modrm(bytes, cursor + 1)?;
+    if mr.mod_ == 3 {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let used = bytes_for_modrm(&mr, bytes, cursor + 1)?;
+    let next = opcode_guest_pc.wrapping_add(2 + used as u64);
+    let (addr, len) = emit_addr_with_size_at(mr, prefixes, bytes, cursor + 1, next, stmts)?;
+    debug_assert_eq!(len, used);
+    let xmm_index = map_xmm_index(mr.reg, &prefixes.rex, true);
+    let value = alloc_ref(stmts);
+    stmts.push(Stmt::new(
+        Some(value),
+        Op::LoadMem(LoadMem {
+            addr,
+            size: OpSize::I64,
+        }),
+    ));
+    let lhs_xmm = alloc_ref(stmts);
+    stmts.push(Stmt::new(
+        Some(lhs_xmm),
+        Op::LoadVecReg(LoadVecReg { xmm_index }),
+    ));
+    let result = alloc_ref(stmts);
+    stmts.push(Stmt::new(
+        Some(result),
+        Op::VecInsertLane(VecInsertLane {
+            lhs_xmm,
+            value,
+            lane_idx: u8::from(opcode == 0x16),
+            lane: VecLane::D2,
+        }),
+    ));
+    stmts.push(Stmt::new(
+        None,
+        Op::StoreVecReg(StoreVecReg {
+            xmm_index,
+            value: result,
+        }),
+    ));
     Ok(1 + used)
 }
 
@@ -13596,6 +13660,30 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn mov_pd_half_reads_one_qword_and_preserves_the_other() {
+        for (op, lane_idx) in [(0x12, 0), (0x16, 1)] {
+            let bytes = [0x66, 0x44, 15, op, 0x3d, 0, 0, 0, 0];
+            let d = decode_one_at(&bytes, 0, 0x1000).unwrap();
+            assert_eq!(d.bytes_consumed, bytes.len());
+            assert!(d.stmts.iter().any(|s| matches!(
+                s.op,
+                Op::LoadMem(LoadMem {
+                    size: OpSize::I64,
+                    ..
+                })
+            )));
+            assert!(!d.stmts.iter().any(|s| matches!(s.op, Op::LoadVec(_))));
+            assert!(d.stmts.iter().any(|s|matches!(s.op,Op::VecInsertLane(VecInsertLane{lane:VecLane::D2,lane_idx:i,..}) if i==lane_idx)));
+            assert!(matches!(
+                d.stmts.last().map(|s| &s.op),
+                Some(Op::StoreVecReg(StoreVecReg { xmm_index: 15, .. }))
+            ));
+            assert!(decode_one(&bytes[..8], 0).is_err());
+            assert!(decode_one(&[0x66, 15, op, 0xc0], 0).is_err());
+        }
     }
 
     #[test]
