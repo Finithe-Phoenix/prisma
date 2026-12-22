@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Cadenas de BusyBox · 22 de diciembre de 2026
+
+La [prueba de 0.73](HANDOFF/CPU-SM-X910.md) superó la comparación de
+bytes en 0x45437e. Retomar PSHUFD en 0x403653. El arranque de Linux
+aún debe demostrar la salida del script /init por COM1.
+
 ## F3-SYS-002 · Saltos y copias de BusyBox · 22 de diciembre de 2026
 
 La [prueba de 0.72](HANDOFF/CPU-SM-X910.md) superó la entrada de la

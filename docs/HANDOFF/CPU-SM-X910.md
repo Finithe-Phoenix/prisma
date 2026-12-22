@@ -4,6 +4,61 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Búsqueda de cadenas dentro de BusyBox · APK 0.73-lab
+
+Se superaron PCMPEQB y PMOVMSKB en 0x45437e y 0x454382. El arranque
+con el kernel de Parrot amd64 avanzó otros 15 488 pasos y llegó a
+`66 0f 70 c0 00` en 0x403653. Es PSHUFD en la rutina de relleno de
+memoria de BusyBox. La consola sigue en `Run /init as init process`.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 607 464 | `bb0a59f0454ad925` | 6 027 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 878 286 | 1 551 493 766 | 2 801 037 226 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+El backend Rust emite comparaciones de bytes, mínimos y máximos
+mediante NEON. Para PMOVMSKB agrupa los bits de signo con enteros
+de 64 bits. Las 65 536 máscaras se probaron en ARM64 y en WSL.
+La prueba aislada de 0x454350 devolvió las 92 longitudes esperadas
+con la pila de ensayo. No se ha confirmado la salida del script,
+la identidad de PID 1 ni una consola interactiva.
+
+El JIT ejecutó el 48,76 % de los pasos de esta prueba. Se cuentan
+también las transiciones de sistema. En los tres arranques,
+el intervalo entre la primera y la última muestra de progreso fue de
+218, 217 y 215 segundos. Las tasas aproximadas fueron de 13,61, 13,38
+y 13,22 millones de pasos por segundo. Se usaron los contadores del
+APK en `sys001bo_init*-state-*.txt`, con el
+tiempo redondeado a segundos. Estos datos miden el arranque parcial.
+La fluidez del escritorio todavía no se puede medir.
+
+### Validación de 0.73
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `02b9f4863db82446fd074739e8f48718352e9db33b1b7919815e686d6591c486` |
+| Informe con initramfs | `22a87a24becd1afe4b4a3e749b8029567f517f371bd530f7ab88932e53551ead` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 277 pruebas de sistema en WSL y 263 en ARM64. El grupo ARM64
+excluyó siete pruebas de imagen. Las de entrada ELF, copia y búsqueda
+del terminador de cadena pasaron por separado con el binario verificado.
+El APK ejecutó ambos arranques. Pasaron 150 pruebas del backend y dos de
+integración, 312 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bo*`, `sys001iEntryBO`,
+`fluidSys001bo`. Capturas `sys001bo_init-tail.png` y `sys001bo_ex-tail.png`.
+
 ## BusyBox ejecuta el salto indirecto de la PLT · APK 0.72-lab
 
 La tableta volvió a ejecutar el kernel amd64 de Parrot y el BusyBox

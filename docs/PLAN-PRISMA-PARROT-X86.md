@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.72](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.73](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -18,8 +18,8 @@ Ambas rutas detectaron ttyS0 y superaron el sondeo de las tres UART
 ausentes. Linux descartó el i8042 y registró rtc0. Linux inició /init.
 Prisma registró la primera instrucción del intérprete BusyBox en CPL 3
 en 0x40b300. Con el kernel de Parrot se verificó el primer SYSCALL
-y SYSRETQ. El salto de la PLT ya funciona. Retomar PCMPEQB en
-0x45437e. Faltan la salida del
+y SYSRETQ. Ya se pasó la PLT y la comparación de bytes de BusyBox.
+Retomar PSHUFD en 0x403653. Faltan la salida del
 proceso inicial, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·

@@ -1425,3 +1425,28 @@ en 0x40250d y llega a SFENCE. El motor usa StoreVec con alineación de
 no se modifica. Una forma con dos registros se rechaza. La prueba de
 permisos cambia de CPL tras una primera escritura y exige el fallo
 de página sin alterar la memoria.
+### Búsqueda del terminador de cadenas en BusyBox · 0.73
+
+La rutina de 0x454350 compara bytes con cero, reúne bits de signo en
+un entero y ubica el primero con BSF. Para las cadenas largas combina
+bloques mediante mínimos sin signo. Se admiten PCMPEQB, PCMPGTB,
+PMINUB, PMAXUB y PMOVMSKB en la ruta XMM de la CPU de sistema.
+Las lecturas pasan por la MMU y el intérprete comprueba la alineación.
+Solo se envían al JIT las formas sin acceso a memoria del invitado.
+
+Cada XMM se mantiene en dos registros de 64 bits. El backend usa
+temporalmente V0 y V1 para ejecutar CMEQ, CMGT, UMIN o UMAX en
+dos grupos de ocho bytes. El empaquetado en PMOVMSKB enmascara
+cada bit 8i+7 y multiplica por una constante con bits 49−7i.
+El producto correspondiente queda en 56+i. Los demás términos
+caen fuera del byte alto y no coinciden entre sí en los 64 bits
+bajos. Se concatenan las dos máscaras, con los bits restantes del
+registro a cero. Se conservan los indicadores del invitado.
+
+Se ensayan las 65 536 máscaras con datos en los bits descartados,
+registros altos, comparaciones con signo y extremos sin signo. Las
+operaciones con dos vectores se cotejan con SSE2 en el anfitrión x86.
+La prueba aislada del ELF ejecuta la rutina original con 23 longitudes
+y cuatro posiciones de terminación. Una coincide con el último byte
+mapeado y las demás permiten cruzar una página. Se valida el retorno
+a la pila de prueba y que el contenido de la cadena permanezca intacto.
