@@ -7,22 +7,26 @@ fn main() -> std::io::Result<()> {
     use prisma_system::block::{Disk, SECTOR_SIZE};
     use std::{env, fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
-    const BYTES: u64 = 16 << 20;
     const CHUNK: usize = 64 << 10;
     let mut args = env::args_os().skip(1);
     let (Some(op), Some(dir), None) = (args.next(), args.next(), args.next()) else {
-        panic!("usage: block_lab import|export TEST_DIRECTORY");
+        panic!("usage: block_lab import|import-debian|export TEST_DIRECTORY");
     };
     let dir = PathBuf::from(dir);
     let source = Disk::medium(&dir.join("source.ext4"))?;
-    let sectors = BYTES / SECTOR_SIZE as u64;
+    let bytes = if op == "import-debian" {
+        prisma_system::linux::disk_lab::DEBIAN_BYTES
+    } else {
+        16 << 20
+    };
+    let sectors = bytes / SECTOR_SIZE as u64;
     assert_eq!(source.sectors(), sectors);
     let mut buf = vec![0; CHUNK];
     source.read(0, &mut buf)?;
     assert_eq!(&buf[1080..1082], &[0x53, 0xef]);
     let range = (0..sectors).step_by(CHUNK / SECTOR_SIZE);
-    if op == "import" {
-        let mut disk = Disk::create(&dir, sectors, BYTES)?;
+    if op == "import" || op == "import-debian" {
+        let mut disk = Disk::create(&dir, sectors, bytes)?;
         for sector in range {
             source.read(sector, &mut buf)?;
             disk.write(sector, &buf)?;
@@ -30,7 +34,7 @@ fn main() -> std::io::Result<()> {
         disk.flush()?;
         disk.close()?;
     } else if op == "export" {
-        let disk = Disk::reopen(&dir, BYTES)?;
+        let disk = Disk::reopen(&dir, bytes)?;
         assert_eq!(disk.sectors(), sectors);
         let mut out = OpenOptions::new()
             .write(true)
@@ -47,10 +51,10 @@ fn main() -> std::io::Result<()> {
         out.sync_all()?;
         disk.close()?;
     } else {
-        panic!("expected import or export");
+        panic!("expected import, import-debian or export");
     }
     source.close()?;
-    println!("{} sectors={sectors} bytes={BYTES}", op.to_string_lossy());
+    println!("{} sectors={sectors} bytes={bytes}", op.to_string_lossy());
     Ok(())
 }
 
