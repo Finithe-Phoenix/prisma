@@ -4,6 +4,74 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Despacho de la vCPU y CMPXCHG con GS · APK 0.49-lab
+
+La **Prueba extensa** de **Kernel amd64** en la SM-X910 completó
+CMPXCHG byte GS:[RDI],CL en 0xffffffff8169082b. La primera operación
+pendiente es BSWAP RSI. Linux conserva el mismo último mensaje sobre la
+inicialización de memoria. El kernel amd64 de Parrot 7.5 usa arranque
+directo con una vCPU y 96 MiB, sin initramfs ni disco. Persisten los
+avisos de CPU genérica, ACPI ausente y APIC deshabilitado. Faltan
+espacio de usuario, terminal y escritorio.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 062 864 058 |
+| Avance desde 0.48 | 162 004 pasos |
+| Huella de RIP y registros generales | `dbe4fefb4980e8bd` |
+| JIT en la SM-X910 | 460 269 342 instrucciones y 458 449 163 aciertos |
+| Reutilizaciones de IR | 963 965 054 |
+| Última instrucción completada | 0xffffffff8171574a |
+| Operación pendiente | BSWAP RSI en 0xffffffff8171574e |
+| SHA-256 del APK instalado | `185754f16f927be1ddcd9ef1ca8b9c2d082277ef495be51c5f60f06f63202118` |
+| SHA-256 del informe extenso | `05a1809bdaa215b2ee9543f443ffc9d19d5c35ed70540917d023bd133830a6b4` |
+
+El cambio `9d69ca4d` pasó 172 pruebas de sistema en WSL y 167 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron formato, Clippy de host y ARM64
+y ASan. Se repitieron el control de CPU y los dos recorridos del kernel
+tres veces cada uno. Dentro de cada grupo se obtuvieron informes
+idénticos. WSL verificó cinco muestras del ELF. Con el JIT de la tableta
+coinciden la huella, los pasos, la entrada, la suma del ELF, la parada
+y los 4 290 caracteres de COM1.
+
+Se conserva el procedimiento de 0.36. Prefijos de los registros
+`sys001aq`, `fluidSys001aq` y `sys001iEntryAQ`. Capturas en
+`sys001aq_ex-done.png` y `sys001aq_ex-tail.png`, informe en
+`sys001aq_ex-full.txt`.
+
+### Medición del cambio de caché
+
+Durante la descompresión se estimó el intervalo entre los pasos
+300 000 000 y 700 000 000 mediante interpolación lineal de las muestras
+adyacentes de la pantalla. El reloj muestra segundos enteros. Las tres
+pruebas por versión se ejecutaron en la misma SM-X910, en orden de
+versión. Se usaron los archivos `sys001ap_ex*-state-*.txt` para 0.48
+y `sys001aq_ex*-state-*.txt` para 0.49.
+
+| APK | Tiempos estimados en s | Mediana en s | Millones de pasos por s |
+| --- | --- | --- | --- |
+| 0.48 | 40,0 · 40,3 · 40,6 | 40,3 | 9,9 |
+| 0.49 | 29,7 · 30,1 · 30,3 | 30,1 | 13,3 |
+
+La mediana estimada se redujo un 25 %. La medida se limita a este
+tramo de CPU y memoria. El escritorio y la GPU quedan por evaluar.
+
+En WSL se ejecutó el test release `linux::tests::verified_lab_image` con
+`PRISMA_LAB_STEPS=33554432` alternando los binarios A y B en orden AB,
+BA y AB. Los seis informes de IR fueron idénticos, con huella
+`f1efaf7b0a5a11fd`. Los tiempos de A (0.48) fueron 12,37, 9,59 y
+5,79 s. Los de B (0.49) fueron 8,03, 8,46 y 3,88 s. La variación es alta.
+Se conservan los registros con prefijo `sys001PerfAQ`.
+
+### Siguiente operación en Rust
+
+El ELF contiene 48 0F CE y dos XOR antes de escribir en [RAX].
+El decodificador produce Op::Bswap y el backend ya emite REV.
+Añadir la ejecución en el intérprete de sistema y admitir en el JIT
+las formas de registro de 32 y 64 bits. Verificar las banderas,
+la extensión a cero y los registros altos.
+
 ## Desplazamientos sobre memoria del invitado · APK 0.48-lab
 
 La **Prueba extensa** de **Kernel amd64** en la SM-X910 completó
@@ -42,7 +110,7 @@ en `sys001aptest.log` (101), corrección en `sys001apRetrytest.log` (0).
 Capturas en `sys001ap_ex-done.png` y `sys001ap_ex-tail.png`, informe
 en `sys001ap_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.49
 
 El ELF contiene 65 0F B0 0F seguido de JNE en 0xffffffff8169082f.
 En scalar.rs la lista de instrucciones con FS y GS omite CMPXCHG,
@@ -1020,6 +1088,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | MOV de DR0 a DR3, DR6 y DR7 | Control por vCPU | Privilegios, #GP, reinicio y rechazo de puntos activos | `kernel_debug_reset_and_aliases_use_only_guest_registers` y 0.46 |
 | XADD con y sin LOCK | IR escalar y MMU de una vCPU | Cuatro anchos, alias, RIP, #PF y reintento | `kernel_locked_xadd_returns_the_old_qword_to_the_following_test` y 0.47 |
 | SAR, SHR, SHL, ROL y ROR en memoria | vCPU de sistema y MMU | Cuatro anchos, CL, inmediato, FS, GS y #PF | `differential_memory_shifts_against_native_x86_64` y 0.48 |
+| CMPXCHG por FS o GS | AtomicCmpxchg en la MMU | Base por CPU, JNE, RIP y #PF | `kernel_gs_compare_exchange_reloads_the_per_cpu_base_before_jne` y 0.49 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

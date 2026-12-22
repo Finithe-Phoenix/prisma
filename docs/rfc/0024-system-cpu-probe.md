@@ -814,3 +814,24 @@ la cuenta implícita de uno, el inmediato al final de una página, FS y GS
 con índice escalado y el reintento tras #PF en la segunda página. El
 primer fallo de la prueba de #PF se debió a la llamada directa al intérprete
 de IR. La prueba ahora usa la entrada de sistema y reintenta con la vCPU.
+
+### Consulta anticipada de IR y CMPXCHG con base por CPU · 0.49
+
+En modo largo, la vCPU busca el RIP en su propia caché de IR antes de
+clasificar el opcode. Una consulta sin coincidencia no asigna ni desaloja
+entradas. Para cada acierto se vuelve a validar la ejecución de todos
+los bytes mediante la MMU actual. Si cambian, la clasificación habitual
+se hace desde el RIP original. Si la instrucción cruza de página y el
+primer byte ya es distinto, se detiene el cotejo antes de leer la página
+siguiente. Solo se insertan instrucciones escalares de modo largo. No se
+guardan direcciones de datos ni permisos. El IR y el código nativo
+conservan sus dueños y límites originales.
+
+La vCPU admite CMPXCHG de memoria con FS o GS cuando el decodificador
+produce LoadSegBase. Se usa AtomicCmpxchg en el intérprete de una sola
+vCPU, con lectura para escritura incluso al fallar la comparación. La
+prueba del kernel recorre los dos caminos del JNE con dos bases de GS
+y el mismo RIP. Para FS se prueban los cuatro anchos relativos a RIP,
+página de solo lectura y reintento. Las pruebas de caché cubren pérdida
+de permisos, una sustitución por CLI al final de una página, cambio de
+modo y conservación de las cuatro vías en caso de fallo de búsqueda.
