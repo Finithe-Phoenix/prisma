@@ -1108,3 +1108,93 @@ fn compare_exchange_memory_obeys_width_and_rip_relative_addressing() {
         assert_eq!(m.rip, ENTRY);
     }
 }
+
+#[test]
+fn locked_inc_dec_preserve_carry_and_obey_operand_width() {
+    let mut t = Translator::for_dispatch();
+    for (code, old, new, flags) in [
+        (
+            &[0xf0, 0xff, 0x43, 0x58][..],
+            0xabcd_0000_7fff_ffffu64,
+            0xabcd_0000_8000_0000,
+            0xa96,
+        ),
+        (
+            &[0x66, 0xf0, 0xff, 0x4b, 0x58],
+            0x5678_8000,
+            0x5678_7fff,
+            0xa16,
+        ),
+        (
+            &[0xf0, 0x66, 0xff, 0x43, 0x58],
+            0x5678_ffff,
+            0x5678_0000,
+            0x256,
+        ),
+        (&[0xf0, 0x48, 0xff, 0x4c, 0x8b, 0x50], 0, u64::MAX, 0x296),
+        (
+            &[0xf0, 0x48, 0xff, 0x05, 0x50, 0xa0, 0, 0],
+            u64::MAX,
+            0,
+            0x256,
+        ),
+    ] {
+        assert!(!crate::scalar::jit_safe(code, ENTRY));
+        let mut m = raw(code);
+        m.frame.gpr[3] = 0xc000;
+        m.frame.gpr[1] = 2;
+        for cf in [0, 1] {
+            m.rip = ENTRY;
+            m.frame.rflags = 0x202 | cf;
+            m.frame.cf = cf;
+            m.ram.write(0xc058, &old.to_le_bytes()).unwrap();
+            m.step(&mut t).unwrap();
+            assert_eq!(m.ram.word(0xc058), Ok(new), "{code:02x?}");
+            assert_eq!(
+                (m.frame.rflags, m.frame.cf, m.rip),
+                (flags | cf, cf, ENTRY + code.len() as u64),
+                "{code:02x?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inc_dec_require_write_access_before_updating_memory_or_flags() {
+    let mut t = Translator::for_dispatch();
+    for code in [&[0xf0, 0xff, 0x03][..], &[0xf0, 0xff, 0x0b], &[0xff, 0x03]] {
+        for (addr, pte, err) in [(0x4000, 0u64, 2), (0x3fff, 0, 2), (0x3ffe, 0x4001, 3)] {
+            let mut m = raw(code);
+            m.frame.gpr[3] = addr;
+            m.frame.rflags = 0x243;
+            m.frame.cf = 1;
+            m.ram.write(addr, &[0xff; 8]).unwrap();
+            m.ram.write(0xb020, &pte.to_le_bytes()).unwrap();
+            assert_eq!(
+                crate::scalar::step(&mut m, &mut t),
+                Err(Error::PageFault(err))
+            );
+            assert_eq!(
+                (m.control.cr2, m.rip, m.frame.rflags, m.frame.cf),
+                (0x4000, ENTRY, 0x243, 1)
+            );
+            assert_eq!(m.ram.word(addr), Ok(u64::MAX));
+            m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+            m.control.paging.flush();
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                m.ram.word(addr),
+                Ok(if code.ends_with(&[0x0b]) {
+                    u64::MAX - 1
+                } else {
+                    0xffff_ffff_0000_0000
+                })
+            );
+        }
+    }
+    for byte in [0xc3, 0xcb, 0x13, 0x23, 0x33] {
+        let mut m = raw(&[0xf0, 0xff, byte]);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}

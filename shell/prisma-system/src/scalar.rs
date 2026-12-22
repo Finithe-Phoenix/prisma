@@ -121,9 +121,13 @@ fn imul(code: &[u8]) -> bool {
     matches!(operands(code), [0x69 | 0x6b, ..] | [15, 0xaf, ..])
 }
 
+fn inc_dec_memory(code: &[u8]) -> bool {
+    matches!(operands(code), [0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
+}
+
 fn supported(code: &[u8]) -> bool {
     if matches!(code, [0xf0, ..] | [0x66, 0xf0, ..]) {
-        return matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
+        return inc_dec_memory(code) || matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
     }
     if matches!(code, [0x64 | 0x65, ..]) {
         // Only memory ModRM forms whose effective address includes LoadSegBase.
@@ -338,6 +342,11 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
                 };
                 store = Some(Write(addr, new, x.size));
                 old
+            }
+            // The single vCPU owns RAM until the staged store commits. Even
+            // the initial read of INC/DEC must report a write fault.
+            Op::LoadMem(x) if store.is_none() && inc_dec_memory(code) => {
+                m.read_for_write(get(x.addr)?, x.size.bit_width() as usize / 8)?
             }
             Op::LoadMem(x) if store.is_none() => read(m, get(x.addr)?, x.size)?,
             Op::StoreMem(x) if store.is_none() => {
