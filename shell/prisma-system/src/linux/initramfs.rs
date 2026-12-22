@@ -226,6 +226,12 @@ mod tests {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
         }
+        if limit >= 1_529_327_289 {
+            assert!(r.steps >= 1_529_327_289, "{r:?}");
+            assert!(r.serial.contains("Freeing initrd memory: 2148K"));
+            assert!(!r.serial.contains("Initramfs unpacking failed"));
+            assert!(r.serial.contains("serial8250: ttyS0 at I/O 0x3f8"));
+        }
         if limit >= 1_474_674_046 {
             assert!(r.steps >= 1_474_674_046, "{r:?}");
             assert!(r

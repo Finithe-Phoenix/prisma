@@ -547,6 +547,22 @@ fn trace(
             }
         }
         #[cfg(test)]
+        if m.interpret_only && m.profile == super::mmu::Profile::Current {
+            let (probe, hash) = if bare_reference {
+                (1_521_016_586, 0x63b6_0c09_3e0d_4789)
+            } else {
+                (1_529_327_288, 0x0dfe_823c_faf8_ef23)
+            };
+            if steps == probe {
+                assert_eq!((m.rip, path), (0xffff_ffff_81cf_973c, hash));
+                assert_eq!(m.fetch::<4>(m.rip), Ok([0xec, 0x48, 0x83, 0xc4]));
+                assert_eq!(m.frame.gpr[2] as u16, 0x2f9);
+            } else if steps == probe + 1 {
+                assert_eq!(m.rip, 0xffff_ffff_81cf_973d);
+                assert_eq!(m.frame.gpr[0] as u8, 0xff);
+            }
+        }
+        #[cfg(test)]
         if bare_reference && m.profile == super::mmu::Profile::X87 && steps == 1_183_143_221 {
             assert_eq!(
                 (m.rip, path),
@@ -1047,6 +1063,10 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_521_016_587 {
+                    assert!(r.steps >= 1_521_016_587, "{r:?}");
+                    assert!(r.serial.contains("serial8250: ttyS0 at I/O 0x3f8"));
+                }
                 if limit >= 1_520_563_350 {
                     assert!(r.steps >= 1_520_563_350, "{r:?}");
                     assert!(r.serial.contains("Serial: 8250/16550 driver"));

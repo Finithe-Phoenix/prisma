@@ -2,7 +2,7 @@
 use super::events::Error;
 
 pub(super) fn handles(port: u16) -> bool {
-    (BASE..BASE + 8).contains(&port)
+    (BASE..BASE + 8).contains(&port) || matches!(port, 0x2f9 | 0x3e9 | 0x2e9)
 }
 
 const BASE: u16 = 0x3f8;
@@ -25,6 +25,11 @@ impl Serial {
     pub(super) fn byte(&mut self, port: u16, write: Option<u8>) -> Result<u8, Error> {
         if !handles(port) {
             return Err(Error::Port(port));
+        }
+        // Only the IER probe of the three missing legacy UARTs is wired.
+        // An open bus cannot retain Linux's test pattern.
+        if port < BASE {
+            return Ok(0xff);
         }
         let reg = usize::from(port - BASE);
         if self.lcr & 128 != 0 && reg < 2 {
@@ -78,6 +83,51 @@ impl Serial {
 mod tests {
     use super::*;
     use crate::{events::Machine, io::Width};
+
+    #[test]
+    fn linux_ier_probe_finds_only_com1_and_cannot_change_it_via_absent_uarts() {
+        let mut m = Machine::default();
+        m.serial.byte(BASE + 1, Some(5)).unwrap();
+        for port in [BASE + 1, 0x2f9, 0x3e9, 0x2e9] {
+            m.frame.gpr[0] = 0xfeed_0000;
+            m.port(port, Width::Byte, false).unwrap();
+            let saved = m.frame.gpr[0];
+            assert_eq!(saved, 0xfeed_0000 | if port == BASE + 1 { 5 } else { 0xff });
+            for byte in [0, 15] {
+                m.frame.gpr[0] = byte;
+                m.port(port, Width::Byte, true).unwrap();
+                assert_eq!(m.frame.gpr[0], byte);
+                m.frame.gpr[0] = 0x9000;
+                m.port(port, Width::Byte, false).unwrap();
+                assert_eq!(
+                    m.frame.gpr[0],
+                    0x9000 | if port == BASE + 1 { byte } else { 0xff }
+                );
+            }
+            m.frame.gpr[0] = saved;
+            m.port(port, Width::Byte, true).unwrap();
+            assert_eq!(m.serial.byte(BASE + 1, None), Ok(5));
+            assert!(m.serial.tx.is_empty());
+        }
+    }
+
+    #[test]
+    fn absent_uart_ier_preserves_permission_width_and_neighbor_checks() {
+        let mut m = Machine::default();
+        for port in [0x2f9, 0x3e9, 0x2e9] {
+            for write in [true, false] {
+                for width in [Width::Dword, Width::Word] {
+                    assert_eq!(m.port(port, width, write), Err(Error::Port(port)));
+                }
+                for p in [port - 1, port + 1] {
+                    assert_eq!(m.port(p, Width::Byte, write), Err(Error::Port(p)));
+                }
+                m.control.cpl = 3;
+                assert_eq!(m.port(port, Width::Byte, write), Err(Error::Privilege));
+                m.control.cpl = 0;
+            }
+        }
+    }
 
     #[test]
     fn baud_divisor_and_loopback_do_not_emit_text() {
