@@ -20,6 +20,7 @@ const NX: u64 = 1 << 63;
 const WP: u64 = 1 << 16;
 const PG: u64 = 1 << 31;
 const PAE: u64 = 1 << 5;
+const PGE: u64 = 1 << 7;
 const SLOTS: usize = 64;
 
 #[derive(Clone, Copy)]
@@ -110,7 +111,7 @@ impl Paging {
             }
             3 if value & !PHYS == 0 => self.cr3 = value & (TABLE | 0x18),
             4 if (self.mode == Mode::Protected32 || value & PAE != 0)
-                && value & !(PAE | 16) == 0 =>
+                && value & !(PAE | PGE | 16) == 0 =>
             {
                 self.cr4 = value
             }
@@ -129,7 +130,8 @@ impl Paging {
             self.flush();
         }
     }
-    // Invalidating more than one entry also handles aliased subpages of a huge leaf.
+    // Flush conservatively, including global translations even with CR4.PGE.
+    // This also invalidates aliased subpages of a huge leaf.
     pub(super) fn flush(&mut self) {
         self.cache.fill(None);
     }

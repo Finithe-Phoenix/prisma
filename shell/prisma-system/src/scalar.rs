@@ -145,7 +145,19 @@ fn supported(code: &[u8]) -> bool {
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
-        [15, 0x1f | 0x40..=0x4f | 0x80..=0x8f | 0xaf | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
+        [15, 0x1f
+        | 0x40..=0x4f
+        | 0x80..=0x8f
+        | 0xa3
+        | 0xab
+        | 0xaf
+        | 0xb3
+        | 0xb6
+        | 0xb7
+        | 0xba
+        | 0xbb
+        | 0xbe
+        | 0xbf, ..] => true,
         _ => false,
     }
 }
@@ -296,6 +308,14 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
                 continue;
             }
             Op::LoadRflags(_) => arch,
+            Op::Compare(x) => u64::from(condition(
+                x.cc,
+                flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size)?,
+            )),
+            Op::StoreCarry(x) => {
+                arch = (arch & !CF) | (get(x.value)? & CF);
+                continue;
+            }
             Op::Select(x) => {
                 get(if condition(x.cc, temp) {
                     x.true_value
@@ -511,7 +531,7 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         }
         let [mr] = m.fetch::<1>(pc.wrapping_add(2))?;
         let bytes = [second, 15, op, mr];
-        let len = register_op(m, &bytes[1 - prefix as usize..])?.ok_or(Error::Unsupported)?;
+        let len = special_op(m, &bytes[1 - prefix as usize..])?.ok_or(Error::Unsupported)?;
         m.rip = m.rip.wrapping_add(1 + len);
         m.control.after_ordinary();
         m.frame.rflags &= !(1 << 16);
@@ -574,8 +594,8 @@ fn check(f: u64, cc: u8) -> bool {
     };
     positive ^ (cc & 1 != 0)
 }
-// Long-mode register operations that need no guest memory access.
-pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+// Long-mode operations outside the general IR interpreter.
+pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
     let word = matches!(
         code,
         [0x66, 0xc1 | 0xd1 | 0xd3, ..] | [0x66, 0x40..=0x4f, 0xc1 | 0xd1 | 0xd3, ..]
@@ -642,17 +662,20 @@ pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
             m.frame.rflags = (m.frame.rflags & !(CF | OF)) | if overflow { CF | OF } else { 0 };
             3
         }
-        [15, 0xa3, mr @ 0xc0..=0xff, ..] => {
-            let index = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
-            let shift = m.frame.gpr[index] & if wide { 63 } else { 31 };
-            m.frame.cf = (m.frame.gpr[rm(*mr)] >> shift) & 1;
-            m.frame.rflags = (m.frame.rflags & !CF) | m.frame.cf;
-            3
-        }
-        [0xf7, mr @ 0xf0..=0xff, ..] => {
+        [0xf7, mr @ (0xf0..=0xff | 0x35 | 0x3d), tail @ ..] => {
             let bits = if wide { 64 } else { 32 };
             let mask = (1u128 << bits) - 1;
-            let divisor = u128::from(m.frame.gpr[rm(*mr)]) & mask;
+            let (source, len) = if *mr >= 0xc0 {
+                (m.frame.gpr[rm(*mr)], 2)
+            } else {
+                let bytes = tail.get(..4).ok_or(Error::Unsupported)?;
+                let displacement =
+                    i32::from_le_bytes(bytes.try_into().map_err(|_| Error::Unsupported)?);
+                let next = m.rip.wrapping_add(6 + u64::from(rex != 0));
+                let addr = next.wrapping_add_signed(i64::from(displacement));
+                (read(m, addr, if wide { Size::I64 } else { Size::I32 })?, 6)
+            };
+            let divisor = u128::from(source) & mask;
             let dividend =
                 ((u128::from(m.frame.gpr[2]) & mask) << bits) | (u128::from(m.frame.gpr[0]) & mask);
             let (q, r) = if mr & 8 == 0 {
@@ -673,7 +696,7 @@ pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
             };
             m.frame.gpr[0] = q as u64;
             m.frame.gpr[2] = r as u64;
-            2
+            len
         }
         [op @ (0x11 | 0x13 | 0x19 | 0x1b), mr @ 0xc0..=0xff, ..] => {
             let reg = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));

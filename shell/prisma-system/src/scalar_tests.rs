@@ -273,7 +273,10 @@ fn high_bytes_low_bytes_and_signed_mul_overflow() {
         (u64::MAX - 1, 0x801)
     );
     m.frame.gpr[7] = 64;
-    system(&mut m, &[0x48, 15, 0xa3, 0xf8]).unwrap();
+    let pc = m.rip;
+    m.ram.write(pc, &[0x48, 15, 0xa3, 0xf8]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, pc + 4);
     assert_eq!(m.frame.cf, 0);
 }
 
@@ -700,4 +703,133 @@ fn cached_code_stops_at_first_mismatch_before_missing_page() {
         Err(Error::PageFault(0))
     );
     assert_eq!(m.control.cr2, 0x3000);
+}
+
+#[test]
+fn cr4_bit_test_uses_carry_across_the_next_branch() {
+    let mut m = raw(&[15, 0x20, 0xe2, 15, 0xba, 0xe2, 0x0c, 0x73, 0x20]);
+    let mut t = Translator::for_dispatch();
+    m.frame.cf = 1;
+    m.frame.rflags = 0x243;
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.rip, m.frame.gpr[2]), (ENTRY + 41, 32));
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x242, 0));
+}
+
+#[test]
+fn bit_operations_honor_width_and_publish_old_bit() {
+    for (prefix, bits) in [(&[0x66][..], 16), (&[][..], 32), (&[0x48][..], 64)] {
+        for (mr, base) in [(0xe1, 0xa3), (0xe9, 0xab), (0xf1, 0xb3), (0xf9, 0xbb)] {
+            for offset in [0u8, 15, 31, 63, 0xff] {
+                for old in [0u64, 0xf0f0_f0f0_f0f0_f0f0, u64::MAX] {
+                    let bit = 1u64 << (offset % bits);
+                    let changed = match base {
+                        0xab => old | bit,
+                        0xb3 => old & !bit,
+                        0xbb => old ^ bit,
+                        _ => old,
+                    };
+                    let expected = if bits == 32 && base != 0xa3 {
+                        changed & 0xffff_ffff
+                    } else {
+                        changed
+                    };
+                    for body in [&[15, 0xba, mr, offset][..], &[15, base, 0xd1]] {
+                        let code = [prefix, body].concat();
+                        let mut m = raw(&code);
+                        let mut t = Translator::for_dispatch();
+                        m.frame.gpr[1] = old;
+                        m.frame.gpr[2] = u64::from(offset);
+                        m.frame.rflags = 0x242;
+                        m.step(&mut t).unwrap();
+                        let cf = u64::from(old & bit != 0);
+                        assert_eq!((m.frame.cf, m.frame.rflags), (cf, 0x242 | cf));
+                        assert_eq!(m.frame.gpr[1], expected);
+                        assert_eq!(m.rip, ENTRY + code.len() as u64);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn immediate_bit_memory_uses_next_rip_and_faults_before_carry() {
+    let mut m = raw(&[15, 0xba, 0x2d, 0xf8, 0x1f, 0, 0, 0x43]);
+    let mut t = Translator::for_dispatch();
+    m.ram
+        .write(0x4000, &0xdead_beef_0000_0000u64.to_le_bytes())
+        .unwrap();
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.frame.rflags = 0x243;
+    m.frame.cf = 1;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(3))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+        (ENTRY, 0x4000, 0x243, 1)
+    );
+    assert_eq!(m.ram.word(0x4000), Ok(0xdead_beef_0000_0000));
+    m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(0x4000), Ok(0xdead_beef_0000_0008));
+    assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 8, 0x242, 0));
+}
+
+#[test]
+fn rip_divisor_is_loaded_before_any_arithmetic_side_effect() {
+    let mut m = raw(&[
+        0xf7, 0x35, 0xfa, 0x1f, 0, 0, 0x48, 0xf7, 0x3d, 0xf3, 0x1f, 0, 0,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.ram
+        .write(0x4000, &0xffff_ffff_0000_0003u64.to_le_bytes())
+        .unwrap();
+    m.frame.gpr[0] = 10;
+    m.frame.gpr[2] = 0;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[0], m.frame.gpr[2], m.rip), (3, 1, ENTRY + 6));
+    m.frame.gpr[0] = (-10i64) as u64;
+    m.frame.gpr[2] = u64::MAX;
+    m.ram.write(0x4000, &3u64.to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.gpr[2], m.rip),
+        ((-3i64) as u64, u64::MAX, ENTRY + 13)
+    );
+    m.ram.write(0xb020, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    let before = m.frame.gpr;
+    assert_eq!(
+        system(&mut m, &[0xf7, 0x35, 0xed, 0x1f, 0, 0]),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.gpr),
+        (ENTRY + 13, 0x4000, before)
+    );
+}
+
+#[test]
+fn paging_global_control_and_stack_tables_are_privileged() {
+    let mut m = raw(&[
+        15, 0x22, 0xe1, 15, 0x20, 0xe0, 15, 1, 0x14, 0x24, 15, 1, 0x1c, 0x24,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[1] = 0xb0;
+    m.frame.gpr[RSP] = 0x8ff0;
+    m.ram.write(0x8ff0, &[0; 10]).unwrap();
+    for _ in 0..4 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY + 14, 0xb0));
+    m.control.cpl = 3;
+    assert_eq!(system(&mut m, &[15, 1, 0x14, 0x24]), Err(Error::Privilege));
+    assert_eq!(system(&mut m, &[15, 1, 0x1c, 0x24]), Err(Error::Privilege));
+    assert_eq!(m.rip, ENTRY + 14);
 }

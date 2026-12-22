@@ -62,7 +62,7 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     if long {
-        if let Some(len) = super::scalar::register_op(m, code)? {
+        if let Some(len) = super::scalar::special_op(m, code)? {
             m.control.after_ordinary();
             m.frame.rflags &= !(1 << 16);
             m.rip = pc.wrapping_add(len);
@@ -110,6 +110,10 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             return Ok(());
         }
         [0x48, 0xcb, ..] if long => return m.far_return(),
+        [15, 1, kind @ (0x14 | 0x1c), 0x24, ..] if long => {
+            m.load_table(rsp, *kind == 0x1c)?;
+            4
+        }
         [15, 1, kind @ (0x54 | 0x5c), 0x24, disp, ..] if long => {
             m.load_table(
                 rsp.wrapping_add_signed(i64::from(*disp as i8)),
@@ -217,10 +221,10 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
+            [15, 1, 0x14 | 0x1c, ..] if long => 4,
             [15, 1, 0x54 | 0x5c, ..] if long => 5,
-            [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xa3 | 0xaf | 0xbc | 0xbd, ..] => {
-                3
-            }
+            [0xf7, 0x35 | 0x3d, ..] if long => 6,
+            [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xaf | 0xbc | 0xbd, ..] => 3,
             [15 | 0xe2 | 0xe4 | 0xe6 | 0xeb, ..] => 2,
             [0x66] | [0x66, 0x40..=0x4f] if long && rex == 0 => continue,
             [0x66, 0x40..=0x4f, 0xc1, ..] if long => 5,
