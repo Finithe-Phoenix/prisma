@@ -1507,3 +1507,95 @@ muestra la última actualización pendiente cada 1,6 segundos como
 máximo. La cancelación sigue consultándose cada 1 048 576 pasos.
 El informe final usa la salida original. Se comprueba la cancelación
 antes de la primera instrucción incluso con la entrada en cero.
+
+### Comparaciones, aritmética y entrada de consola · 0.76
+
+El IR para comparaciones de enteros de 16 y 32 bits se ejecuta en la
+máquina paginada. El intérprete de Rust distingue la igualdad y la
+comparación con signo. El JIT emite dos comparaciones NEON por XMM.
+Se conservan las banderas escalares. Las pruebas usan valores límite,
+operandos de memoria y SSE2 como referencia en el anfitrión x86-64.
+
+SHUFPS y SHUFPD forman la mitad baja del resultado a partir del primer
+operando y la alta a partir del segundo, según el inmediato. La dirección
+relativa a RIP incluye ese último byte. Se prueban 256 controles, registros iguales y distintos,
+y memoria. PADDW, PADDQ, PSUBW, PSUBD y PSUBQ operan módulo el ancho
+de cada elemento. Se verifican el desbordamiento y la falta de acarreo
+entre elementos contiguos.
+
+El ensayo aislado de BusyBox ejecuta PCMPEQD y MOVAPS desde 0x4edd5c
+y comprueba los 16 bytes escritos y los márgenes. Un segundo ensayo
+parte de 0x4ed916 con registros de prueba y comprueba las dos sumas
+en un destino desalineado. Este último bloque incluye SHUFPD y PADDQ.
+La cobertura de un bloque aislado no demuestra que Linux lo haya
+recorrido durante el arranque.
+
+El script de la imagen de diagnóstico imprime el PID mediante la
+expansión de `$$` en la shell de BusyBox. Define el indicador de la shell
+interactiva mediante PS1. Se mantiene la misma longitud del script y
+la ubicación del CPIO. El hash de la imagen de 2 198 528 bytes es
+`6c1ba3538bb335e296c1517579490c76d9deed1e4a979e93ec456b20e203391d`.
+
+En la sesión interactiva, Rust habilita la entrada al recibir una
+línea completa `PID=1` y el indicador `prisma # ` por COM1. El panel
+conserva como máximo una línea pendiente de 256 unidades UTF-16. Envía
+UTF-8 y retorno de carro. Cada consulta recibe como máximo el espacio
+libre del receptor, hasta 16 bytes. El bucle local de la UART inhabilita
+la entrada externa. La cancelación descarta la cola. La aplicación
+no ejecuta el texto. Solo el invitado puede consumirlo o producir eco.
+
+Un ensayo de CPU recibe datos desde la función de progreso, respeta la
+capacidad restante y ejecuta IN y OUT en x86 para devolver los bytes.
+También se prueban el rechazo de un tamaño excesivo, la cancelación,
+la detección del indicador y el caso de cola llena.
+
+### RDSSP con CET ausente
+
+La CPU de sistema no anuncia CET por CPUID. CR4.CET no pertenece
+a los bits que permite escribir el perfil. RDSSPD y RDSSPQ dejan
+intacto todo el registro en este caso, incluso su mitad superior.
+Se exige F3, grupo /1 y operando de registro. Véase el
+[manual de Intel, RDSSPD/RDSSPQ](https://cdrdv2-public.intel.com/671110/325383-sdm-vol-2abcd.pdf#page=1288).
+El último byte se obtiene mediante la MMU antes de avanzar RIP.
+Una prueba retira el mapeo de ese byte, verifica el fallo y lo repone.
+Otra ejecuta la rutina de BusyBox en 0x414250 con la opción de guardar
+la máscara de señales desactivada y verifica el retorno, el valor
+guardado y los campos de contexto.
+
+### IRQ de transmisión y consola serie de laboratorio · 0.78
+
+El puerto virtual drena los bytes de salida de inmediato. La indicación
+THRE se activa al habilitar IER[1] con el transmisor vacío y vuelve al
+drenar una escritura. Leer IIR solo consume la indicación si informa
+la causa 2. Los errores de línea y la recepción tienen prioridad.
+Véase la [especificación PC16550D, modo FIFO](https://www.mouser.com/datasheet/2/405/pc16550d-443503.pdf#page=16).
+Se conserva el modelo de tiempo de recepción. El emisor síncrono no
+simula el tiempo en el cable. La prueba de dos ráfagas consecutivas
+verifica que la relectura de IIR y el acceso al divisor no generan otra
+interrupción. El informe cuenta por separado IRQ4 en el vector 0x34
+del PIC de Linux e IRQ0 en el vector 0x30.
+
+El diagnóstico con initramfs mantiene el límite de 4 294 967 295 pasos.
+El modo de consola requiere un initramfs verificado y un anfitrión
+capaz de contar 17 179 869 180 pasos. Solo este modo admite entrada.
+El diálogo necesita ver primero el PID y después el indicador, incluso
+si aparece otro mensaje del kernel entre dos consultas. La vista muestra
+hasta ocho líneas de COM1 al habilitar la entrada. El informe registra
+hasta 64 KiB. El estado de la sesión se pierde al cerrar.
+
+### Vista de consola y frecuencia de entrada · 0.79
+
+Al ejecutar el perfil interactivo y tras observar la primera instrucción
+en modo usuario se consulta la entrada cada 65 536 pasos. Las demás
+rutas mantienen el intervalo de 1 048 576. El límite de 16 bytes por
+consulta y la cola por sesión no cambian. El ritmo de muestreo en pasos
+de CPU no constituye una medición de latencia de extremo a extremo.
+
+El visor de texto en Rust divide las líneas largas por caracteres Unicode
+y conserva las ocho filas más recientes de la muestra en modo interactivo.
+Omite las secuencias CSI, incluida la consulta de posición de ash, sin
+enviar respuestas desde el anfitrión. No emula una terminal VT completa.
+El informe de diagnóstico conserva la salida original. El panel actualiza
+la salida de la consola cuando cambia. Las estadísticas durante los
+periodos sin salida se actualizan cada 1,6 s para evitar redibujados
+continuos y conservar la accesibilidad de los controles.

@@ -2,9 +2,10 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.75-lab en la SM-X910 completa la descompresión y entra al
-kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
-**Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
+El APK 0.79-lab en la SM-X910 completa la descompresión y entra al
+kernel principal de Parrot amd64. Para abrir la consola usar **Kernel amd64** y luego
+**Iniciar consola amd64** tras el resultado breve. Comprobar `uname -m`
+y `cat /proc/version`. **Prueba extensa** ejecuta el control sin raíz. La [evidencia física](CPU-SM-X910.md) registra la
 primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
 la calibración. Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE, y llegó
 al montaje inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó
@@ -20,11 +21,13 @@ La entrada ELF de /bin/busybox en 0x40b300 completó ENDBR64 en CPL 3.
 Se observó el primer SYSCALL en 0x40d31e y el retorno a 0x40d320
 por SYSRETQ. La entrada de la PLT en 0x401284 tomó el destino de
 0x613ef8. BusyBox superó PCMPEQB, PMOVMSKB, PSHUFD, MOVLPD y MOVHPD.
-Retomar PCMPEQD (`66 0f 76 c0`) en 0x4edd5c. La prueba extensa muestra
-las últimas líneas de COM1 durante el arranque.
-Falta comprobar la salida del proceso, su PID y el acceso por consola.
+Prisma superó PCMPEQD y RDSSPQ. Android mostró `PID=1` por COM1.
+La consola respondió a órdenes desde Android.
+El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
+Faltan el disco persistente y el arranque mediante el cargador de la ISO.
+Retomar MOVSD en 0x590062 y repetir la prueba de SIGTERM.
 Sin disco ni ramdisk, esperar únicamente el error de VFS documentado
-en [el control de 0.75](CPU-SM-X910.md).
+en [el control de 0.79](CPU-SM-X910.md).
 La cobertura del perfil SSE/SSE2 es parcial.
 Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.
@@ -36,12 +39,12 @@ Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
 El kernel principal imprime su versión y mensajes de arranque por COM1.
 El perfil admite la consulta de configuración de un bus PCI vacío.
-No se ha alcanzado una terminal.
+La consola serie es temporal. No confundirla con **Abrir Bash** de ARM64.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
 El control privilegiado mínimo de F3-SYS-001 pasó. La cobertura de ISA
-sigue incompleta. Retomar F3-SYS-001 y conservar las pruebas de reloj
-e interrupciones de F3-SYS-002. El escritorio ARM64 con PRoot conserva
+sigue incompleta. Continuar F3-SYS-002 y conservar las pruebas de CPU,
+reloj e interrupciones. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
 con copia local y respaldo en la rama de archivo. Quedan dos archivos previos
 del diagnóstico de banderas en WSL. No incluirlos en commits ajenos.
@@ -165,6 +168,6 @@ parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
 | Evidencia | Código de salida, ubicación local de registros depurados y primer error |
 | Cierre | Datos intactos, recursos liberados, comprobación tras reinicio y siguiente paso |
 
-El primer resultado interactivo que se busca es una terminal BusyBox
-x86-64 sobre kernel x86-64 ejecutado por Prisma en la tableta. El arranque
+Se verificó el primer resultado interactivo con BusyBox x86-64 y el
+kernel de Parrot ejecutados por Prisma en la tableta. El arranque
 desde la ISO oficial y la fluidez del escritorio son hitos posteriores.

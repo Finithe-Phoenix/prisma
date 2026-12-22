@@ -1,5 +1,12 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Proceso inicial y UART · 22 de diciembre de 2026
+
+La [prueba física](HANDOFF/CPU-SM-X910.md) confirmó `PID=1` en el
+puerto serie de la SM-X910. La consola respondió a órdenes desde Android.
+El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
+Faltan el disco persistente y el arranque mediante el cargador de la ISO.
+
 ## F3-SYS-002 · Comparación de cadenas y vista de COM1 · 22 de diciembre de 2026
 
 La [prueba de 0.75](HANDOFF/CPU-SM-X910.md) alcanzó PCMPEQD en

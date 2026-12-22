@@ -4,6 +4,277 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Consola interactiva y reinicio de la máquina · APK 0.79-lab
+
+Código `70ca791b` en la SM-X910 con Android 17, 11 454 080 KiB
+de RAM visible y pantalla de 2960 × 1848 en horizontal. El kernel
+recibe 96 MiB y una vCPU de Prisma. La aplicación usa JNI para ejecutar
+el motor Rust en un hilo local. No se ejecuta un emulador adicional.
+ADB envió pulsaciones y leyó la interfaz, sin ejecutar las órdenes
+del invitado en una shell del anfitrión.
+
+Para repetir, abrir **Kernel amd64**, esperar el resultado breve
+y pulsar **Iniciar consola amd64**. Al recibir el indicador de la shell,
+escribir las órdenes y alternar Enter y **Enviar**. Para concluir, pulsar
+**Detener** y **Cerrar**. La [guía del APK](../../tools/android/parrot/README.md)
+indica qué archivos se requieren en el almacenamiento privado.
+
+Se hicieron tres arranques en el mismo proceso de Android. La primera
+muestra de la consola apareció a los 4 min 16 s en las tres repeticiones.
+La lectura de la interfaz fue periódica, así que los tiempos acotan la espera observada. No miden
+la latencia de una tecla. Se verificó el orden de las respuestas de
+COM1 y la vuelta al indicador sin bytes omitidos. La vista muestra las
+últimas ocho filas, omite la consulta de cursor y conserva el informe
+de diagnóstico aparte. El segundo y tercer arranque parten de RAM nueva.
+
+| Sesión | Órdenes y resultados observados |
+| --- | --- |
+| 1 | `uname -m` devolvió `x86_64` antes y después del límite de diagnóstico. La suma dio 42, el nombre del proceso inicial fue `sh` y se leyeron `uname -r` y `/proc/version`. |
+| 2 | Arquitectura `x86_64`, producto 111 × 22 igual a 2442 y `/proc/uptime` con valores 146.33 y 119.90. |
+| 3 | Arquitectura `x86_64`, producto 222 × 33 igual a 7326 y proceso inicial `sh`. |
+
+La tercera sesión probó además `sh -c "exit 7" & wait $!; echo rc=$?`.
+La respuesta fue `rc=7`. La siguiente orden lanzó un hijo con `sleep 120`
+para probar SIGTERM y wait. Se detuvo al guardar XMM1 en RSP+8 mediante
+MOVSD en 0x590062. El tercer informe se llama `sys001bu_login3-signal.txt`.
+La interrupción de esta prueba dejó la señal y la escritura en /tmp
+sin verificar en 0.79.
+
+El momento de cada orden y de la cancelación lo decide el operador.
+Los recuentos de sesiones interactivas son evidencia de esas sesiones.
+El diagnóstico sin entrada fija 4 294 967 295 pasos,
+25 IRQ4, el indicador de ash y la huella `4647dd41eda230d9`. El control
+sin ramdisk exige el pánico VFS en 2 002 978 913, una IRQ4 y la huella
+`e3ff6dca512ceef7`. Se comprobaron ambos resultados en el intérprete
+de WSL y se compararon con los arranques de 0.78 en ARM64.
+
+| Sesión | Pasos al detener | IRQ4 | PSS abierta y cerrada en KiB |
+| --- | --- | --- | --- |
+| 1 | 4 412 735 488 | 221 | 323 492 y 169 074 |
+| 2 | 4 109 172 736 | 132 | 315 791 y 167 649 |
+| 3 | 4 160 169 590 | 343 | 316 042 y 159 097 |
+
+Se observaron 29 hilos con la consola y 28 después de cerrar. Tras
+las tres salidas había 179, 180 y 180 descriptores respectivamente.
+En la tercera sesión la PSS fue 300 353 KiB justo después del cierre
+y 159 097 KiB unos diez segundos más tarde. Se muestra esa última
+lectura en la tabla.
+Son mediciones puntuales en el proceso de la aplicación. Quedan
+pendientes sesiones prolongadas, recuperación tras interrupciones
+del sistema y persistencia del disco. No hay escritorio amd64 en esta
+prueba y el initramfs se descarta al cerrar.
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `663d0f088049b9e19547c149e6b8e4c05d8226a84973e723ad213a4b2a0d8cf8` |
+| Kernel | `a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606` |
+| BusyBox | `b3c1009e1b5c927e537487c80639cdf404f69e3eb49371d9be5d841672be3ff9` |
+| Informe de la sesión 1 | `7b64b3b77159cafc6057820665e09a2632987b83120c6c88e052ad412f62f140` |
+| Informe de la sesión 2 | `d89b0db92f867d24ac24a12798d9bc8eb9b3ab44480b7bc2bd36d25fe53c3cac` |
+| Informe de la sesión 3 | `62e9e89a78b89e1132a4fe61e17df25ab878da5ac6cce543a889f9656eb79df7` |
+
+En Ubuntu 22.04 se ejecutaron en serie formato, Clippy, pruebas de
+Rust, compilación para Android y ASan con detección de fugas. Pasaron
+300 pruebas de sistema tanto en la tanda corta como en la larga, 315 del
+decodificador y cinco de integración, 153 del backend y dos de integración,
+22 de Android y 1 188 de CTest. En ARM64 pasaron 282 pruebas sin imagen
+y siete sobre el ELF real de BusyBox. Se verificaron las tres pruebas
+breves del APK. Los controles locales de esta versión terminaron con
+código cero. Registros `sys001bu*`, `sys001iEntryBU` y `fluidSys001bu`
+en `~/prisma-logs/F3-WN-019-20261221/`. En Windows, informes y capturas
+`sys001bu_login*-final.txt`, `sys001bu_login*-results.png` y muestras
+`sys001bu-login*-resources.txt` en
+`%LOCALAPPDATA%/Prisma/diagnostics/SM-X910-20261221/desktop/`.
+
+La primera ejecución fallida de 0.78 se conserva junto a estos controles.
+La prueba que fijaba la huella anterior a IRQ4 se actualizó solo tras
+observar el mismo valor nuevo en la tableta y el intérprete de WSL.
+
+### Reproducción del ensayo de CPU
+
+Desde el árbol nativo de WSL, usar como entradas el kernel de la ISO
+aprobada y el BusyBox estático verificado. El ensayo largo requiere un
+anfitrión de 64 bits. Comprobar antes el límite de memoria comprometida y
+que no haya otro build activo. Ejecutar en serie con los registros locales.
+
+```bash
+export PRISMA_LAB_VMLINUZ="$HOME/prisma-logs/F3-WN-019-20261221/desktop/parrot-7.5.vmlinuz"
+export PRISMA_LAB_BUSYBOX=/bin/busybox
+export PRISMA_LAB_STEPS=4294967295 PRISMA_LAB_INIT_STEPS=4294967295
+cargo +stable test --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib -- --nocapture --test-threads=4
+unset PRISMA_LAB_STEPS PRISMA_LAB_INIT_STEPS
+```
+
+Si faltan las variables de imagen, las pruebas de laboratorio pueden
+regresar sin ejecutar Linux. Confirmar la presencia de `INITRAMFS`,
+`HOST IR Report` e `INIT IR Report` en el registro y contrastar las
+huellas de la tabla. Las pruebas del JIT en la tableta requieren el APK
+ARM64 y los dos archivos en el almacenamiento privado del paquete.
+
+## Primera consola interactiva amd64 de Prisma · APK 0.78-lab
+
+El JIT ARM64 de Prisma ejecutó el kernel amd64 de la ISO de Parrot
+7.5 y el BusyBox amd64 del initramfs de diagnóstico en una sola máquina.
+El controlador 16550A pudo continuar la salida después de los primeros
+16 bytes de uname. La consola mostró `x86_64 GNU/Linux` y el indicador
+`prisma # `. En el APK se habilitó el campo de entrada de Android.
+
+En la sesión iniciada con **Iniciar consola amd64** se enviaron cinco
+órdenes con el teclado de la aplicación mediante ADB. Android recibió
+las pulsaciones. El invitado recibió los bytes por COM1.
+
+| Orden | Respuesta del invitado |
+| --- | --- |
+| `uname -m` | `x86_64` |
+| `echo $((40+2))` | `42` |
+| `cat /proc/1/comm` | `sh` |
+| `cat /proc/version` | Comienza con `Linux version 7.2.11+parrot7.1-amd64` |
+| `echo $((327*19))` | `6213` tras el límite de la prueba de diagnóstico |
+
+Se pulsó **Detener** en el paso 4 492 099 584. El informe conserva
+215 interrupciones de COM1 y cero bytes omitidos. La sesión es
+temporal. El kernel y el intérprete son programas x86-64. Se usó
+BusyBox estático de Ubuntu, sin el sistema de archivos de Parrot ni
+su cargador de arranque. Los ensayos posteriores recrearon la máquina.
+
+El informe `sys001bt_login-final.txt` tiene SHA-256
+`7b2b2abf7ce2628b2ecf1d5ed879149523fb66d82ddb1d18da11fcd300b9db5c`.
+Las capturas son `sys001bt_login-found.png`, `sys001bt_uname.png`,
+`sys001bt_math.png` y `sys001bt_late-kb.png`. El sondeo de la interfaz
+con UI Automator falló durante las actualizaciones de 100 ms. Se usaron
+capturas y controles visibles de la aplicación para operar la consola.
+La tabla siguiente corresponde al diagnóstico sin entrada.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 4 294 967 295 | `4647dd41eda230d9` | 150 199 |
+| Sin ramdisk | 2 002 978 913 | `e3ff6dca512ceef7` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 2 071 126 244 | 2 066 260 032 | 3 673 826 927 |
+| Sin ramdisk | 918 423 937 | 915 643 841 | 1 818 456 770 |
+
+El perfil con initramfs entregó 25 IRQ4 y el control sin ramdisk una.
+La nueva primera interrupción cambió la huella a partir de la apertura
+del puerto por Linux. El ensayo ARM64 `sys001btProbe-path.txt` conservó
+las direcciones de las instrucciones y el estado de la huella del recorrido en
+puntos concretos. El intérprete comprobó la misma secuencia hasta el
+retorno a modo usuario. En el XML de ADB un punto sustituye al carácter
+ESC de la consulta de posición del cursor. Al comparar COM1 se verificó
+esa transformación concreta.
+
+El primer ensayo de la UART (`sys001btEntry1`, salida 101) confundió
+la línea 4 con el vector 12 del PIC al reinicio. El segundo programa
+la base 0x30 de Linux y comprueba el vector 0x34. En `sys001iEntryBT`
+el control sin disco conservaba el recuento anterior a la primera IRQ4.
+Se retuvo el fallo con salida 101 y se comprobó por separado el nuevo
+paso de la misma parada VFS. Se repitió el control en 0.79.
+
+En las tres repeticiones sin entrada se muestrearon 20 vistas de COM1
+por arranque. En el control sin raíz se obtuvieron nueve. Se cotejaron
+228 líneas con el informe de salida. Las velocidades medias por tramo
+fueron 12,169, 12,164 y 12,207 millones de pasos por segundo. Se midió
+desde el segundo 4 hasta los segundos 346, 347 y 344 respectivamente.
+El JIT cubrió el 48,61 %, 48,54 % y 48,68 % de esos pasos. Es una tasa
+de ejecución de CPU, sin medición de cuadros ni de latencia gráfica.
+
+En el mismo proceso Android se midió la memoria proporcional (PSS) con dumpsys
+y de hilos y descriptores en procfs. En las dos salidas bajó en uno
+el número de hilos y se mantuvo el de descriptores. Los mapas incluyen
+también el entorno Android y fluctúan. Las dos muestras de salida
+son insuficientes para excluir fugas en sesiones prolongadas.
+
+| Muestra | PSS en KiB | Hilos | Descriptores |
+| --- | --- | --- | --- |
+| Segundo arranque | 300 988 | 29 | 206 |
+| Tras la salida | 171 817 | 28 | 206 |
+| Tercer arranque | 302 369 | 30 | 206 |
+| Tras la salida | 172 055 | 29 | 206 |
+
+Registros `sys001bt-init{2,3}-{t2,post}-resources.txt`.
+
+### Validación de 0.78
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `fdedb4f8bccac15ffcf808b69c4f2212cb4575604fe21a48ec807fa6fb6f3bfa` |
+| Informe con initramfs | `2810dcbd22ed4133253911f8110bad0ab0cea1a7a628ad6b17459543ad2f7f3c` |
+| Informe sin ramdisk | `021b31700115229622842aba2f5fb81931c121b78254bbc1a583d9dfaa3113b3` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cinco
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 434 y 14 801 caracteres respectivamente.
+
+En la tanda corta pasaron 298 pruebas en WSL y 280 en ARM64. Se excluyeron
+once pruebas de imagen del primer grupo ARM64. Pasaron por separado
+las siete que requieren el ELF estático de BusyBox. El APK ejecutó
+ambos arranques. Pasaron 153 pruebas del backend y dos de
+integración, 315 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bt*`, `sys001iEntryBT`,
+`fluidSys001bt`. Capturas `sys001bt_init-tail.png` y `sys001bt_ex-tail.png`.
+
+## El script de inicio escribe su PID por COM1 · APK 0.77-lab
+
+Tras los cambios SIMD la versión 0.76 superó PCMPEQD en 0x4edd5c.
+Se detuvo en RDSSPQ en 0x4142a9 tras 3 188 661 508 instrucciones.
+En tres arranques en la SM-X910 se obtuvo la huella `9bd09dbe2ad43adc`.
+En 0.77 BusyBox pudo continuar y el script de la imagen de diagnóstico
+imprimió `PID=1`. Es la comprobación de 3.3 con el vmlinuz de Parrot
+y un initramfs propio. Aún falta el sistema de archivos de la ISO.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 4 294 967 295 | `b7a3497469bf8ee8` | 147 360 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 2 071 527 843 | 2 065 290 011 | 3 677 289 052 |
+| Sin ramdisk | 918 424 149 | 915 477 964 | 1 818 432 060 |
+
+La consola mostró `Linux (none) 7.2`. Son los primeros 16 bytes de la
+línea de uname. Más tarde Linux escribió su propio mensaje sobre el
+generador aleatorio. Se alcanzó el límite con RIP 0xffffffff813be3cd.
+No apareció el indicador de la shell. La UART solo señalaba recepción.
+
+El primer ensayo largo de 0.76 (`sys001iEntryBR`, salida 101) paró en
+el paso 1 529 327 288. Al cambiar el script cambió la huella. Se fijó
+el hash del CPIO y se cotejaron los 13 puntos de ejecución con dos
+recorridos del JIT ARM64 antes de volver a probar el intérprete.
+
+Se descartó el índice de caché que combina la dirección con su página.
+Conservó los 13 puntos y la huella final pero perdió 1 057 170 aciertos
+del JIT. El recorrido aislado en ARM64 tardó 380,52 s frente a 367,85 s
+con el índice original. Es una comparación de una muestra por variante.
+La compilación 0.77 probada usaba el índice experimental. Los archivos
+`sys001bsProbe-path.txt` y `sys001bsPerf-path.txt` guardan los ensayos.
+
+### Validación de 0.77
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `e7f49e50c48f243b8e2e4ff82c1e623a7c042022d426e4e2f503fb8c1505393f` |
+| Informe con initramfs | `bfd472b578032fa438bf88c304038bcd1c0868e1d51ddf3770f58a97b2e0b5db` |
+| Informe sin ramdisk | `6cebdc4c429f8ca201e7764b404e2e83214b1985141cc23f466e41800ed2d826` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 204 y 14 801 caracteres respectivamente.
+
+Pasaron 296 pruebas de sistema en WSL y 278 en ARM64. Se excluyeron
+once pruebas de imagen del primer grupo ARM64. Pasaron por separado
+las siete que requieren el ELF estático de BusyBox. El APK ejecutó
+ambos arranques. Pasaron 153 pruebas del backend y dos de
+integración, 315 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bs*`, `sys001iEntryBS`,
+`fluidSys001bs`. Capturas `sys001bs_init-tail.png` y `sys001bs_ex-tail.png`.
+
 ## Comparación de cadenas de BusyBox y vista en vivo de COM1 · APK 0.75-lab
 
 El kernel de Parrot 7.5 ejecutó BusyBox amd64 en modo usuario con

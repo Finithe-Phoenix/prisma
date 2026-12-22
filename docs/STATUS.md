@@ -5,13 +5,14 @@
 [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
 
 Parrot ARM64 comparte el kernel Android. El ensayo de la ISO amd64 en QEMU
-llegó a Live. Prisma Core ya ejecuta las primeras rutinas del kernel
-amd64. Falta llegar a una consola interactiva. Firefox ESR en Linux falló incluso con contenido local y la
+llegó a Live. Prisma Core ejecuta el kernel amd64 de Parrot y una shell
+interactiva de BusyBox con un initramfs de diagnóstico. Falta el disco.
+Firefox ESR en Linux ARM64 falló incluso con contenido local y la
 navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.75 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.79 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -38,16 +39,17 @@ de las otras UART y descartaron el controlador PS/2. Linux registró
 rtc0, PF_INET6 y el certificado del kernel. Sin raíz, el control
 terminó en el pánico VFS esperado. Con ramdisk, Linux anunció /init.
 La primera instrucción en modo usuario avanzó de 0x40b300 a 0x40b304
-en el paso 3 188 375 533. BusyBox entró al kernel por SYSCALL en
-0x40d31e y retomó la ejecución en 0x40d320 tras SYSRETQ. Prisma llegó
-a PCMPEQD en 0x4edd5c tras 3 188 629 030 pasos. Android ya muestra
-COM1 durante el arranque. La recepción serie despertó a una
-CPU de prueba por IRQ4. Sigue pendiente la salida de /init en Linux.
+en el paso 3 188 375 534. BusyBox entró al kernel por SYSCALL en
+0x40d31e y retomó la ejecución en 0x40d320 tras SYSRETQ. Prisma superó
+PCMPEQD y RDSSPQ. El script de inicio de BusyBox escribió `PID=1`
+en la consola serie. La consola respondió a órdenes desde Android.
+El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
+Faltan el disco persistente y el arranque mediante el cargador de la ISO.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
-operaciones de memoria con LOCK para una vCPU. Todavía no hay consola
-interactiva ni arranque desde el cargador de la ISO.
+operaciones de memoria con LOCK para una vCPU. Falta arrancar
+desde el cargador de la ISO.
 
 ## Inventario anterior
 

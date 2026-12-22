@@ -17,8 +17,10 @@
 ## Current engineering priority
 
 Boot ParrotOS amd64 on a Galaxy Tab S9 Ultra using Prisma Core for guest
-CPU execution. The first target is an interactive shell on an x86-64
-kernel. The existing ARM64 desktop and a separate QEMU experiment are
+CPU execution. The [interactive shell test](docs/HANDOFF/CPU-SM-X910.md)
+ran an amd64 Parrot kernel with a temporary BusyBox initramfs on the tablet.
+Persistent storage and the original ISO boot path are still pending.
+The existing ARM64 desktop and a separate QEMU experiment are
 reference results. Full system boot through Prisma remains unverified.
 
 [System plan](docs/PLAN-PRISMA-PARROT-X86.md) · [Resume work](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Backlog](docs/BACKLOG.md#sistema-x86-64-en-android)

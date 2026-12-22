@@ -10,7 +10,9 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
   la integración de plataforma necesaria y validar el código en el destino.
 - Objetivo de Danny en la SM-X910. Arrancar ParrotOS amd64 desde la ISO
   oficial con Prisma Core como motor de CPU de una sola máquina invitada.
-  Primer hito interactivo, terminal y kernel Linux x86-64 ejecutados por Prisma.
+  Primer hito interactivo verificado con BusyBox y el kernel de Parrot en
+  [COM1](docs/HANDOFF/CPU-SM-X910.md). Es un initramfs temporal. Conservar
+  la prueba de teclado y de reinicio antes de abordar el disco persistente.
 - **Plan iniciado por Danny.** Comprobar el estado de Windows, WSL y GitHub
   y seguir la primera tarea pendiente del backlog. Leer antes el respaldo
   descrito en la guía. No desplegar el borrador del laboratorio.

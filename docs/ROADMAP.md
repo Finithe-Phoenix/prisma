@@ -4,10 +4,11 @@
 
 [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
 
-La primera entrega interactiva será una terminal BusyBox x86-64 sobre un
-kernel traducido por Prisma Core en la SM-X910. Después se validarán el
-arranque desde la ISO oficial, la instalación persistente y la fluidez del
-escritorio con Firefox ESR dentro de Linux.
+La [primera consola interactiva](HANDOFF/CPU-SM-X910.md) ejecutó órdenes de
+BusyBox x86-64 sobre el kernel de Parrot con Prisma Core en la SM-X910.
+Faltan las pruebas prolongadas, el disco y la gestión de procesos antes del
+arranque desde la ISO oficial, la instalación persistente y la medición del
+rendimiento del escritorio con Firefox ESR dentro de Linux.
 Las marcas de las fases antiguas no certifican estos resultados.
 
 ## Plan histórico de fases
