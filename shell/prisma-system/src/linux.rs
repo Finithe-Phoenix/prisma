@@ -1,5 +1,10 @@
 //! Bounded direct Linux entry. Only the independently verified lab kernel is admitted.
-//! Optional fixed initramfs. No disk, network, host syscall forwarding or external CPU engine.
+//! Optional fixed initramfs. No network, host syscall forwarding or external CPU engine.
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod disk_lab;
 mod initramfs;
 use super::{
     control::Fault,
@@ -1057,6 +1062,14 @@ fn trace_console(
             context.maskable = m.control.accepts_maskable(&m.frame);
             break Error::Control(Fault::Halted);
         }
+    };
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let reason = match m.pci.disk.take().map(crate::virtio::Device::close) {
+        Some(Err(_)) => Error::Execution,
+        _ => reason,
     };
     let output = entry
         .checked_sub(512)

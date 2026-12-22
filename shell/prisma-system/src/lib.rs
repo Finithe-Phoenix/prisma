@@ -22,6 +22,11 @@ mod scalar;
 mod scenario;
 mod serial;
 mod simd;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod virtio;
 use control::{Control, Fault};
 use prisma_runtime::executor::{execute_block, CpuStateFrame, EXIT_NORMAL};
 use prisma_translator::Translator;

@@ -119,6 +119,15 @@ impl Pics {
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn disk_edge(&mut self) {
+        if self.secondary.init == Init::Ready {
+            self.secondary.irr |= 1 << 3;
+        }
+    }
     pub(super) fn timer_edge(&mut self) {
         if self.primary.init == Init::Ready {
             self.primary.irr |= 1;

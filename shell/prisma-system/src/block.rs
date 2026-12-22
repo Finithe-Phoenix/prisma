@@ -169,4 +169,4 @@ impl Drop for Disk {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

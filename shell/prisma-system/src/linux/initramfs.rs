@@ -59,7 +59,7 @@ impl Archive {
     }
 }
 
-fn archive(busybox: &[u8]) -> Result<Vec<u8>> {
+fn archive(busybox: &[u8], init: &[u8], extra: &[(&str, Vec<u8>)]) -> Result<Vec<u8>> {
     if busybox.len() != BUSYBOX_SIZE || to_hex(sha256(busybox)) != BUSYBOX_HASH {
         return Err(Error::Image);
     }
@@ -86,7 +86,10 @@ fn archive(busybox: &[u8]) -> Result<Vec<u8>> {
     ] {
         files.entry(&format!("bin/{cmd}"), 0o120777, (0, 0), b"busybox")?;
     }
-    files.entry("init", 0o100755, (0, 0), INIT)?;
+    for (name, data) in extra {
+        files.entry(name, 0o100400, (0, 0), data)?;
+    }
+    files.entry("init", 0o100755, (0, 0), init)?;
     files.entry("TRAILER!!!", 0, (0, 0), &[])?;
     files.align(512);
     Ok(files.bytes)
@@ -103,7 +106,16 @@ fn placement(base: u64, init_size: u32, max: u32, len: usize) -> Result<u64> {
 }
 
 pub(super) fn install(m: &mut Machine, busybox: &[u8]) -> Result<(u64, usize)> {
-    let bytes = archive(busybox)?;
+    install_with(m, busybox, INIT, &[])
+}
+
+pub(super) fn install_with(
+    m: &mut Machine,
+    busybox: &[u8],
+    init: &[u8],
+    extra: &[(&str, Vec<u8>)],
+) -> Result<(u64, usize)> {
+    let bytes = archive(busybox, init, extra)?;
     let base = m.ram.word(PARAMS + 0x258)?;
     let init_size = u32::from_le_bytes(m.ram.read(PARAMS + 0x260)?);
     let max = u32::from_le_bytes(m.ram.read(PARAMS + 0x22c)?);

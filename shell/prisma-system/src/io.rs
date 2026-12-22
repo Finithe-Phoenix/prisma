@@ -15,7 +15,7 @@ pub(super) enum Width {
 }
 
 impl Width {
-    fn mask(self) -> u32 {
+    pub(super) fn mask(self) -> u32 {
         match self {
             Self::Byte => 0xff,
             Self::Word => 0xffff,
@@ -24,10 +24,15 @@ impl Width {
     }
 }
 
-/// Legacy mechanism 1. No PCI functions are attached to this profile yet.
+/// Legacy mechanism 1. Empty until an explicit disk attachment.
 #[derive(Default)]
 pub(super) struct PciConfig {
     address: u32,
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) disk: Option<super::virtio::Device>,
 }
 
 impl PciConfig {
@@ -62,6 +67,36 @@ impl PciConfig {
 }
 
 impl Machine {
+    fn pci_port(&mut self, port: u16, width: Width, value: Option<u32>) -> Result<u32, Error> {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if let Some(disk) = &mut self.pci.disk {
+            if disk.handles(port) {
+                return disk.access(port, width, value, &mut self.ram, &mut self.pics);
+            }
+        }
+        let absent = self.pci.access(port, width, value)?;
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if (DATA..DATA + 4).contains(&port) {
+            if let Some(disk) = &mut self.pci.disk {
+                let shift = (port - DATA) * 8;
+                let word = disk.config(
+                    self.pci.address & !ENABLE,
+                    width.mask() << shift,
+                    value.map(|v| v << shift),
+                    &mut self.pics,
+                );
+                return Ok((word >> shift) & width.mask());
+            }
+        }
+        Ok(absent)
+    }
+
     pub(super) fn port(&mut self, port: u16, width: Width, write: bool) -> Result<(), Error> {
         let iopl = ((self.frame.rflags >> 12) & 3) as u8;
         if self.control.cpl > iopl {
@@ -97,7 +132,7 @@ impl Machine {
             self.post = a as u8;
             0
         } else {
-            self.pci.access(port, width, value)?
+            self.pci_port(port, width, value)?
         };
         if !write {
             // IN EAX zero-extends, whereas IN AL and IN AX merge into RAX.

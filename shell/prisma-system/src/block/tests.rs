@@ -4,9 +4,9 @@ use std::{env, fs, path::PathBuf, process};
 
 const BUDGET: u64 = 64 << 20;
 
-struct Sandbox(PathBuf);
+pub(crate) struct Sandbox(pub(crate) PathBuf);
 impl Sandbox {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let path = env::temp_dir().join(format!(
             "prisma-disk-{}-{}",
