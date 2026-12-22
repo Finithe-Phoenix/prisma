@@ -402,6 +402,15 @@ fn trace(
         }
         #[cfg(test)]
         if m.interpret_only && steps >= 983_936_038 {
+            // Inspect only the five bytes at this physical text location.
+            // Never modify a guest mapping or read through a host pointer.
+            if steps == 983_936_038 {
+                assert_eq!(m.ram.read::<5>(0x21861dd), Ok([0xe8, 0x96, 0x98, 0, 0]));
+            }
+            if steps == 1_013_462_586 {
+                let patched = [0x2e, 0x2e, 0x2e, 0x31, 0xc0];
+                assert_eq!(m.ram.read::<5>(0x21861dd), Ok(patched));
+            }
             // Keep diagnostic milestones tied to the verified lab image.
             match steps {
                 983_936_038 => assert_eq!(
@@ -459,6 +468,15 @@ fn trace(
                 1_012_424_179 => assert_eq!(
                     (m.rip, path),
                     (0xffff_ffff_812e_c5db, 0xdc24_26bc_1762_fefa)
+                ),
+                1_013_462_587 => {
+                    assert_eq!(m.rip, 0xffff_ffff_8218_61e2);
+                    assert_eq!(m.frame.gpr[0], 0);
+                    assert_eq!(m.frame.rflags & 0x8c5, 0x44);
+                }
+                1_013_462_586 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8218_61dd, 0x7867_0987_91e7_4262)
                 ),
                 _ => {}
             }
@@ -624,7 +642,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_012_424_188), "{r:?}");
+            assert!(r.steps >= limit.min(1_013_462_587), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);

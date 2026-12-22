@@ -169,6 +169,17 @@ fn supported(code: &[u8]) -> bool {
             _ => false,
         };
     }
+    // Linux can replace a CALL in place with a five-byte, CS-padded XOR.
+    // Preserve all prefix bytes in the cache key and decoded instruction length.
+    if code.first() == Some(&0x2e) && code.len() <= 15 {
+        let mut body = code;
+        while let [0x2e, rest @ ..] = body {
+            body = rest;
+        }
+        if matches!(body, [0x31, 0xc0..=0xff]) {
+            return true;
+        }
+    }
     if padding(code) || matches!(code, [0x2e, 0xe8, _, _, _, _]) {
         return true;
     }

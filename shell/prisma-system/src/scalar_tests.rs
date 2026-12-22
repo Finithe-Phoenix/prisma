@@ -2023,3 +2023,75 @@ fn mov_from_segment_fetches_exactly_the_required_bytes() {
     assert_eq!(instruction(&mut m), Err(Error::PageFault(16)));
     assert_eq!((m.rip, m.control.cr2), (0x3ffe, 0x4000));
 }
+
+#[test]
+fn replaced_kernel_call_refetches_prefixes_and_last_modrm_byte() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0xe8, 0x96, 0x98, 0, 0]);
+    // The register XOR also runs through the real JIT in the tablet suite.
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[RSP], m.ram.word(RETURN - 8)),
+        (ENTRY + 5 + 0x9896, RETURN - 8, Ok(ENTRY + 5))
+    );
+    m.frame.gpr[RSP] = RETURN;
+    m.frame.gpr[1] = 0x55;
+    for (mr, value, flags) in [(0xc0, 0, 0x246), (0xc0, 0, 0x246), (0xc8, 0xaa, 0x206)] {
+        m.rip = ENTRY;
+        m.frame.gpr[0] = 0xffff_ffff_0000_00ff;
+        m.frame.rflags = 0xac3;
+        m.frame.cf = 1;
+        let xor = [0x2e, 0x2e, 0x2e, 0x31, mr];
+        m.store(ENTRY, &xor, 0).unwrap();
+        let step = m.step(&mut t).unwrap();
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(step, Step::Translated);
+        }
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.gpr[0]),
+            (ENTRY + 5, RETURN, value)
+        );
+        assert_eq!((m.frame.rflags & 0xac7, m.frame.cf), (flags, 0));
+    }
+    assert_eq!(m.decoded.hits, 1);
+    if cfg!(target_arch = "aarch64") {
+        assert_eq!((m.cache.hits, m.cache.changes), (1, 1));
+    }
+    m.rip = ENTRY;
+    m.store(ENTRY, &[0xe8, 0x96, 0x98, 0, 0], 0).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 5 + 0x9896, RETURN - 8));
+}
+
+#[test]
+fn cs_padded_xor_observes_length_and_page_limits() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    let mut code = [0x2e; 15];
+    code[13..].copy_from_slice(&[0x31, 0xc0]);
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    m.rip = 0x3ff1;
+    m.ram.write(m.rip, &code).unwrap();
+    m.frame.gpr[0] = 42;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[0]), (0x4000, 0));
+    m.rip = 0x3ff2;
+    m.ram.write(m.rip, &code[..14]).unwrap();
+    m.frame.gpr[0] = 42;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.rip, m.frame.gpr[0], m.control.cr2), (0x3ff2, 42, 0x4000));
+    for bad in [
+        &[0x2e; 16][..],
+        &[0x2e, 0x31, 0x03],
+        &[0x2e, 0xf0, 0x31, 0xc0],
+        &[0x2e, 0x65, 0x31, 0xc0],
+    ] {
+        let mut m = raw(bad);
+        assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}
