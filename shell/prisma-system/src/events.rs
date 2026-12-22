@@ -58,12 +58,12 @@ impl Ram {
             .map(|_| ())
             .ok_or(Error::Address)
     }
+    pub(super) fn region(&self, addr: u64, len: usize) -> Result<&[u8]> {
+        self.0.get(range(addr, len)?).ok_or(Error::Address)
+    }
+
     pub(super) fn copy_into(&self, addr: u64, target: &mut [u8]) -> Result<()> {
-        target.copy_from_slice(
-            self.0
-                .get(range(addr, target.len())?)
-                .ok_or(Error::Address)?,
-        );
+        target.copy_from_slice(self.region(addr, target.len())?);
         Ok(())
     }
     pub(super) fn read<const N: usize>(&self, addr: u64) -> Result<[u8; N]> {

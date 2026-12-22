@@ -12,11 +12,41 @@ struct Block {
     native: InstalledBlock,
 }
 
-const SLOTS: usize = 32;
+const SETS: usize = 128;
+const WAYS: usize = 4;
+
+// Each set keeps its most recently used entry first. Allocate lazily so
+// clearing a machine on shutdown drops the storage along with its mappings.
+pub(super) struct Slots<T, const N: usize>(Vec<[Option<T>; WAYS]>);
+
+impl<T, const N: usize> Default for Slots<T, N> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<T, const N: usize> Slots<T, N> {
+    pub(super) fn select(&mut self, pc: u64, matches: impl Fn(&T) -> bool) -> &mut Option<T> {
+        if self.0.is_empty() {
+            self.0.resize_with(N, || std::array::from_fn(|_| None));
+        }
+        let set = &mut self.0[pc as usize % N];
+        let index = set
+            .iter()
+            .position(|s| s.as_ref().is_some_and(&matches))
+            .unwrap_or_else(|| {
+                let victim = set.iter().position(Option::is_none).unwrap_or(WAYS - 1);
+                set[victim] = None;
+                victim
+            });
+        set[..=index].rotate_right(1);
+        &mut set[0]
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Cache {
-    slots: [Option<Block>; SLOTS],
+    slots: Slots<Block, SETS>,
     pub(super) hits: u64,
     pub(super) changes: u64,
 }
@@ -29,15 +59,13 @@ impl Cache {
         mode: Mode,
         bytes: &[u8],
     ) -> Result<&Block, Error> {
-        let slot = &mut self.slots[pc as usize % SLOTS];
+        let slot = self.slots.select(pc, |b| b.pc == pc && b.mode == mode);
         if let Some(old) = slot.as_ref() {
-            if old.pc == pc && old.mode == mode {
-                if &*old.bytes == bytes {
-                    self.hits = self.hits.saturating_add(1);
-                    return slot.as_ref().ok_or(Error::Execution);
-                }
-                self.changes = self.changes.saturating_add(1);
+            if &*old.bytes == bytes {
+                self.hits = self.hits.saturating_add(1);
+                return slot.as_ref().ok_or(Error::Execution);
             }
+            self.changes = self.changes.saturating_add(1);
         }
         // Release the evicted mapping even if translation or installation fails.
         *slot = None;
@@ -89,6 +117,19 @@ impl Cache {
 mod tests {
     use super::*;
     #[test]
+    fn colliding_entries_refresh_and_evict_in_lru_order() {
+        let mut slots = Slots::<u64, 1>::default();
+        for pc in 0..4 {
+            *slots.select(pc, |&key| key == pc) = Some(pc);
+        }
+        assert_eq!(*slots.select(0, |&key| key == 0), Some(0));
+        let miss = slots.select(4, |&key| key == 4);
+        assert!(miss.is_none());
+        *miss = Some(4);
+        assert_eq!(slots.0[0], [Some(4), Some(0), Some(3), Some(2)]);
+    }
+
+    #[test]
     fn key_checks_mode_pc_and_immediate_and_drops_failed_replacements() {
         let mut c = Cache::default();
         let mut t = Translator::for_dispatch();
@@ -109,13 +150,14 @@ mod tests {
             c.get(&mut t, 32, Mode::Protected32, &[0x48, 0x83, 0xc2, 1]),
             Err(Error::Unsupported)
         ));
-        assert!(c.slots[0].is_none());
-        for pc in 0..64 {
+        assert!(c.slots.0[32][0].is_none());
+        assert_eq!(c.slots.0[32][1].as_ref().unwrap().mode, Mode::Long64);
+        for pc in 0..(SETS * WAYS) as u64 {
             c.get(&mut t, pc, Mode::Long64, &code).unwrap();
         }
-        assert_eq!(c.slots.iter().flatten().count(), SLOTS);
+        assert_eq!(c.slots.0.iter().flatten().flatten().count(), SETS * WAYS);
         c.clear();
-        assert_eq!(c.slots.iter().flatten().count(), 0);
+        assert!(c.slots.0.is_empty());
         assert_eq!((c.hits, c.changes), (0, 0));
     }
 }

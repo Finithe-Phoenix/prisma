@@ -89,33 +89,39 @@ fn flags(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
 
 // Limit the accepted x86 encodings as well as the generated IR. Empty IR is
 // not sufficient evidence for a NOP (e.g. the process decoder ignores CLD).
-fn supported(code: &[u8]) -> bool {
+fn padding(mut code: &[u8]) -> bool {
+    while let [0x66 | 0x2e, rest @ ..] = code {
+        code = rest;
+    }
+    matches!(code, [0x90] | [15, 0x1f, ..])
+}
+
+fn operands(code: &[u8]) -> &[u8] {
     let body = code.strip_prefix(&[0x66]).unwrap_or(code);
-    let body = match body {
+    match body {
         [0x40..=0x4f, rest @ ..] => rest,
         _ => body,
-    };
-    match body {
-        [0x01
-        | 0x03
-        | 0x05
-        | 0x09
-        | 0x0b
-        | 0x0d
-        | 0x21
-        | 0x23
-        | 0x25
-        | 0x29
-        | 0x2b
-        | 0x2d
-        | 0x31
-        | 0x33
-        | 0x35
+    }
+}
+
+fn imul(code: &[u8]) -> bool {
+    matches!(operands(code), [0x69 | 0x6b, ..] | [15, 0xaf, ..])
+}
+
+fn supported(code: &[u8]) -> bool {
+    if padding(code) {
+        return true;
+    }
+    match operands(code) {
+        [0x00..=0x05
+        | 0x08..=0x0d
+        | 0x20..=0x25
+        | 0x28..=0x2d
+        | 0x30..=0x35
         | 0x38..=0x3d
         | 0x50..=0x5f
         | 0x63
-        | 0x68
-        | 0x6a
+        | 0x68..=0x6b
         | 0x70..=0x7f
         | 0x84
         | 0x85
@@ -124,7 +130,7 @@ fn supported(code: &[u8]) -> bool {
         | 0x90
         | 0xa8
         | 0xa9
-        | 0xb8..=0xbf
+        | 0xb0..=0xbf
         | 0xc3
         | 0xc6
         | 0xc7
@@ -134,13 +140,30 @@ fn supported(code: &[u8]) -> bool {
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
-        [15, 0x1f | 0x40..=0x4f | 0x80..=0x8f | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
+        [15, 0x1f | 0x40..=0x4f | 0x80..=0x8f | 0xaf | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
         _ => false,
     }
 }
 
+// For the admitted byte opcodes the decoder represents ModRM numbers 4..7
+// as RSP..RDI. Without REX those denote AH..BH, never the low byte of RSP..RDI.
+fn byte_aliases(code: &[u8]) -> bool {
+    !matches!(
+        code.strip_prefix(&[0x66]).unwrap_or(code),
+        [0x40..=0x4f, ..]
+    )
+}
+
+fn byte_index(legacy: bool, reg: usize, size: Size) -> (usize, u32) {
+    if legacy && size == Size::I8 && (4..8).contains(&reg) {
+        (reg - 4, 8)
+    } else {
+        (reg, 0)
+    }
+}
+
 pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
-    if !supported(code) {
+    if !supported(code) || imul(code) {
         return false;
     }
     let Ok(d) = decode_one_at(code, 0, pc) else {
@@ -149,6 +172,16 @@ pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
     d.bytes_consumed == code.len()
         && !d.stmts.is_empty()
         && d.stmts.iter().all(|s| {
+            let legacy = byte_aliases(code);
+            match &s.op {
+                Op::LoadReg(x) if byte_index(legacy, x.reg as usize, x.size).1 != 0 => {
+                    return false
+                }
+                Op::StoreReg(x) if byte_index(legacy, x.reg as usize, x.size).1 != 0 => {
+                    return false
+                }
+                _ => {}
+            }
             matches!(
                 s.op,
                 Op::Constant(_)
@@ -171,7 +204,7 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
         code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
         match decode_one_at(&code[..=i], 0, m.rip) {
             Ok(d) if d.bytes_consumed == i + 1 && supported(&code[..=i]) => {
-                if d.stmts.is_empty() && !matches!(code, [0x90, ..] | [15, 0x1f, ..]) {
+                if d.stmts.is_empty() && !padding(&code[..=i]) {
                     return Err(Error::Unsupported);
                 }
                 return Ok((code, d));
@@ -195,7 +228,8 @@ fn read(m: &mut Machine, addr: u64, size: Size) -> Result<u64> {
 
 struct Write(u64, u64, Size);
 
-fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
+fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
+    let legacy = byte_aliases(code);
     let mut gpr = m.frame.gpr;
     let mut arch = m.frame.rflags;
     let mut temp = arch;
@@ -212,16 +246,30 @@ fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
         };
         let value = match &stmt.op {
             Op::Constant(x) => x.value & x.size.mask(),
-            Op::LoadReg(x) => gpr[x.reg as usize] & x.size.mask(),
+            Op::LoadReg(x) => {
+                let (i, shift) = byte_index(legacy, x.reg as usize, x.size);
+                (gpr[i] >> shift) & x.size.mask()
+            }
             Op::StoreReg(x) => {
-                let reg = &mut gpr[x.reg as usize];
+                let (i, shift) = byte_index(legacy, x.reg as usize, x.size);
+                let reg = &mut gpr[i];
                 let keep = if matches!(x.size, Size::I8 | Size::I16) {
-                    *reg & !x.size.mask()
+                    *reg & !(x.size.mask() << shift)
                 } else {
                     0
                 };
-                *reg = keep | (get(x.value)? & x.size.mask());
+                *reg = keep | ((get(x.value)? & x.size.mask()) << shift);
                 continue;
+            }
+            Op::BinOp(x) if x.op == B::Mul && imul(code) => {
+                let a = i128::from(signed(get(x.lhs)?, x.size));
+                let b = i128::from(signed(get(x.rhs)?, x.size));
+                let value = (a * b) as u64 & x.size.mask();
+                arch &= !(CF | OF);
+                if a * b != i128::from(signed(value, x.size)) {
+                    arch |= CF | OF;
+                }
+                value
             }
             Op::BinOp(x) => binary(x.op, get(x.lhs)?, get(x.rhs)?, x.size)?,
             Op::Truncate(x) => get(x.value)? & x.to_size.mask(),
@@ -333,14 +381,14 @@ struct Cached {
 
 #[derive(Default)]
 pub(super) struct DecodeCache {
-    slots: [Option<std::rc::Rc<Cached>>; 32],
+    slots: super::jit::Slots<std::rc::Rc<Cached>, 512>,
     pub(super) hits: u64,
 }
 
 fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
     use std::rc::Rc;
-    let index = (m.rip as usize) & 31;
-    if let Some(entry) = m.decoded.slots[index].clone().filter(|e| e.pc == m.rip) {
+    let pc = m.rip;
+    if let Some(entry) = m.decoded.slots.select(pc, |e| e.pc == pc).clone() {
         let mut matched = true;
         for (i, want) in entry.code[..entry.ir.bytes_consumed].iter().enumerate() {
             if m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0] != *want {
@@ -361,7 +409,7 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
         ir,
         native,
     });
-    m.decoded.slots[index] = Some(Rc::clone(&entry));
+    *m.decoded.slots.select(pc, |e| e.pc == pc) = Some(Rc::clone(&entry));
     Ok(entry)
 }
 
@@ -371,7 +419,7 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
         super::cpu::execute(m, t, &entry.code[..entry.ir.bytes_consumed])?;
         Ok(Step::Translated)
     } else {
-        interpret(m, &entry.ir)?;
+        interpret(m, &entry.ir, &entry.code)?;
         Ok(Step::System)
     }
 }
@@ -384,6 +432,33 @@ fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: boo
     if n == 0 {
         if size == Size::I32 {
             m.frame.gpr[reg] = a;
+        }
+        return Ok(());
+    }
+    let keep = if bits < 32 {
+        m.frame.gpr[reg] & !(size.mask() << offset)
+    } else {
+        0
+    };
+    if kind <= 1 {
+        let left = if kind == 0 {
+            n % bits
+        } else {
+            (bits - n % bits) % bits
+        };
+        let r = ((a << left) | (a >> ((bits - left) % bits))) & size.mask();
+        let msb = r >> (bits - 1);
+        let carry = if kind == 0 { r & 1 } else { msb };
+        m.frame.gpr[reg] = keep | (r << offset);
+        m.frame.cf = carry;
+        m.frame.rflags = (m.frame.rflags & !CF) | carry;
+        if n == 1 {
+            let other = if kind == 0 {
+                carry
+            } else {
+                (r >> (bits - 2)) & 1
+            };
+            m.frame.rflags = (m.frame.rflags & !OF) | ((msb ^ other) << 11);
         }
         return Ok(());
     }
@@ -409,11 +484,6 @@ fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: boo
     } else {
         0
     };
-    let keep = if bits < 32 {
-        m.frame.gpr[reg] & !(size.mask() << offset)
-    } else {
-        0
-    };
     m.frame.gpr[reg] = keep | (r << offset);
     m.frame.cf = carry;
     m.frame.rflags = (m.frame.rflags & !FLAGS) | status(r, size) | carry | (overflow << 11);
@@ -424,6 +494,24 @@ fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: boo
 pub(super) fn repeat(m: &mut Machine) -> Result<()> {
     use prisma_runtime::executor::gpr::{RCX, RDI, RSI};
     let second = m.fetch::<1>(m.rip.wrapping_add(1))?[0];
+    if second == 15
+        || (matches!(second, 0x40..=0x4f) && m.fetch::<1>(m.rip.wrapping_add(2))? == [15])
+    {
+        // This CPU exposes neither BMI1 nor ABM, so F3 is ignored on BSF and BSR.
+        let prefix = u64::from(second != 15);
+        let pc = m.rip.wrapping_add(1 + prefix);
+        let [op] = m.fetch::<1>(pc.wrapping_add(1))?;
+        if !matches!(op, 0xbc | 0xbd) {
+            return Err(Error::Unsupported);
+        }
+        let [mr] = m.fetch::<1>(pc.wrapping_add(2))?;
+        let bytes = [second, 15, op, mr];
+        let len = register_op(m, &bytes[1 - prefix as usize..])?.ok_or(Error::Unsupported)?;
+        m.rip = m.rip.wrapping_add(1 + len);
+        m.control.after_ordinary();
+        m.frame.rflags &= !(1 << 16);
+        return Ok(());
+    }
     let (op, len, size) = match second {
         0xa4 | 0xaa => (second, 2, Size::I8),
         0xa5 | 0xab => (second, 2, Size::I32),
@@ -479,15 +567,47 @@ fn check(f: u64, cc: u8) -> bool {
     };
     positive ^ (cc & 1 != 0)
 }
-// Register forms of group 2 shifts and CMOVcc in long mode.
+// Long-mode register operations that need no guest memory access.
 pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
-    let (rex, body) = match code {
+    let word = matches!(
+        code,
+        [0x66, 0xc1 | 0xd1 | 0xd3, ..] | [0x66, 0x40..=0x4f, 0xc1 | 0xd1 | 0xd3, ..]
+    );
+    let (rex, body) = match &code[usize::from(word)..] {
         [r @ 0x40..=0x4f, tail @ ..] => (*r, tail),
-        _ => (0, code),
+        other => (0, other),
     };
     let wide = rex & 8 != 0;
     let rm = |mr: u8| usize::from((mr & 7) | ((rex & 1) << 3));
     let n = match body {
+        [0x66, op @ (0x98 | 0x99), ..] if rex == 0 => {
+            let ax = m.frame.gpr[0] as i16;
+            let (dst, value) = if *op == 0x98 {
+                (0, ax as i8 as i16)
+            } else {
+                (2, ax >> 15)
+            };
+            m.frame.gpr[dst] = (m.frame.gpr[dst] & !0xffff) | u64::from(value as u16);
+            2
+        }
+        [0x98, ..] => {
+            let a = m.frame.gpr[0];
+            m.frame.gpr[0] = if wide {
+                a as i32 as u64
+            } else {
+                u64::from(a as i16 as u32)
+            };
+            1
+        }
+        [0x99, ..] => {
+            let a = m.frame.gpr[0];
+            m.frame.gpr[2] = if wide {
+                (a as i64 >> 63) as u64
+            } else {
+                u64::from((a as i32 >> 31) as u32)
+            };
+            1
+        }
         [15, op @ (0xbc | 0xbd), mr @ 0xc0..=0xff, ..] => {
             let dest = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
             let src = m.frame.gpr[rm(*mr)] & if wide { u64::MAX } else { 0xffff_ffff };
@@ -563,14 +683,14 @@ pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
             3
         }
 
-        [op @ (0xc0 | 0xc1 | 0xd0..=0xd3), mr @ 0xe0..=0xff, rest @ ..] => {
+        [op @ (0xc0 | 0xc1 | 0xd0..=0xd3), mr @ 0xc0..=0xff, rest @ ..] => {
             let count = match *op {
                 0xc0 | 0xc1 => *rest.first().ok_or(Error::Unsupported)?,
                 0xd0 | 0xd1 => 1,
                 _ => m.frame.gpr[1] as u8,
             };
             let which = (*mr >> 3) & 7;
-            if !matches!(which, 4 | 5 | 7) {
+            if !matches!(which, 0 | 1 | 4 | 5 | 7) {
                 return Err(Error::Unsupported);
             }
             let byte = op & 1 == 0;
@@ -580,6 +700,8 @@ pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
                 Size::I8
             } else if wide {
                 Size::I64
+            } else if word {
+                Size::I16
             } else {
                 Size::I32
             };
@@ -607,7 +729,7 @@ pub(super) fn register_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
         }
         _ => return Ok(None),
     };
-    Ok(Some(n + u64::from(rex != 0)))
+    Ok(Some(n + u64::from(rex != 0) + u64::from(word)))
 }
 
 fn carry(m: &mut Machine, wide: bool, dst: usize, src: u64, sub: bool) {

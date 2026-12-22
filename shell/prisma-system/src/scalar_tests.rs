@@ -307,3 +307,214 @@ fn bit_scan_uses_rex_width_and_zero_flag() {
     m.step(&mut t).unwrap();
     assert_eq!(m.frame.gpr[0], 60);
 }
+
+#[test]
+fn widen_signed_accumulator_and_fill_dividend_without_flag_changes() {
+    for (code, a, d, out_a, out_d) in [
+        (
+            &[0x66, 0x98, 0x66, 0x99][..],
+            0x1122_3380,
+            0x5555_0000,
+            0x1122_ff80,
+            0x5555_ffff,
+        ),
+        (
+            &[0x98, 0x99],
+            u64::MAX - 1,
+            u64::MAX,
+            0xffff_fffe,
+            0xffff_ffff,
+        ),
+        (
+            &[0x48, 0x98, 0x48, 0x99],
+            0x8000_0001,
+            0,
+            0xffff_ffff_8000_0001,
+            u64::MAX,
+        ),
+        (
+            &[0x48, 0x98, 0x48, 0x99],
+            0xffff_ffff_7fff_ffff,
+            u64::MAX,
+            0x7fff_ffff,
+            0,
+        ),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[0] = a;
+        m.frame.gpr[2] = d;
+        m.frame.rflags = 0x8d7;
+        m.frame.cf = 1;
+        let mut t = Translator::for_dispatch();
+        for _ in 0..2 {
+            m.step(&mut t).unwrap();
+        }
+        assert_eq!((m.frame.gpr[0], m.frame.gpr[2]), (out_a, out_d));
+        assert_eq!(
+            (m.frame.rflags, m.frame.cf, m.rip),
+            (0x8d7, 1, ENTRY + code.len() as u64)
+        );
+    }
+}
+
+#[test]
+fn prefixed_scans_obey_legacy_cpuid_and_rex() {
+    let mut m = raw(&[
+        0xf3, 15, 0xbc, 0xc9, 0xf3, 0x4d, 15, 0xbd, 0xd3, 0xf3, 15, 0xbc, 0xd0,
+    ]);
+    m.frame.gpr[1] = 0x100;
+    m.frame.gpr[11] = 1 << 55;
+    m.frame.gpr[0] = 1 << 32;
+    m.frame.rflags = 0x43;
+    m.frame.cf = 1;
+    let mut t = Translator::for_dispatch();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[1], m.frame.rflags & 65), (8, 1));
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[10], 55);
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.rflags & 64, m.rip), (64, ENTRY + 13));
+    for bytes in [&[0xf3, 0x48, 15, 0xbc, 0x08][..], &[0xf3, 0x49, 0x98]] {
+        let mut m = raw(bytes);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}
+
+#[test]
+fn rotate_preserves_status_and_handles_high_bytes_and_masked_counts() {
+    for (code, input, output, flags) in [
+        (&[0x48, 0xd1, 0xc0][..], 1u64 << 63, 1, 0x8d7),
+        (&[0x48, 0xd1, 0xc8], 1, 1u64 << 63, 0x8d7),
+        (&[0xc1, 0xc0, 32], u64::MAX, 0xffff_ffff, 0xd6),
+        (
+            &[0x48, 0xc1, 0xc0, 31],
+            0x1122_3344_5566_7788,
+            0x1122_3344_5566_7788u64.rotate_left(31),
+            0xd6,
+        ),
+        (&[0xc0, 0xc4, 8], 0xffff_01ff, 0xffff_01ff, 0xd7),
+        (&[0xd2, 0xcc], 0xab03ff, 0xab81ff, 0x8d7),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[0] = input;
+        m.frame.gpr[1] = 1;
+        m.frame.rflags = 0xd6;
+        let mut t = Translator::for_dispatch();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.gpr[0], m.frame.rflags, m.frame.cf, m.rip),
+            (output, flags, flags & 1, ENTRY + code.len() as u64)
+        );
+    }
+}
+
+#[test]
+fn extended_byte_registers_and_alignment_nops_preserve_upper_bits() {
+    let mut m = raw(&[
+        0x41, 0x08, 0xf4, 0x66, 0x66, 0x2e, 15, 0x1f, 0x84, 0, 0, 0, 0, 0, 0x66, 0x90, 0x30, 0xc4,
+    ]);
+    m.frame.gpr[12] = 0x1122_3301;
+    m.frame.gpr[6] = 0x80;
+    m.frame.gpr[0] = 0xffff_aa55;
+    let mut t = Translator::for_dispatch();
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(
+        (m.frame.gpr[12], m.frame.rflags & 0x8c5, m.rip),
+        (0x1122_3381, 0x84, ENTRY + 16)
+    );
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 0xffff_ff55);
+    assert!(!crate::scalar::jit_safe(&[0x08, 0x01], ENTRY));
+}
+
+#[test]
+fn kernel_movzx_ah_distinguishes_bare_rex_from_no_rex() {
+    let mut t = Translator::for_dispatch();
+    for rm in 4..8u8 {
+        let mut m = raw(&[15, 0xb6, 0xf8 | rm, 0x40, 15, 0xb6, 0xf0 | rm]);
+        m.frame.gpr[usize::from(rm - 4)] = 0xabcd;
+        m.frame.gpr[usize::from(rm)] = 0x12;
+        assert!(!crate::scalar::jit_safe(&[15, 0xb6, 0xf8 | rm], ENTRY));
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[7], 0xab);
+        m.frame.gpr[usize::from(rm)] = 0x12;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[6], 0x12);
+    }
+}
+
+#[test]
+fn imul_memory_overflow_and_immediates_use_the_full_instruction_length() {
+    let mut t = Translator::for_dispatch();
+    for (code, a, b, expected, flags) in [
+        (
+            &[0x48, 0x0f, 0xaf, 5, 0, 0, 0, 0][..],
+            1u64 << 62,
+            2,
+            1u64 << 63,
+            0x801,
+        ),
+        (&[0x48, 0x6b, 5, 0, 0, 0, 0, 0xfe], 0, 3, (-6i64) as u64, 0),
+        (
+            &[0x66, 0x69, 5, 0, 0, 0, 0, 2, 0],
+            0x1111_2222,
+            0x4000,
+            0x1111_8000,
+            0x801,
+        ),
+        (
+            &[0x69, 5, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff],
+            u64::MAX,
+            7,
+            0xffff_fff9,
+            0,
+        ),
+    ] {
+        let mut m = raw(code);
+        let next = ENTRY + code.len() as u64;
+        m.ram.write(next, &u64::to_le_bytes(b)).unwrap();
+        m.frame.gpr[0] = a;
+        m.frame.rflags = 0x802;
+        assert!(!crate::scalar::jit_safe(code, ENTRY));
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.rflags & 0x801, m.frame.cf),
+            (next, expected, flags, flags & 1)
+        );
+    }
+    let mut m = raw(&[0x48, 0x0f, 0xaf, 0x43, 0x40]);
+    m.frame.gpr[3] = 0xdfbc;
+    m.frame.gpr[0] = 11;
+    m.frame.rflags = 0x843;
+    let before = m.frame.gpr;
+    assert!(matches!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(_))
+    ));
+    assert_eq!(
+        (m.rip, m.frame.gpr, m.frame.rflags, m.control.cr2),
+        (ENTRY, before, 0x843, 0xe000)
+    );
+}
+#[test]
+fn shift_extended_word_and_rotate_do_not_touch_high_bits() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[
+        0x66, 0x41, 0xc1, 0xed, 4, 0x66, 0x41, 0xd1, 0xcd, 0x66, 0xd3, 0xe0,
+    ]);
+    m.frame.gpr[13] = 0x1122_ab1f;
+    m.frame.gpr[0] = 0xabcd_8000;
+    m.frame.gpr[1] = 1;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[13], m.frame.cf), (0x1122_0ab1, 1));
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[13], m.frame.cf), (0x1122_8558, 1));
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.rflags & 0x841, m.rip),
+        (0xabcd_0000, 0x841, ENTRY + 12)
+    );
+}

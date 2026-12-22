@@ -14,7 +14,8 @@ const RAM: usize = 96 << 20;
 const PARAMS: u64 = 0x10000;
 const CMDLINE: u64 = 0x20000;
 const GDT: u64 = 0x5000;
-const LIMIT: usize = 1_048_576;
+const SHORT_RUN: usize = 1_048_576;
+const LIMIT: usize = 16 * SHORT_RUN;
 const CMD: &[u8] = b"console=ttyS0 earlyprintk=serial nokaslr\0";
 
 type Result<T> = std::result::Result<T, Error>;
@@ -141,9 +142,17 @@ struct Report {
     reason: Error,
     serial: String,
     dropped: usize,
+    output: String,
 }
 
 fn trace(mut m: Machine) -> Report {
+    #[cfg(test)]
+    let limit = std::env::var("PRISMA_LAB_STEPS")
+        .ok()
+        .map(|s| s.parse::<usize>().unwrap().clamp(SHORT_RUN, 1 << 30))
+        .unwrap_or(SHORT_RUN);
+    #[cfg(not(test))]
+    let limit = LIMIT;
     let mut t = Translator::for_dispatch();
     let entry = m.rip;
     let mut last = entry;
@@ -152,7 +161,7 @@ fn trace(mut m: Machine) -> Report {
     let mut moved = None;
     let mut jit = 0;
     let reason = loop {
-        if steps >= LIMIT {
+        if steps >= limit {
             break Error::Limit;
         }
         let pc = m.rip;
@@ -174,9 +183,33 @@ fn trace(mut m: Machine) -> Report {
         if steps == 65536 && m.interpret_only {
             assert_eq!(path, 0xf033_b3c4_e965_cd86);
         }
+        #[cfg(test)]
+        if steps == 533079 && m.interpret_only {
+            // 0x4dc3150 is MOVZX EDI,AH. Version 0.16 read SPL here.
+            assert_eq!(path, 0x418b_7cea_f0b6_eb69);
+        }
+        #[cfg(test)]
+        if steps == 1_048_576 && m.interpret_only {
+            assert_eq!(path, 0xf84f_b804_f207_f3a3);
+        }
+        #[cfg(test)]
+        if steps == LIMIT && m.interpret_only {
+            assert_eq!(path, 0xd269_66d8_88f5_4e17);
+            let first = m.ram.region(entry - 512, 1 << 20).unwrap();
+            assert_eq!(
+                to_hex(sha256(first)),
+                "696036e519a75bc0a2cdcccbe966a87cde452dfb58e661e908ecd8adc8d9cc7e"
+            );
+        }
         last = pc;
     };
+    let output = m
+        .ram
+        .region(entry - 512, 1 << 20)
+        .map(|data| to_hex(sha256(data)))
+        .unwrap_or_default();
     Report {
+        output,
         path,
         moved,
         steps,
@@ -205,7 +238,7 @@ pub fn diagnostic(image: &[u8]) -> String {
         Error::Port(port) => format!("Puerto pendiente {port:#x}"),
         other => format!("{other:?}"),
     };
-    format!("Parrot 7.5 · amd64 · kernel 7.2.11\nEntrada directa {:#x} · 96 MiB\nInstrucciones {} · JIT {} · aciertos {}\nIR reutilizado {} · Primer salto fuera {:#x}\nTraza {:016x}\nÚltima {:#x}\nDetenido en {:#x} · {:02x?} · {}\nSin initrd ni disco. Arranque incompleto.\nCOM1 · {} bytes omitidos\n{}",r.entry,r.steps,r.jit,r.hits,r.decoded,r.moved.unwrap_or_default(),r.path,r.last,r.pc,r.op,reason,r.dropped,r.serial)
+    format!("Parrot 7.5 · amd64 · kernel 7.2.11\nEntrada directa {:#x} · 96 MiB\nInstrucciones {} · JIT {} · aciertos {}\nIR reutilizado {} · Primer salto fuera {:#x}\nTraza {:016x}\nÚltima {:#x}\nDetenido en {:#x} · {:02x?} · {}\nSHA-256 de 1 MiB en 0x1000000\n{}\nSin initrd ni disco. Arranque incompleto.\nCOM1 · {} bytes omitidos\n{}",r.entry,r.steps,r.jit,r.hits,r.decoded,r.moved.unwrap_or_default(),r.path,r.last,r.pc,r.op,reason,r.output,r.dropped,r.serial)
 }
 
 #[cfg(test)]
@@ -242,7 +275,13 @@ mod tests {
         m.interpret_only = true;
         let r = trace(m);
         println!("HOST IR {r:?}");
-        assert!(r.steps > 500_000, "{r:?}");
+        assert!(r.steps >= SHORT_RUN, "{r:?}");
+        if std::env::var("PRISMA_LAB_STEPS")
+            .ok()
+            .is_some_and(|s| s.parse::<usize>().unwrap() >= LIMIT)
+        {
+            assert!(r.steps >= LIMIT, "{r:?}");
+        }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
         assert!(r.serial.contains("KASLR disabled"));
