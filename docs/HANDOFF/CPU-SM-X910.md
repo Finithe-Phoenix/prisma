@@ -1,8 +1,46 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-22 de diciembre de 2026 · Avance parcial de F3-SYS-001 ·
+22 de diciembre de 2026 · Avance parcial de F3-SYS-002 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
+
+## Parrot lee el temporizador e inicia RCU · APK 0.52-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+El kernel de Parrot 7.5 ejecutó OUT 0x43,AL con 0xC2, leyó estado,
+byte bajo y byte alto de 0x40 y continuó en 0xffffffff82172019.
+El perfil usa el [canal 0 del i8254](../rfc/0024-system-cpu-probe.md)
+en modo 2. Linux anunció la reserva de 196 páginas para ftrace y la
+inicialización de RCU con una CPU. Avanzó otros 53 350 850 pasos.
+Siguen pendientes IRQ0, initramfs, disco, terminal y escritorio.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 177 457 178 |
+| Huella de RIP y registros generales | `702f0aa2449b116f` |
+| JIT en la SM-X910 | 511 829 630 instrucciones y 511 658 226 aciertos |
+| Reutilizaciones de IR | 1 065 942 519 |
+| Última instrucción completada | 0xffffffff812e7273 |
+| Acceso pendiente | OUT 0xA1,AL en 0xffffffff812e7278 |
+| SHA-256 del APK instalado | `918d7faa5ea957102678d0a989ba467811c5972a6c02ca0f7f2f5baf6561a035` |
+| SHA-256 del informe extenso | `cc236e6ca927cb928a2e2a8897e642ac979ba412b79bcd4094e698bbc161abae` |
+
+El ELF local muestra OUT 0xA1 con 0xFF, OUT 0x21 con 0xFB, IN 0x21
+y comparación con 0xFB. Implementar las máscaras del par de controladores
+[8259A](https://www.scs.stanford.edu/26sp-cs212/pintos/specs/8259A.pdf#page=17)
+por máquina. Verificar inicialización, solicitudes, servicio y fin de
+interrupción antes de conectar el temporizador.
+
+Pasaron 180 pruebas de sistema en WSL, 175 en la tableta, 305 del
+decodificador, cinco de integración, 22 de Android locales y 1 188 de
+CTest. Formato, Clippy en host y ARM64 y ASan de Rust pasaron.
+La prueba de imagen privada se hace en la aplicación. Los tres informes
+extensos coincidieron entre sí y con el recorrido sin JIT en WSL en
+pasos, huella, ELF, parada y los 5 289 caracteres de COM1. El control de CPU se repitió
+tres veces. Las tres pruebas cortas también coincidieron.
+Se conserva la nomenclatura de las pruebas comparativas de CPU.
+Ver `sys001at*`, `fluidSys001at`, `sys001iEntryAT` y las capturas
+`sys001at_ex-done.png` y `sys001at_ex-tail.png`.
 
 ## Parrot solicita el temporizador i8254 · APK 0.51-lab
 

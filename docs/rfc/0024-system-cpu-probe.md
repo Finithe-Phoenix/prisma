@@ -871,3 +871,26 @@ frío. La prueba de ocupación llena las 4 096 vías y verifica el vaciado.
 La comparación con el mismo kernel obliga a conservar la huella al llegar
 al puerto 0x43, los mensajes de SLUB y de aislamiento de tablas y el
 primer acceso al i8254.
+
+### Canal 0 del i8254 · 0.52
+
+Cada máquina posee el contador, el divisor y dos registros de captura
+independientes, uno de estado y otro de cuenta. El reloj de laboratorio
+avanza un ciclo virtual de 100 MHz por paso completado. El dispositivo
+calcula los pulsos de 1 193 182 Hz solo en los accesos de E/S, con
+aritmética entera desde el origen. El perfil de entrada directa inicia
+el contador en modo 2 binario, GATE alto y divisor 65 536. Es una elección
+de configuración de la máquina. Este tiempo determinista no proporciona
+entropía ni mide segundos de pared.
+
+El comando 0xC2 captura estado y cuenta. IN AL devuelve primero el estado
+y luego los bytes bajo y alto del mismo instante. Se conserva cada muestra
+pendiente aunque el invitado envíe otro comando. El bit de cuenta nula
+se borra al cargar el divisor. La primera carga se aplica al siguiente
+pulso y los cambios de divisor al terminar el periodo en curso.
+Las operaciones pasan por IOPL. Las configuraciones no admitidas detienen
+el ensayo. Faltan IRQ0, otros modos, otros canales y avance en HLT.
+
+Referencia de programación, [Intel 8254](https://www.cs.umb.edu/cs341/Intel8254/I8254PIT.pdf#page=8),
+lectura de estado y cuenta y modo 2. La frecuencia nominal se aproxima
+según el [capítulo 11 del chipset Intel](https://cdrdv2-public.intel.com/334658/7th-gen-core-family-mobile-u-y-processor-lines-i-o-datasheet-vol-1.pdf#page=88).

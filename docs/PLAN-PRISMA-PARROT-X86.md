@@ -2,13 +2,13 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.51](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.52](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
-Linux anunció SLUB y el aislamiento de tablas de páginas. Se detuvo al
-escribir al puerto 0x43 del i8254 en 0xffffffff82172007. Faltan la terminal
+Linux anunció SLUB, el aislamiento de tablas de páginas, ftrace y RCU.
+Se detuvo al escribir al puerto 0xA1 del 8259A. Faltan la terminal
 interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -179,8 +179,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   kernel principal en la SM-X910 con la imagen de laboratorio de Parrot 7.5.
 - [x] Verificar la salida del kernel principal por `earlyser0` en COM1
   con la versión, el mapa E820, NX y los diagnósticos de CPU y ACPI.
-- [ ] Implementar el canal 0 del i8254 con estado por máquina. Probar el
-  comando 0xC2 y las tres lecturas de Linux antes de conectar IRQ0.
+- [x] Implementar el canal 0 del i8254 en modo 2 con estado por máquina.
+  Probar el comando 0xC2 y las tres lecturas de Linux antes de conectar IRQ0.
+- [ ] Modelar el par de controladores 8259A, las máscaras de interrupción
+  y su inicialización. Conectar IRQ0 y comprobar su entrega y reconocimiento.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

@@ -1,13 +1,13 @@
 # Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
 
-## Última prueba · F3-SYS-001
+## Última prueba · F3-SYS-002
 
-El APK 0.51-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.52-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 124 106 328 pasos en OUT 0x43,AL, 0xffffffff82172007.
-Linux anunció SLUB y el aislamiento de tablas. Sigue el i8254, con
-estado por máquina, comando 0xC2 y tres lecturas del puerto 0x40.
+parada tras 1 177 457 178 pasos en OUT 0xA1,AL, 0xffffffff812e7278.
+Linux anunció SLUB, el aislamiento de tablas, ftrace y RCU. Pasó la
+consulta del i8254 por los puertos 0x43 y 0x40. Sigue el 8259A.
 El kernel anunció 24 478 páginas y política DMA32.
 Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
