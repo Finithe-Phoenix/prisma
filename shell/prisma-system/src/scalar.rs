@@ -160,6 +160,10 @@ fn supported(code: &[u8]) -> bool {
     if matches!(code, [15, 0xae, 0xe8..=0xff]) || super::simd::xmm(code) {
         return true;
     }
+    // REP RET is a near return hint. Keep both bytes in the decoded block.
+    if code == [0xf3, 0xc3] {
+        return true;
+    }
     // Without CET or MPX, NOTRACK and BND leave the near indirect transfer unchanged.
     // Keep LOCK and other prefix combinations out of this path.
     if let [0x3e | 0xf2, 0xff, mr, ..] | [0x3e | 0xf2, 0x40..=0x4f, 0xff, mr, ..] = code {

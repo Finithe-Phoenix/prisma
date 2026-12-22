@@ -1582,6 +1582,40 @@ fn segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip() 
 }
 
 #[test]
+fn rep_ret_pops_once_and_preserves_flags_and_count() {
+    for interpret in [true, false] {
+        let mut m = raw(&[0xf3, 0xc3, 0x90, 0x66]);
+        let mut t = Translator::for_dispatch();
+        m.interpret_only = interpret;
+        m.frame.rflags = 0x246;
+        for count in [0, 99] {
+            m.rip = ENTRY;
+            m.frame.gpr[1] = count;
+            m.frame.gpr[RSP] = 0xd000;
+            m.ram
+                .write(0xd000, &(ENTRY + 32 + count).to_le_bytes())
+                .unwrap();
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.rip, m.frame.gpr[RSP], m.frame.gpr[1], m.frame.rflags),
+                (ENTRY + 32 + count, 0xd008, count, 0x246)
+            );
+        }
+    }
+    let mut m = raw(&[0xf3, 0xc3]);
+    m.frame.gpr[RSP] = 0x3ffc;
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut Translator::for_dispatch()),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!(
+        (m.rip, m.frame.gpr[RSP], m.control.cr2),
+        (ENTRY, 0x3ffc, 0x4000)
+    );
+}
+
+#[test]
 fn gs_kernel_counter_roundtrips_across_call_and_drives_je() {
     // Same displacements as the kernel, with a local RET as the callee.
     let code = [
@@ -3148,6 +3182,30 @@ fn saved_gdt_restores_the_table_used_by_ltr() {
     assert_eq!(m.rip, ENTRY + 16);
     assert_eq!(m.ram.word(0x8ff8), Ok(GDT));
     assert_eq!(m.ram.word(GDT + 0x40), Ok(available | (2 << 40)));
+}
+
+#[test]
+fn microcode_revision_is_virtual_and_privileged_only_on_the_service_cpu() {
+    let mut m = raw(&[15, 0x30, 15, 0xa2, 15, 0x32]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[1] = 0x8b;
+    assert_eq!(system(&mut m, &[15, 0x32]), Err(Error::Privilege));
+    m.baseline = true;
+    m.control.cpl = 3;
+    assert_eq!(system(&mut m, &[15, 0x32]), Err(Error::Privilege));
+    m.control.cpl = 0;
+    m.frame.gpr[2] = 1;
+    assert_eq!(system(&mut m, &[15, 0x30]), Err(Error::Privilege));
+    m.frame.gpr[0] = 0;
+    m.frame.gpr[2] = 0;
+    m.step(&mut t).unwrap();
+    m.frame.gpr[0] = 1;
+    m.step(&mut t).unwrap();
+    m.frame.gpr[1] = 0x8b;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY + 6, 0, 0));
+    m.frame.gpr[1] = 0x79;
+    assert_eq!(system(&mut m, &[15, 0x30]), Err(Error::Privilege));
 }
 
 #[test]

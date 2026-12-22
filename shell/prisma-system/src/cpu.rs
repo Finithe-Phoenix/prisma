@@ -517,7 +517,8 @@ impl Machine {
         }
         let code = instruction(self)?;
         if self.control.paging.mode == Mode::Long64
-            && (super::simd::xmm(&code) || matches!(code, [15, 0xae, 0xe8..=0xff, ..]))
+            && (super::simd::xmm(&code)
+                || matches!(code, [15, 0xae, 0xe8..=0xff, ..] | [0xf3, 0xc3, ..]))
         {
             return super::scalar::step(self, translator);
         }

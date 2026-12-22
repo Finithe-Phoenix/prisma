@@ -32,7 +32,14 @@ impl Machine {
         let index = frame.gpr[RCX] as u32;
         let value = (frame.gpr[RDX] << 32) | u64::from(frame.gpr[RAX] as u32);
         let msrs = &mut self.msrs;
-        let result = if index == EFER {
+        let result = if self.baseline && index == 0x8b {
+            // IA32_BIOS_SIGN_ID. The virtual processor has no loaded microcode
+            // patch, so the revision stays zero across CPUID. Only allow clearing.
+            if write && value != 0 {
+                return Err(Error::Privilege);
+            }
+            0
+        } else if index == EFER {
             const NXE: u64 = 1 << 11;
             if write {
                 if value & !(LONG_MODE | 1 | NXE) != 0 {
