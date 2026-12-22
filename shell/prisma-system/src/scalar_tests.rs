@@ -3125,3 +3125,95 @@ fn kernel_gs_cmove_checks_the_source_even_when_zf_is_clear() {
     assert_eq!((m.rip, m.frame.gpr[3]), (ENTRY + 9, 41));
     assert!(!crate::scalar::jit_safe(&code, ENTRY));
 }
+
+#[test]
+fn kernel_lldt_si_invalidates_a_cached_local_table_but_not_the_gdt() {
+    let mut m = raw(&[
+        0x41, 15, 0, 0xd1, // LLDT R9W
+        0x49, 15, 0, 0xc2, // SLDT R10
+        15, 0, 0xd6, // LLDT SI
+        15, 0, 0xc2, // SLDT EDX
+    ]);
+    m.load_table(0x2800, false).unwrap();
+    let descriptor = 0x8200_0000_0007u128 | (0xc000 << 16);
+    m.ram.write(GDT + 40, &descriptor.to_le_bytes()).unwrap();
+    m.ram
+        .write(0xc000, &0x00cf_9300_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    m.frame.gpr[9] = 40;
+    m.frame.gpr[10] = u64::MAX;
+    m.frame.gpr[6] = 1 << 32;
+    m.frame.gpr[2] = u64::MAX;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    let mut t = Translator::for_dispatch();
+    m.step(&mut t).unwrap();
+    m.ram.write(GDT + 40, &[0; 16]).unwrap();
+    m.load_data_segment(3, 4).unwrap();
+    assert_eq!(m.ds, 4);
+    assert_eq!(m.load_data_segment(3, 12), Err(Error::Limit));
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[10]), (ENTRY + 8, 40));
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.ldt_selector()), (ENTRY + 11, Ok(0)));
+    assert_eq!(m.load_data_segment(3, 4), Err(Error::Descriptor));
+    assert_eq!(m.ds, 4);
+    m.load_data_segment(3, 16).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[2]), (ENTRY + 14, 0));
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x247, 1));
+}
+
+#[test]
+fn lldt_faults_report_the_selector_without_replacing_the_ldtr() {
+    for (sel, expected) in [
+        (7, Event::GeneralProtection(4)),
+        (11, Event::GeneralProtection(8)),
+        (51, Event::GeneralProtection(48)),
+        (43, Event::SegmentNotPresent(40)),
+    ] {
+        let mut m = raw(&[15, 0, 0xd6]);
+        m.load_table(0x2800, false).unwrap();
+        m.load_table(0x2810, true).unwrap();
+        m.ram.write(IDT + 11 * 16, &gate(GP)).unwrap();
+        m.ram
+            .write(GDT + 40, &0x8200_0000_0007u128.to_le_bytes())
+            .unwrap();
+        m.load_ldt(40).unwrap();
+        m.ram
+            .write(GDT + 40, &0x0200_0000_0007u128.to_le_bytes())
+            .unwrap();
+        m.frame.gpr[6] = sel;
+        assert_eq!(
+            m.step(&mut Translator::for_dispatch()),
+            Ok(Step::Exception(expected))
+        );
+        assert_eq!(m.ldt_selector(), Ok(40));
+        assert_eq!(m.rip, GP);
+        assert_eq!(m.ram.word(m.frame.gpr[RSP]), Ok(sel & !3));
+        assert_eq!(m.ram.word(m.frame.gpr[RSP] + 8), Ok(ENTRY));
+        m.control.cpl = 3;
+        assert_eq!(m.load_ldt(0), Err(Error::Privilege));
+        assert_eq!(m.ldt_selector(), Ok(40));
+    }
+}
+
+#[test]
+fn lldt_privilege_precedes_descriptor_access_and_split_read_can_retry() {
+    let mut m = raw(&[15, 0, 0xd6]);
+    m.ram.write(0x2802, &0xdff0u64.to_le_bytes()).unwrap();
+    m.load_table(0x2800, false).unwrap();
+    m.ram
+        .write(0xdff8, &0x8200_0000_0007u64.to_le_bytes())
+        .unwrap();
+    m.control.cpl = 3;
+    assert_eq!(m.load_ldt(8), Err(Error::Privilege));
+    m.control.cpl = 0;
+    assert_eq!(m.load_ldt(8), Err(Error::PageFault(0)));
+    assert_eq!((m.control.cr2, m.ldt_selector()), (0xe000, Ok(0)));
+    m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+    m.ram.write(0xc000, &[0; 8]).unwrap();
+    m.frame.gpr[6] = 8;
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!((m.rip, m.ldt_selector()), (ENTRY + 3, Ok(8)));
+}

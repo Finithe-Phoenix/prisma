@@ -203,9 +203,18 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.load_table(address, *kind == 0x1d)?;
             7
         }
-        [15, 0, 0xd8, ..] => {
-            m.load_task(m.frame.gpr[0] as u16)?;
-            3
+        [15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xdf), ..]
+        | [0x40..=0x4f, 15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xdf), ..]
+            if long =>
+        {
+            let rex = if code[0] == 15 { 0 } else { code[0] };
+            let reg = usize::from((mr & 7) | ((rex & 1) << 3));
+            match (mr >> 3) & 7 {
+                0 => m.frame.gpr[reg] = u64::from(m.ldt_selector()?),
+                2 => m.load_ldt(m.frame.gpr[reg] as u16)?,
+                _ => m.load_task(m.frame.gpr[reg] as u16)?,
+            }
+            3 + u64::from(rex != 0)
         }
         [0x48, 0xcf, ..] => return m.iretq(),
         [pop @ (0x59 | 0x5a), ..] => {
@@ -352,11 +361,16 @@ impl Machine {
                             return Err(Error::Shutdown);
                         }
                         (
-                            Event::DivideError | Event::GeneralProtection(_),
+                            Event::DivideError
+                            | Event::GeneralProtection(_)
+                            | Event::SegmentNotPresent(_),
                             Error::PageFault(code),
                         ) => Event::PageFault(code),
                         (
-                            Event::DivideError | Event::GeneralProtection(_) | Event::PageFault(_),
+                            Event::DivideError
+                            | Event::GeneralProtection(_)
+                            | Event::SegmentNotPresent(_)
+                            | Event::PageFault(_),
                             _,
                         ) => Event::DoubleFault,
                         (Event::Interrupt(_), Error::PageFault(code)) => Event::PageFault(code),
@@ -404,6 +418,8 @@ impl Machine {
         }
         match self.retire(translator) {
             Err(Error::Divide) => self.raise(Event::DivideError),
+            Err(Error::InvalidLdt(code)) => self.raise(Event::GeneralProtection(code)),
+            Err(Error::AbsentLdt(code)) => self.raise(Event::SegmentNotPresent(code)),
             Err(Error::PageFault(code)) => self.raise(Event::PageFault(code)),
             Err(Error::Control(Fault::Protection) | Error::Privilege) => {
                 self.raise(Event::GeneralProtection(0))

@@ -22,6 +22,8 @@ pub(super) enum Error {
     Limit,
     Descriptor,
     NotPresent,
+    InvalidLdt(u32),
+    AbsentLdt(u32),
     Privilege,
     Unsupported,
     Execution,
@@ -113,6 +115,7 @@ pub(super) enum Event {
     DivideError,
     Interrupt(u8),
     GeneralProtection(u32),
+    SegmentNotPresent(u32),
     PageFault(u32),
 }
 
@@ -137,6 +140,7 @@ pub(super) struct Machine {
     pub(super) interpret_only: bool,
     pub(super) msrs: super::fast::Registers,
     gdtr: Table,
+    ldtr: Option<(u16, Table)>,
     idtr: Table,
     task: Option<Table>,
 }
@@ -179,7 +183,7 @@ impl Machine {
             if !matches!(which, 0 | 2 | 3) {
                 return Err(Error::Unsupported);
             }
-            let ptr = self.gdtr.selector(selector, 8)?;
+            let ptr = self.segment_address(selector)?;
             let raw = u64::from_le_bytes(self.load(ptr, 0)?);
             let dpl = Self::check_segment(raw, false)?;
             let rpl = (selector & 3) as u8;
@@ -264,13 +268,65 @@ impl Machine {
         Ok(())
     }
 
-    pub(super) fn store_table64(&mut self, addr: u64, idt: bool) -> Result<()> {
+    pub(super) fn load_ldt(&mut self, selector: u16) -> Result<()> {
+        self.privileged()?;
+        if selector & !3 == 0 {
+            self.ldtr = None;
+            return Ok(());
+        }
+        let code = u32::from(selector & !3);
+        let ptr = self
+            .gdtr
+            .selector(selector, 16)
+            .map_err(|_| Error::InvalidLdt(code))?;
+        let raw = u128::from_le_bytes(self.load(ptr, 0)?);
+        let access = (raw >> 40) as u8;
+        if access & 0x1f != 2 || raw >> 96 != 0 {
+            return Err(Error::InvalidLdt(code));
+        }
+        if access & 0x80 == 0 {
+            return Err(Error::AbsentLdt(code));
+        }
+        let base = ((raw >> 16) as u64 & 0xff_ffff) | ((raw >> 32) as u64 & !0xff_ffff);
+        let base = canonical(base).map_err(|_| Error::InvalidLdt(code))?;
+        let limit = (raw as u32 & 0xffff) | ((raw >> 32) as u32 & 0xf_0000);
+        let limit = if raw & (1 << 55) != 0 {
+            (limit << 12) | 4095
+        } else {
+            limit
+        };
+        // The largest eight-byte descriptor ends at byte 65535.
+        let limit = limit.min(u32::from(u16::MAX)) as u16;
+        self.ldtr = Some((selector, Table { base, limit }));
+        Ok(())
+    }
+
+    fn segment_address(&self, sel: u16) -> Result<u64> {
+        if sel & 4 != 0 {
+            let (_, table) = self.ldtr.ok_or(Error::Descriptor)?;
+            table.address(sel & !7, 8)
+        } else {
+            self.gdtr.selector(sel, 8)
+        }
+    }
+
+    fn check_umip(&self) -> Result<()> {
         // The current CR4 mask excludes UMIP. Check it before any memory
         // access so extending that mask cannot silently expose these registers.
         const UMIP: u64 = 1 << 11;
         if self.control.paging.read(4) & UMIP != 0 {
             self.privileged()?;
         }
+        Ok(())
+    }
+
+    pub(super) fn ldt_selector(&self) -> Result<u16> {
+        self.check_umip()?;
+        Ok(self.ldtr.map_or(0, |(sel, _)| sel))
+    }
+
+    pub(super) fn store_table64(&mut self, addr: u64, idt: bool) -> Result<()> {
+        self.check_umip()?;
         let table = if idt { self.idtr } else { self.gdtr };
         let mut data = [0; 10];
         data[..2].copy_from_slice(&table.limit.to_le_bytes());
@@ -332,7 +388,7 @@ impl Machine {
 
     // Only 64-bit nonconforming code and writable data segments are modeled.
     fn segment(&mut self, sel: u16, code: bool) -> Result<u8> {
-        let raw = u64::from_le_bytes(self.load(self.gdtr.selector(sel, 8)?, 0)?);
+        let raw = u64::from_le_bytes(self.load(self.segment_address(sel)?, 0)?);
         Self::check_segment(raw, code)
     }
 
@@ -361,6 +417,7 @@ impl Machine {
             Event::DivideError => (0, None),
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
             Event::Interrupt(_) => return Err(Error::Masked),
+            Event::SegmentNotPresent(code) => (11, Some(code)),
             Event::GeneralProtection(code) => (13, Some(code)),
             Event::PageFault(code) => (14, Some(code)),
         };
