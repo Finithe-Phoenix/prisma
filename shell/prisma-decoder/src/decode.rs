@@ -365,10 +365,10 @@ pub fn decode_one_at(
             decode_movsxd(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
         tables::OneByteOpcode::ImulRmImm => {
-            decode_imul_imm(&prefixes, 0x69, bytes, cursor, &mut stmts)?
+            decode_imul_imm(&prefixes, 0x69, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
         tables::OneByteOpcode::ImulRmImm8 => {
-            decode_imul_imm(&prefixes, 0x6B, bytes, cursor, &mut stmts)?
+            decode_imul_imm(&prefixes, 0x6B, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
         tables::OneByteOpcode::MovRmImm => decode_mov_rm_imm(
             &prefixes,
@@ -1163,7 +1163,7 @@ fn decode_two_byte(
             prefixes,
             bytes,
             start,
-            opcode_guest_pc,
+            opcode_guest_pc.wrapping_add(1),
             stmts,
         ),
         tables::TwoByteOpcode::MovsxI8 => {
@@ -7120,6 +7120,7 @@ fn decode_imul_imm(
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let size = operand_size(prefixes, true);
@@ -7150,7 +7151,9 @@ fn decode_imul_imm(
         ));
         r
     } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let next = opcode_guest_pc.wrapping_add((1 + modrm_bytes + imm_bytes) as u64);
+        let (addr_ref, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, next, stmts)?;
         debug_assert_eq!(used, modrm_bytes);
         let r = alloc_ref(stmts);
         stmts.push(Stmt::new(
@@ -15670,6 +15673,20 @@ mod tests {
                 }),
             )
         );
+    }
+
+    #[test]
+    fn imul_uses_next_rip_including_escape_and_immediates() {
+        for code in [
+            &[0x48, 15, 0xaf, 5, 0xff, 0xff, 0xff, 0xff][..],
+            &[0x6b, 5, 0xff, 0xff, 0xff, 0xff, 3],
+            &[0x66, 0x69, 5, 0xff, 0xff, 0xff, 0xff, 2, 0],
+            &[0x48, 0x69, 5, 0xff, 0xff, 0xff, 0xff, 4, 0, 0, 0],
+        ] {
+            let d = decode_one_at(code, 0, 0x4000).unwrap();
+            assert_eq!(d.bytes_consumed, code.len());
+            assert!(d.stmts.iter().any(|s| matches!(s.op, Op::Constant(Constant{value,size:OpSize::I64}) if value==0x4000+code.len() as u64-1)));
+        }
     }
 
     #[test]
