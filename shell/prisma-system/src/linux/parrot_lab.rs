@@ -1,0 +1,173 @@
+//! Direct Linux boot with the unmodified ramdisk from Parrot Security 7.5 amd64.
+use super::{
+    initramfs,
+    lab::{invalid, read, run_console},
+    load_with_ram, sha256, to_hex, Error, Machine, CMDLINE, LENGTH, LIVE_RAM, PARAMS,
+};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+const SIZE: usize = 238_509_386;
+const HASH: &str = "afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac";
+const ARGS: &[u8] = b"console=ttyS0 earlyprintk=serial nokaslr boot=live components break=top\0";
+const PROMPT: &[u8] = b"(initramfs) ";
+// The input itself must not contain the expected output line.
+const PROBE: &[u8] = b"test \"$BOOT\" = live && test -f /scripts/live && test -f /usr/bin/live-boot && echo \"PRISMA_LIVE $(uname -m) $(uname -r) $(cat /proc/1/comm)\"\n";
+const PROOF: &str = "PRISMA_LIVE x86_64 7.2.11+parrot7.1-amd64 init";
+
+fn verify(mut src: impl Read, buf: &mut [u8]) -> super::Result<()> {
+    if buf.len() != SIZE
+        || src.read_exact(buf).is_err()
+        || !matches!(src.read(&mut [0]), Ok(0))
+        || to_hex(sha256(buf)) != HASH
+    {
+        return Err(Error::Image);
+    }
+    Ok(())
+}
+
+fn prepare(kernel: &[u8], path: &Path) -> io::Result<(Machine, u64)> {
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != SIZE as u64 {
+        return Err(invalid(Error::Image));
+    }
+    let mut m = load_with_ram(kernel, LIVE_RAM).map_err(invalid)?;
+    m.baseline = true;
+    let max = u32::from_le_bytes(m.ram.read(PARAMS + 0x238).map_err(invalid)?);
+    if ARGS.len() - 1 > max as usize {
+        return Err(invalid(Error::Limit));
+    }
+    m.ram.write(CMDLINE, ARGS).map_err(invalid)?;
+    let (base, _) = initramfs::fill(&mut m, SIZE, |buf| verify(file, buf)).map_err(invalid)?;
+    Ok((m, base))
+}
+
+#[derive(Default)]
+struct Probe {
+    sent: usize,
+    after: usize,
+}
+
+impl Probe {
+    fn poll(&mut self, tx: &[u8], buf: &mut [u8]) -> Option<usize> {
+        if self.sent == 0 && !tx.ends_with(PROMPT) {
+            return Some(0);
+        }
+        if self.sent == PROBE.len() {
+            return (!(tx.len() > self.after && tx.ends_with(PROMPT))).then_some(0);
+        }
+        let n = buf.len().min(PROBE.len() - self.sent);
+        buf[..n].copy_from_slice(&PROBE[self.sent..self.sent + n]);
+        self.sent += n;
+        self.after = tx.len();
+        Some(n)
+    }
+}
+
+fn passed(serial: &str, reason: Error, dropped: usize) -> bool {
+    if reason != Error::Cancelled || dropped != 0 || serial.contains("Kernel panic") {
+        return false;
+    }
+    let Some((prefix, output)) = serial.split_once("(initramfs) ") else {
+        return false;
+    };
+    prefix.contains("Run /init as init process")
+        && output.lines().any(|l| l == PROOF)
+        && output.ends_with("(initramfs) ")
+}
+
+/// Stop at the official initramfs shell. No host directory is mounted in the guest.
+pub fn run(dir: &Path) -> io::Result<()> {
+    let (m, base) = prepare(&read(dir, "vmlinuz", LENGTH)?, &dir.join("initrd.img"))?;
+    println!("Parrot initramfs={base:#x}+{SIZE} RAM={LIVE_RAM}");
+    let mut probe = Probe::default();
+    let r = run_console(m, 16 * u32::MAX as usize, |tx, buf| probe.poll(tx, buf));
+    if probe.sent != PROBE.len() || !passed(&r.serial, r.reason, r.dropped) {
+        return Err(io::Error::other("official initramfs proof missing"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parrot_probe_waits_and_handles_partial_fifo_capacity() {
+        let mut p = Probe::default();
+        let mut buf = [0; 11];
+        assert_eq!(p.poll(b"boot", &mut buf), Some(0));
+        assert_eq!(p.poll(PROMPT, &mut []), Some(0));
+        let mut got = Vec::new();
+        while got.len() < PROBE.len() {
+            let n = p.poll(PROMPT, &mut buf).unwrap();
+            assert!(n > 0);
+            got.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(got, PROBE);
+        assert_eq!(p.poll(PROMPT, &mut buf), Some(0));
+        assert_eq!(p.poll(b"reply\n(initramfs) ", &mut buf), None);
+    }
+
+    #[test]
+    fn parrot_probe_rejects_echo_and_incomplete_boot() {
+        let output = format!(
+            "Run /init as init process\r\n(initramfs) {}{PROOF}\r\n(initramfs) ",
+            std::str::from_utf8(PROBE).unwrap()
+        );
+        assert!(passed(&output, Error::Cancelled, 0));
+        for missing in [PROOF, "Run /init as init process", "(initramfs) ", "x86_64"] {
+            assert!(!passed(&output.replace(missing, ""), Error::Cancelled, 0));
+        }
+        assert!(!passed(&output, Error::Cancelled, 1));
+        assert!(!passed(&output, Error::Limit, 0));
+        assert!(!passed(
+            &format!("Kernel panic {output}"),
+            Error::Cancelled,
+            0
+        ));
+    }
+
+    #[test]
+    fn parrot_bounds_and_failed_read_keep_descriptor_empty() {
+        for bytes in [(160 + 2) << 20, LIVE_RAM - (2 << 20), LIVE_RAM + (2 << 20)] {
+            assert!(matches!(load_with_ram(&[], bytes), Err(Error::Limit)));
+        }
+        assert!(matches!(load_with_ram(&[], LIVE_RAM), Err(Error::Image)));
+        let mut m = Machine::new(2 << 20);
+        m.ram
+            .write(PARAMS + 0x22c, &u32::MAX.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            initramfs::fill(&mut m, 32, |buf| verify(&[1u8; 32][..], buf)),
+            Err(Error::Image)
+        );
+        assert_eq!(m.ram.word(PARAMS + 0x218), Ok(0));
+    }
+
+    #[test]
+    fn verified_lab_image_parrot_official_initrd() {
+        let Some(path) = std::env::var_os("PRISMA_LAB_INITRD") else {
+            return;
+        };
+        let kernel = std::fs::read(std::env::var_os("PRISMA_LAB_VMLINUZ").unwrap()).unwrap();
+        let (m, base) = prepare(&kernel, Path::new(&path)).unwrap();
+        assert_eq!(base, ((LIVE_RAM - SIZE) & !4095) as u64);
+        assert_eq!(
+            m.ram.word(PARAMS + 0x218).unwrap(),
+            base | ((SIZE as u64) << 32)
+        );
+        assert_eq!(m.ram.region(CMDLINE, ARGS.len()).unwrap(), ARGS);
+        assert_eq!(m.ram.word(0x3ff8), Ok(0x3fe00083));
+        assert_eq!(m.ram.word(0x4000), Ok(0));
+        assert_eq!(
+            m.ram.word(PARAMS + 0x2d0 + 48),
+            Ok((LIVE_RAM - 0x100000) as u64)
+        );
+        assert_eq!(to_hex(sha256(m.ram.region(base, SIZE).unwrap())), HASH);
+    }
+}

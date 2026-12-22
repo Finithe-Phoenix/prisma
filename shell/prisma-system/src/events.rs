@@ -85,11 +85,12 @@ impl Ram {
     }
 
     pub(super) fn write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
-        self.0
-            .get_mut(range(addr, data.len())?)
-            .ok_or(Error::Address)?
-            .copy_from_slice(data);
+        self.region_mut(addr, data.len())?.copy_from_slice(data);
         Ok(())
+    }
+
+    pub(super) fn region_mut(&mut self, addr: u64, len: usize) -> Result<&mut [u8]> {
+        self.0.get_mut(range(addr, len)?).ok_or(Error::Address)
     }
 
     pub(super) fn word(&self, addr: u64) -> Result<u64> {

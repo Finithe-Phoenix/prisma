@@ -136,15 +136,26 @@ pub(super) fn install_with(
 }
 
 fn place(m: &mut Machine, bytes: &[u8]) -> Result<(u64, usize)> {
+    fill(m, bytes.len(), |dest| {
+        dest.copy_from_slice(bytes);
+        Ok(())
+    })
+}
+
+// Publish the descriptor only after the entire payload has been verified.
+pub(super) fn fill(
+    m: &mut Machine,
+    len: usize,
+    populate: impl FnOnce(&mut [u8]) -> Result<()>,
+) -> Result<(u64, usize)> {
     let base = m.ram.word(PARAMS + 0x258)?;
     let init_size = u32::from_le_bytes(m.ram.read(PARAMS + 0x260)?);
     let max = u32::from_le_bytes(m.ram.read(PARAMS + 0x22c)?);
-    let start = placement(m.ram.len(), base, init_size, max, bytes.len())?;
-    m.ram.write(start, bytes)?;
+    let start = placement(m.ram.len(), base, init_size, max, len)?;
+    populate(m.ram.region_mut(start, len)?)?;
     m.ram.write(PARAMS + 0x218, &(start as u32).to_le_bytes())?;
-    m.ram
-        .write(PARAMS + 0x21c, &(bytes.len() as u32).to_le_bytes())?;
-    Ok((start, bytes.len()))
+    m.ram.write(PARAMS + 0x21c, &(len as u32).to_le_bytes())?;
+    Ok((start, len))
 }
 
 #[cfg(test)]

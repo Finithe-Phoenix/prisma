@@ -24,19 +24,33 @@ pub(super) fn invalid(e: Error) -> io::Error {
 }
 
 pub(super) fn run_serial(m: Machine, stop: impl Fn(&[u8]) -> bool) -> Report {
+    let mut seen = 0;
+    run_console(m, 4 * u32::MAX as usize, |tx, _| {
+        if seen != tx.len() {
+            seen = tx.len();
+            if stop(tx) {
+                return None;
+            }
+        }
+        Some(0)
+    })
+}
+
+pub(super) fn run_console(
+    m: Machine,
+    limit: usize,
+    mut poll: impl FnMut(&[u8], &mut [u8]) -> Option<usize>,
+) -> Report {
     let mut shown = 0;
-    let r = trace_console(m, 4 * u32::MAX as usize, |steps, pc, jit, _, tx, _| {
+    let r = trace_console(m, limit, |steps, pc, jit, _, tx, buf| {
         if steps.is_multiple_of(1 << 28) {
             println!("steps={steps} pc={pc:#x} jit={jit}");
         }
         if tx.len() > shown {
             print!("{}", String::from_utf8_lossy(&tx[shown..]));
             shown = tx.len();
-            if stop(tx) {
-                return Ok(None);
-            }
         }
-        Ok(Some(0))
+        Ok(poll(tx, buf))
     });
     print!("{}", r.serial.get(shown..).unwrap_or_default());
     println!(

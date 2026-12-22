@@ -15,6 +15,11 @@ mod lab;
     any(target_os = "linux", target_os = "android"),
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+pub mod parrot_lab;
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub mod systemd_lab;
 use super::{
     control::Fault,
@@ -28,6 +33,8 @@ use prisma_translator::Translator;
 const EXPECTED: &str = "a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606";
 const LENGTH: usize = 14_328_320;
 const RAM: usize = 96 << 20;
+// One page directory with 512 large pages covers exactly this profile.
+const LIVE_RAM: usize = 1 << 30;
 const PARAMS: u64 = 0x10000;
 const CMDLINE: u64 = 0x20000;
 const GDT: u64 = 0x5000;
@@ -99,7 +106,7 @@ fn load(image: &[u8]) -> Result<Machine> {
 }
 
 fn load_with_ram(image: &[u8], size: usize) -> Result<Machine> {
-    if !(RAM..=160 << 20).contains(&size) || !size.is_multiple_of(2 << 20) {
+    if size != LIVE_RAM && (!(RAM..=160 << 20).contains(&size) || !size.is_multiple_of(2 << 20)) {
         return Err(Error::Limit);
     }
     if image.len() != LENGTH || to_hex(sha256(image)) != EXPECTED {
