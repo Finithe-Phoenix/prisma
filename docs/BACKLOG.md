@@ -42,7 +42,7 @@ Una sola tarea activa a la vez. Las etapas numeradas en el
 Conservar el entorno ARM64 de referencia. Wine, Windows y DeX en pausa.
 
 - [x] (32df7e12) F3-SYS-000: Verificar respaldo y rutas de apertura. Eliminar sustituciones externas y comprobar el error local de Firefox.
-- [ ] F3-SYS-001: Completar la CPU de sistema. [Eventos y llamadas rápidas en la SM-X910](HANDOFF/CPU-SM-X910.md) en `34e53744` y `4cfeec37`. Pendientes CPUID, modos, registros de control y fallos anidados.
+- [~|codex] F3-SYS-001: Completar la CPU de sistema. [Eventos y llamadas rápidas en la SM-X910](HANDOFF/CPU-SM-X910.md) en `34e53744` y `4cfeec37`. Pendientes CPUID, modos, registros de control y fallos anidados.
 - [ ] F3-SYS-002: Integrar MMU, RAM, reloj e interrupciones y alcanzar la consola del kernel mínimo.
 - [ ] F3-SYS-003: Pasar de BusyBox amd64 al kernel oficial y al cargador de la ISO con pruebas separadas.
 - [ ] F3-SYS-004: Arrancar Live, instalar ParrotOS amd64 y reiniciar desde su disco sin PC ni ISO.
