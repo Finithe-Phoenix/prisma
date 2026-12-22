@@ -4,6 +4,175 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Procesos amd64 y memoria de la consola · APK 0.80-lab
+
+El motor Rust de Prisma de `503d8940` ejecutó el kernel de Parrot y la consola
+BusyBox de diagnóstico en la SM-X910. Se conservan el CPIO, los 96 MiB,
+la vCPU única, las rutas de entrada y los archivos descritos en 0.79.
+La versión 0.80 corrige la detención en MOVSD en 0x590062. El
+[alcance de SSE2](../rfc/0024-system-cpu-probe.md) incluye el cálculo
+del intervalo de espera de BusyBox. El ensayo del ELF prepara los registros
+de los bloques seleccionados y se detiene antes de llamar a la función
+de espera. La ejecución completa de `sleep` se verificó por separado
+desde el teclado de la aplicación.
+
+El primer arranque devolvió `x86_64` a `uname -m`. Se confirmó que
+`/tmp/prisma80` no existía, se escribió el resultado de 700 + 89 y se
+leyó 789. La espera de un hijo con `exit 7` devolvió 7. La tubería
+`echo prisma | wc -c` contó siete bytes y `sleep 1` terminó en 0.
+
+El segundo arranque ocurrió en el mismo proceso Android, PID 27884.
+La consola volvió a mostrar `PID=1` y se confirmó que el archivo
+temporal anterior había desaparecido. El PID 100, ya identificado
+como sleep en procfs, recibió SIGTERM y produjo `kill=0 term=143`.
+El PID 103 recibió SIGKILL y produjo `kill=0 term=137`. En la prueba
+de dos hijos concurrentes se esperó primero al segundo hijo y luego
+al primero. El resultado fue `a=17 b=23`. La variable x de una subshell
+cambió a 42 y el padre conservó el 7 original. Se verificó el cálculo
+de una huella SHA-256 desde el invitado sobre la misma entrada que en WSL.
+
+Las primeras muestras con prompt fueron a los 257 y 260 segundos de
+los dos arranques. En la primera se habían completado 3 415 998 464
+pasos, de los cuales 1 686 236 049 usaron el JIT. El promedio fue
+13,29 millones de pasos por segundo y una fracción del 49,36 % con JIT.
+La segunda registró 3 387 555 840 pasos y 1 669 597 385 con JIT.
+Estas medidas incluyen el inicio de la consola y el intervalo de muestreo.
+La velocidad y la latencia del futuro escritorio siguen sin medirse.
+
+| Sesión | Pasos al detener | IRQ4 | PSS abierta y cerrada en KiB |
+| --- | --- | --- | --- |
+| 1 | 5 289 213 952 | 740 | 325 154 y 155 134 |
+| 2 | 8 500 543 488 | 4 416 | 371 587 y 166 965 |
+
+Las dos sesiones finalizaron desde **Detener** y **Cerrar**. No hubo
+bytes omitidos en COM1. Los mapeos bajaron de 2 978 a 2 793 y de
+2 986 a 2 798 respectivamente. Los descriptores bajaron de 215 a 179
+en ambos casos y los hilos de 29 a 28 y de 30 a 29. En la segunda
+sesión el proceso permaneció en Android por más de 17 minutos desde
+el inicio del kernel. Son muestras de proceso. La cancelación libera
+la máquina, pero no acredita aún un apagado y reinicio solicitado
+por Linux ni recuperación después de que Android mate la aplicación.
+
+Los SHA-256 de los informes de las sesiones 1 y 2 son
+`4b24b55e6d49bdf370e9eb1e21f88684c29e15be970e307bb22fe898e5827616`
+y `54784ff90c8e9116744d3d7654add187b016dbff21e10735d6268f07bae7dab9`.
+
+### Verificación de procesos desde la terminal de Prisma
+
+En una consola de laboratorio recién iniciada comprobar con órdenes
+separadas que el PID es positivo y que su nombre en procfs es
+`sleep`. Solo entonces terminar el hijo propio y recoger su estado.
+
+```sh
+/bin/sleep 3600 & p=$!; echo pid=$p
+cat /proc/$p/comm
+kill -TERM $p; k=$?; wait $p; echo kill=$k term=$?
+```
+
+La prueba inicial que enviaba TERM en la misma línea que el arranque
+de `sleep 120` dejó de detenerse en MOVSD, pero devolvió `signal=0`.
+Al repetir con 3600 segundos, el PID 107 aceptó la señal y la espera
+siguió pendiente al cancelar la sesión. Con una terminal interactiva
+de BusyBox en WSL y un enlace `sleep` al mismo ejecutable, tres
+intentos de señal inmediata dieron 0 y tres tras el inicio del hijo
+dieron 143. La prueba inmediata depende de cuándo ejecuta el hijo su
+programa. El código de salida de `kill` por sí solo no demuestra que
+el hijo haya terminado.
+
+### Prueba de memoria entre procesos
+
+El [programa Rust](../../tools/android/parrot/tests/guest_ipc.rs)
+amd64 no requiere libc. Ejecuta mmap anónimo dos veces, escribe en
+ambas páginas y crea un hijo. El hijo verifica el contenido inicial,
+escribe 37 en la privada y 41 en la compartida y termina con 23.
+El padre comprueba con wait4 el PID y el estado del hijo, el 41
+compartido y el 13 original de la página privada. El dueño de cada
+página ejecuta munmap al salir del ámbito en cada proceso.
+
+Ejecutar en el repositorio nativo de Ubuntu 22.04 con el BusyBox
+verificado y la herramienta estable de Rust.
+
+```bash
+scripts/prisma-local-run.sh ipc bash tools/android/parrot/tests/check-guest-ipc.sh
+```
+
+El [script](../../tools/android/parrot/tests/check-guest-ipc.sh)
+comprueba localmente el ejecutable, comprime una copia y muestra las
+órdenes para reconstruirla en la consola temporal de Prisma. Introducir
+una línea cada vez, esperar el indicador y detenerse ante cualquier
+error. Comprobar que la huella SHA-256 de `ipc` en el invitado coincide
+con la impresa en WSL antes de introducir la última línea. El resultado
+esperado es `ipc=0`. El archivo se pierde al detener la máquina.
+El arranque normal no requiere este programa ni el equipo de desarrollo.
+
+El ELF estático de 1 624 bytes generado con rustc 1.100.0
+dio SHA-256 `b75fb34e70d3fb73a21b2ca64c11baa236dc55d34ddd80f66b9a85edd9e29263`.
+La terminal de WSL completó 32 repeticiones consecutivas. En una prueba
+adicional `strace` registró dos llamadas munmap correctas por proceso.
+En tres copias de control se modificó el retorno del hijo, se convirtió
+la página compartida en privada o se convirtió la privada en compartida.
+Los códigos obtenidos fueron 15, 16 y 17 respectivamente. Las copias
+de control se quedaron en WSL.
+
+La SM-X910 reconstruyó el mismo ELF desde la consola y devolvió
+la misma huella con BusyBox. La primera ejecución devolvió `ipc=0`.
+En la misma sesión se ejecutó este bucle. El contador llegó a 32.
+Código de la prueba en `d7c5f5e2`.
+
+```sh
+i=0; while test $i -lt 32; do ./ipc || break; i=$((i+1)); done; echo count=$i
+```
+
+### Controles de la versión 0.80
+
+El APK instalado dio SHA-256
+`c34c7d36d4f3128ed7eb6e2b1e92d6208f8c714bedf1c48ad004c757ab2e464f`.
+Los SHA-256 del kernel, BusyBox y el marcador del entorno ARM64
+coincidieron antes y después. El CPIO de 2 198 528 bytes retuvo
+`6c1ba3538bb335e296c1517579490c76d9deed1e4a979e93ec456b20e203391d`.
+El intérprete de WSL repitió los recorridos `4647dd41eda230d9`
+con ramdisk y `e3ff6dca512ceef7` sin él. El segundo exige el pánico
+VFS esperado. Las instrucciones de reproducción figuran en el apartado
+de 0.79.
+
+En WSL se ejecutaron en serie formato, Clippy, 306 pruebas de sistema
+en las tandas corta y larga, 315 del decodificador y cinco de integración,
+153 del backend y dos de integración, ASan con detección de fugas, 22
+pruebas de las herramientas Android y 1 188 de CTest. La tanda larga
+duró 1 174,33 segundos. En la SM-X910 pasaron 287 pruebas ARM64 sin
+imagen externa y ocho sobre el ELF real de BusyBox. Los registros
+`sys001bv*`, `sys001iEntryBV` y `fluidSys001bv` están en
+`~/prisma-logs/F3-WN-019-20261221/`. El inventario del medio y los
+controles de la terminal de WSL están en la subcarpeta `desktop/`.
+En Windows se conservan informes y capturas `sys001bv_login*`,
+`sys001bv_ipc-*` y muestras `sys001bv-login*-resources.txt` en
+`%LOCALAPPDATA%/Prisma/diagnostics/SM-X910-20261221/desktop/`.
+
+### Medio oficial y controladores de almacenamiento
+
+La segunda lectura de `Parrot-security-7.5_amd64.iso` dio
+`37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97`
+sobre los 7 772 276 736 bytes. Coincide con el registro de la lista
+firmada del [handoff](PRISMA-PARROT-X86-SM-X910.md).
+7-Zip avisó de 6 299 648 bytes al final del volumen ISO y extrajo
+`live/initrd.img` en una carpeta local de diagnóstico. La imagen
+de 238 509 386 bytes tiene SHA-256
+`afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac`.
+El inventario encontró tres archivos CPIO iniciales y otro comprimido
+con Zstandard desde el desplazamiento 72 855 040. Solo el contenido de
+este último ocupa 362 457 812 bytes. El perfil de 96 MiB es insuficiente
+incluso para alojar ese initrd sin extraer.
+
+`modules.builtin` registra virtio, virtio_ring y virtio_pci. El
+ramdisk contiene virtio_blk.ko.xz, virtio_mmio.ko.xz, ext4.ko.xz,
+squashfs.ko.xz y loop.ko.xz. Según `modules.dep`, ext4 necesita crc16,
+mbcache y jbd2. La copia de laboratorio se mantiene fuera de Git.
+Para 3.6 hay que exponer un transporte al kernel, instalar en el
+ramdisk de prueba los módulos necesarios de la misma versión,
+montar un disco privado de prueba, sincronizar, desmontar y comprobar
+los datos tras reiniciar. El inventario por sí solo no verifica
+ninguno de estos pasos.
+
 ## Consola interactiva y reinicio de la máquina · APK 0.79-lab
 
 Código `70ca791b` en la SM-X910 con Android 17, 11 454 080 KiB

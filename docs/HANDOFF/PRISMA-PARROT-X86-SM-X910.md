@@ -2,7 +2,7 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.79-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.80-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Para abrir la consola usar **Kernel amd64** y luego
 **Iniciar consola amd64** tras el resultado breve. Comprobar `uname -m`
 y `cat /proc/version`. **Prueba extensa** ejecuta el control sin raíz. La [evidencia física](CPU-SM-X910.md) registra la
@@ -25,9 +25,12 @@ Prisma superó PCMPEQD y RDSSPQ. Android mostró `PID=1` por COM1.
 La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
 Faltan el disco persistente y el arranque mediante el cargador de la ISO.
-Retomar MOVSD en 0x590062 y repetir la prueba de SIGTERM.
+En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
+memoria compartida y copia en escritura con Prisma Core en la SM-X910.
+Antes del montaje revisar el inventario de módulos de la ISO en la
+[prueba de 0.80](CPU-SM-X910.md). Conservar la ruta sin disco como control.
 Sin disco ni ramdisk, esperar únicamente el error de VFS documentado
-en [el control de 0.79](CPU-SM-X910.md).
+en [el control de 0.80](CPU-SM-X910.md).
 La cobertura del perfil SSE/SSE2 es parcial.
 Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.

@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.79](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.80](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -22,6 +22,8 @@ y SYSRETQ. Ya se pasó la PLT y la comparación de bytes de BusyBox.
 BusyBox superó PSHUFD, MOVLPD, MOVHPD, PCMPEQD y RDSSPQ.
 El proceso inicial imprimió su PID por COM1. La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
+En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
+memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 Faltan el disco persistente y el arranque mediante el cargador de la ISO.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -243,7 +245,7 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
-  Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.
+- [x] Definir [contratos de VirtIO](rfc/0024-system-cpu-probe.md) para bloque, red, entrada y GPU. Falta implementarlos.
 - [x] Cancelar una prueba extensa desde el APK, comprobar que termina
   el hilo y repetir la prueba corta en el mismo proceso en la tableta.
 - [ ] Verificar el reinicio del invitado y la liberación de memoria,
@@ -263,7 +265,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.2 | Verificados el reloj y la consola del kernel amd64 de Parrot |
 | 3.3 | Verificado en 0.77 con initramfs de diagnóstico y `PID=1` por COM1 |
 | 3.4 | Verificado en 0.78 con órdenes y respuestas de BusyBox amd64 por COM1 |
-| 3.5 | Creación de procesos, señales, memoria compartida y esperas correctas |
+| 3.5 | Verificado en 0.80 con fork, SIGTERM, SIGKILL, wait4, memoria compartida y copia en escritura |
 | 3.6 | Disco virtual montado y archivo intacto después del reinicio |
 | 3.7 | systemd inicializa servicios y permite un apagado ordenado |
 | 3.8 | Debian amd64 mínimo ejecuta programas y gestiona archivos |

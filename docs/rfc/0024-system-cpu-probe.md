@@ -1599,3 +1599,67 @@ El informe de diagnóstico conserva la salida original. El panel actualiza
 la salida de la consola cuando cambia. Las estadísticas durante los
 periodos sin salida se actualizan cada 1,6 s para evitar redibujados
 continuos y conservar la accesibilidad de los controles.
+
+### SSE2 escalar de la CPU de sistema · 0.80
+
+El intérprete en Rust de `prisma-system` acepta MOVSS y MOVSD de
+memoria por medio del IR existente. Se comprueban permisos y límites
+de 4 u 8 bytes, incluso si la operación cruza páginas. Una carga borra
+los bits altos del XMM, una escritura fallida conserva la memoria
+original. La operación MOVSD de cadenas se mantiene separada.
+
+Para CVTSI2SD, CVTTSD2SI, ADDSD, SUBSD y MULSD se usan significandos
+enteros y resultados intermedios de hasta 128 bits. El redondeo es
+al más cercano con empate al par. CVTTSD2SI trunca hacia cero.
+La conversión desde entero y las operaciones aritméticas conservan
+la mitad alta del destino. Se actualiza PE en MXCSR al retirar una
+operación inexacta. El resultado no depende del modo FP del anfitrión.
+COMISD y UCOMISD entre registros comparten comparación para los
+operandos admitidos. Se preservan los bytes originales en la caché.
+
+El alcance se limita a ceros con signo y números normales finitos
+en el modo de control predeterminado de MXCSR. Se permite el estado
+acumulado de las seis excepciones. NaN, infinitos, subnormales,
+resultados fuera de rango y otros modos quedan fuera del perfil.
+En esos casos se detiene la ejecución antes de confirmar el destino.
+La aritmética nueva usa el intérprete, sin habilitar un camino JIT
+que pierda estado parcial. Se contrastan 30 000 operaciones en
+anfitrión y en ARM64 y el cálculo de tiempos del BusyBox verificado.
+Ver [pruebas físicas y controles](../HANDOFF/CPU-SM-X910.md).
+
+Referencias de instrucciones en el [manual de Intel](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
+y fichas de [MOVSD](https://www.felixcloutier.com/x86/movsd),
+[CVTSI2SD](https://www.felixcloutier.com/x86/cvtsi2sd),
+[CVTTSD2SI](https://www.felixcloutier.com/x86/cvttsd2si)
+y [COMISD](https://www.felixcloutier.com/x86/comisd).
+
+### Contratos para los dispositivos de la primera máquina · Propuesta
+
+Los siguientes contratos de F3-SYS-002 guían la implementación en Rust.
+La versión 0.80 todavía anuncia un bus PCI vacío. La referencia del
+protocolo es [VirtIO 1.2 de OASIS](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html),
+secciones 2, 4.1, 5.1, 5.2, 5.7 y 5.8. Para el primer disco se propone
+PCI por los módulos integrados en el kernel de la ISO. Verificar primero
+la enumeración de un puente de host, la asignación de BAR, la negociación
+y la interrupción en el perfil PIC. Mantener la máquina de control sin
+dispositivos y las mismas huellas de arranque.
+
+Cada máquina posee su transporte, colas divididas y estado de interrupción.
+La negociación debe rechazar bits no ofrecidos. La primera implementación
+omitirá descriptores indirectos y colas empaquetadas. Antes de hacer E/S,
+comprobar los límites físicos contra la RAM, la dirección de cada búfer,
+los solapamientos, la longitud acumulada y los ciclos en la cadena.
+Una cadena mal formada deja intacto el destino y requiere recuperación
+si no hay un búfer de estado seguro. Copiar y validar los descriptores
+antes de producir efectos. Publicar el índice usado después de completar
+los datos. Respetar la supresión de notificaciones y el reconocimiento
+de la interrupción. Al reiniciar, dejar de aceptar trabajo, cancelar o
+terminar lo pendiente, invalidar respuestas antiguas, vaciar las colas
+y liberar recursos antes de cambiar la RAM.
+
+| Dispositivo | Interfaz y prueba de aceptación |
+| --- | --- |
+| Bloque | Una cola con lectura, escritura y FLUSH. Convertir sectores de 512 bytes mediante aritmética comprobada. Rechazar escrituras en el medio ISO. Propagar errores de E/S en el estado de la petición. Sincronizar el archivo privado antes de completar FLUSH y al cerrar. Validar el archivo desde el invitado después de un nuevo arranque. |
+| Red | Un par de colas RX y TX. Presupuestar memoria y número de paquetes. Desactivar descargas de trabajo sin implementar. Verificar tráfico y DNS en el invitado, incluyendo pérdida y recuperación de conexión. |
+| Entrada | Colas de eventos y estado. Anunciar solo ejes, teclas y botones reales. Mantener por sesión las teclas pulsadas y liberar al perder foco. Verificar desde el invitado pulsación, liberación y cambio de resolución. |
+| GPU | Colas de control y cursor. Acotar recursos 2D por bytes y validar formato, tamaño, rectángulos y respaldo antes de presentar. Liberar recursos al retirar el scanout. Verificar patrones conocidos, tamaño físico, latencia y cuadros realmente presentados antes de anunciar aceleración. |

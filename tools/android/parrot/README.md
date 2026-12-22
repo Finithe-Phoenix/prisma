@@ -56,6 +56,8 @@ por ejecución y aún carecen de disco.
    Enter y comprobar que se obtiene `x86_64`. Probar `cat /proc/version`
    para consultar el kernel. El campo admite una orden de hasta 256
    unidades UTF-16. Esta vista de texto aún no emula una terminal gráfica.
+   Probar `sleep 1` y `echo $?` en líneas separadas. El resultado
+   esperado es 0. Ver la [prueba de procesos y memoria](../../../docs/HANDOFF/CPU-SM-X910.md) para comprobar las señales y la memoria compartida.
 5. Mantener el panel visible. **Detener** solicita el cierre al motor.
    El informe de cancelación aparece tras salir del bucle. **Cerrar**
    vuelve al panel de Linux. Si la actividad deja de estar visible se

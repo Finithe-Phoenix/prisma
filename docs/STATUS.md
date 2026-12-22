@@ -12,7 +12,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.79 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.80 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -44,6 +44,8 @@ en el paso 3 188 375 534. BusyBox entró al kernel por SYSCALL en
 PCMPEQD y RDSSPQ. El script de inicio de BusyBox escribió `PID=1`
 en la consola serie. La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
+En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
+memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 Faltan el disco persistente y el arranque mediante el cargador de la ISO.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
