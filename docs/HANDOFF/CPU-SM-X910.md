@@ -4,6 +4,55 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux comienza a extraer el initramfs · APK 0.63-lab
+
+En **Kernel amd64**, esperar el resultado corto y elegir **Probar con
+initramfs**. Requiere la copia privada de BusyBox descrita en el
+[RFC 0024](../rfc/0024-system-cpu-probe.md). Linux reconoció el ramdisk
+en 0x05de7000 e imprimió `Trying to unpack rootfs image as initramfs...`.
+No se ha verificado el fin de la extracción, PID 1 ni una terminal.
+**Prueba extensa** conserva el control sin ramdisk. En él Linux detectó
+la ausencia del controlador ISA DMA y anunció el controlador 8250/16550.
+
+| Ruta | Pasos | Huella de RIP y registros | RIP pendiente |
+| --- | --- | --- | --- |
+| Con initramfs | 1 474 674 045 | `5e7a265a6dd82798` | 0xffffffff8176dc31 |
+| Sin ramdisk | 1 520 563 349 | `c4f8e8020bc0413f` | 0xffffffff81d01780 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 643 058 694 | 641 633 133 | 1 338 245 575 |
+| Sin ramdisk | 666 985 564 | 665 341 363 | 1 380 427 466 |
+
+Con el archivo se entregaron 885 IRQ0 y se ejecutaron 1 320 barreras.
+El siguiente paso es XADD sobre GS:[RDX] con RAX, bytes 65 48 0F C1 02.
+Sin el archivo hubo 1 023 IRQ0 y 1 614 barreras. La siguiente instrucción
+es OUT DX, AL por 0x4E, en el [sondeo del controlador Fintek](https://github.com/torvalds/linux/blob/master/drivers/tty/serial/8250/8250_fintek.c).
+
+### Validación de 0.63
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `cf2eecfff431348d40b38ab55703d0fcef9aab83e11aee821e3e8a91a8fe30b9` |
+| Informe con initramfs | `c54df8186ede34a1e953d509d02b7b38d29619abb0c044d37a0b0ed37d3af5c0` |
+| Informe sin ramdisk | `062f7902c59b61d0733dffc8c9b1d1d96adec6805279cc7c5fe098da2b919149` |
+
+Tres ejecuciones con el archivo y una sin él, cuatro pruebas cortas y
+tres controles de CPU en la tableta. El intérprete de WSL reprodujo
+las dos trazas, incluidos los respectivos 11 340 y 12 030 caracteres de
+COM1. GNU cpio verificó las 38 entradas, el binario y la lectura de
+/init. BusyBox comprobó la sintaxis del script con sh -n.
+
+Pasaron 240 pruebas de sistema en WSL y 229 en ARM64. Las cuatro pruebas
+de imagen están filtradas en el auxiliar Android. Las dos rutas actuales
+se ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 308 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros locales `sys001be*`, `sys001iEntryBE`
+y `fluidSys001be`. Se conserva el primer fallo de INC AL en `sys001betest`
+y el primer intento de cpio con el bloqueo de compilación ocupado.
+Capturas `sys001be_init-tail.png` y `sys001be_ex-tail.png`.
+
 ## Linux registra el RTC tras PAUSE · APK 0.62-lab
 
 En **Kernel amd64** y **Prueba extensa**, Linux anunció PF_INET, las

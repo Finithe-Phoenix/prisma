@@ -1166,3 +1166,67 @@ una instrucción que acaba justo al final de la página y la sustitución
 del segundo byte por AA para ejecutar REP STOSB. El control de la imagen
 verifica la huella anterior a PAUSE y el avance hasta el RET instalado
 por el kernel en lugar del salto del ELF.
+
+### Arranque con un initramfs de diagnóstico · 0.63
+
+La ruta habitual conserva el arranque sin ramdisk. La segunda ruta de
+**Kernel amd64** usa el mismo vmlinuz de Parrot, CPU, RAM y reloj y
+entrega un archivo CPIO a Linux. En ambos casos el APK inicia una sola
+máquina. El invitado solo recibe los datos preparados en memoria.
+
+El archivo opcional `no_backup/busybox-amd64` pertenece al directorio
+privado de la aplicación. La copia local de diagnóstico procede de
+`busybox-static` 1:1.30.1-7ubuntu3.1 de Ubuntu 22.04, ejecutable ELF
+x86-64 estático de 2 193 272 bytes. Se comprobó con `dpkg -V`. Se
+utiliza exclusivamente para el diagnóstico de espacio de usuario.
+El APK y el repositorio no incluyen el binario. Para distribuir una
+versión que lo incluya habrá que revisar procedencia, actualizaciones
+y obligaciones de licencia y código fuente.
+
+El botón aparece tras la prueba corta cuando existe ese archivo. La
+parte Android comprueba el tamaño y cierra el descriptor tras leer una
+copia acotada. JNI comprueba el tamaño antes de copiar. Rust verifica
+el SHA-256 de esa copia antes de crear el archivo y rechaza otros bytes.
+No se ejecuta BusyBox en el anfitrión desde la aplicación.
+
+| Entrada | SHA-256 |
+| --- | --- |
+| BusyBox amd64 | `b3c1009e1b5c927e537487c80639cdf404f69e3eb49371d9be5d841672be3ff9` |
+| CPIO de diagnóstico | `272c9229daa5ef8d6267df4e0350e9ee19da67e5584104eb80cdce293297117f` |
+
+El módulo Rust `linux/initramfs.rs` construye el
+[archivo newc de Linux](https://docs.kernel.org/driver-api/early-userspace/buffer-format.html)
+sin compresión. Incluye 38 entradas con fecha fija, nombres y datos
+alineados a cuatro bytes, un marcador final y relleno a 512 bytes.
+Incluye /dev/console, /dev/null, /dev/ttyS0, /bin/busybox, enlaces a sus
+utilidades y /init. El [proceso inicial](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html)
+está diseñado para montar devtmpfs, proc y sysfs y lanzar una shell en
+la consola del invitado. La consola serie de esta versión aún no acepta
+entrada interactiva. La existencia del archivo y el inicio de la
+extracción no prueban que se haya ejecutado PID 1.
+
+Conforme al [protocolo de arranque x86](https://docs.kernel.org/arch/x86/boot.html)
+se usa el mínimo entre el límite de RAM y el byte posterior a
+initrd_addr_max. Se alinea el inicio hacia abajo a 4 KiB y se excluye
+la región completa de pref_address más init_size. En el kernel de
+prueba esa región termina justo antes de 0x04e4a000. El archivo ocupa
+2 198 528 bytes desde 0x05de7000. Solo tras copiarlo se publican su
+dirección y tamaño en los campos 0x218 y 0x21C de boot_params.
+
+Los controles de pasos y registros de la imagen sin ramdisk conservan
+su recorrido previo. Las dos rutas comparten la verificación del ELF.
+Se comparan por separado las trazas de Android y WSL porque los
+parámetros y el mapa de memoria modifican las decisiones de Linux.
+La prueba con BusyBox usa PRISMA_LAB_VMLINUZ, PRISMA_LAB_BUSYBOX y
+PRISMA_LAB_INIT_STEPS. PRISMA_LAB_CPIO_OUT permite crear una copia
+nueva para comprobar el formato con GNU cpio sin sobrescribir archivos.
+
+### Controlador ISA ausente e instrucciones de byte · 0.63
+
+El [sondeo de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/i8237.c)
+comprueba si existe el controlador DMA de ISA. Solo IN de un byte en
+0x87 devuelve 0xFF por ausencia del dispositivo. Se conserva el control
+de IOPL, el rechazo de escrituras, de otros anchos y de puertos vecinos.
+La CPU de sistema admite INC y DEC de byte del grupo FE mediante el IR
+existente y conserva CF. Las pruebas verifican AL, AH, registros con REX,
+operandos de memoria y el resultado ENODEV del código de Linux.

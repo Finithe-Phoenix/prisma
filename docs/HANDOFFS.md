@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Initramfs de diagnóstico · 22 de diciembre de 2026
+
+La [prueba de 0.63](HANDOFF/CPU-SM-X910.md) llegó al inicio de la
+extracción del ramdisk y al sondeo serie en el control sin ramdisk.
+Continuar por XADD con GS y el controlador Super I/O.
+
 ## F3-SYS-002 · PAUSE y registro del RTC · 22 de diciembre de 2026
 
 La [prueba de 0.62](HANDOFF/CPU-SM-X910.md) llegó a registrar el RTC

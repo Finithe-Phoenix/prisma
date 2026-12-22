@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.62](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.63](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -13,8 +13,9 @@ Linux activó ttyS0, recibió IRQ0 en modo PIC y completó la calibración.
 Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE. VFS registró el montaje
 inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó devtmpfs.
 Linux completó el sondeo del bus vacío. Superó PAUSE y registró el RTC.
-Retomar la detección del i8237 por el puerto 0x87.
-Faltan la terminal interactiva, el initramfs y el disco.
+Con el initramfs de diagnóstico Linux anunció el inicio de la extracción.
+Retomar XADD con GS. Sin ramdisk llegó a la detección serie en 0x4E.
+Faltan PID 1, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -212,6 +213,9 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   después de desactivar la consola temprana.
 - [x] Verificar IRQ0 dentro del kernel invitado, retorno a la misma pila
   y dirección con IRETQ y fin de la calibración.
+- [x] Construir en Rust el CPIO de diagnóstico y comprobar que Linux
+  detecta su posición, tamaño e inicio de extracción en la tableta.
+- [ ] Completar la extracción y demostrar que el invitado inicia /init.
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.

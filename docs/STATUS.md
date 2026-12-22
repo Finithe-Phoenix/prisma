@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.62 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.63 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -32,7 +32,9 @@ El kernel completó la calibración, inicializó la FPU y usó FXSAVE.
 Pasó INT3, LFENCE y SHRD. Linux activó una CPU e inicializó devtmpfs.
 Linux agotó el sondeo del bus PCI vacío y anunció `vgaarb: loaded`.
 Superó PAUSE, configuró las tablas TCP y UDP y registró el RTC.
-Tras 1 474 644 459 pasos se detuvo en 0xffffffff83ae5ef9 al leer 0x87.
+Con el initramfs de diagnóstico Linux comenzó la extracción y se detuvo
+en XADD con GS tras 1 474 674 045 pasos. Sin ramdisk superó el sondeo
+DMA y se detuvo al escribir en 0x4E tras 1 520 563 349 pasos.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
