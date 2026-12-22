@@ -190,3 +190,75 @@ fn huge_pages_and_reserved_bits() {
     assert_eq!(m.load::<2>((1 << 47) - 1, 3), Err(Error::Address));
     assert_eq!(m.control.cr2, 123);
 }
+
+fn start_user() -> Machine {
+    let mut m = guest();
+    m.load_table(0x2800, false).unwrap();
+    m.load_table(0x2810, true).unwrap();
+    m.load_task(40).unwrap();
+    m.iretq().unwrap();
+    m
+}
+
+#[test]
+fn missing_instruction_page_is_delivered_before_decode() {
+    let mut m = start_user();
+    m.rip = LINEAR;
+    let mut translator = Translator::for_dispatch();
+    assert_eq!(
+        m.step(&mut translator),
+        Ok(Step::Exception(Event::PageFault(4)))
+    );
+    assert_eq!((m.rip, m.control.cr2), (PF, LINEAR));
+    assert_eq!(m.ram.word(KSTACK - 40), Ok(LINEAR));
+}
+
+#[test]
+fn double_fault_uses_ist_with_unmapped_kernel_stack() {
+    let mut m = start_user();
+    let mut df = gate(0x2600);
+    df[4] = 1;
+    m.ram.write(IDT + 8 * 16, &df).unwrap();
+    m.ram.write(TSS + 36, &0x9000u64.to_le_bytes()).unwrap();
+    map(&mut m, 0xb000 + 7 * 8, 0);
+    let mut translator = Translator::for_dispatch();
+    assert_eq!(
+        m.step(&mut translator),
+        Ok(Step::Exception(Event::DoubleFault))
+    );
+    assert_eq!(
+        (m.rip, m.frame.gpr[RSP], m.control.cr2),
+        (0x2600, 0x9000 - 48, KSTACK - 48)
+    );
+    assert_eq!(m.ram.word(0x9000 - 48), Ok(0));
+    assert_eq!(m.ram.word(0x9000 - 40), Ok(USER));
+}
+
+#[test]
+fn missing_idt_causes_terminal_shutdown_without_host_exit() {
+    let mut m = start_user();
+    map(&mut m, 0xb000 + 4 * 8, 0);
+    let mut translator = Translator::for_dispatch();
+    assert_eq!(m.step(&mut translator), Err(Error::Shutdown));
+    assert_eq!(m.control.cr2, IDT + 8 * 16);
+    map(&mut m, 0xb000 + 4 * 8, IDT | 3);
+    assert_eq!(m.step(&mut translator), Err(Error::Shutdown));
+    assert_eq!((m.rip, m.control.cpl, m.frame.gpr[RSP]), (USER, 3, USTACK));
+    assert!(!start_user().shutdown);
+}
+
+#[test]
+fn protection_then_page_fault_is_delivered_serially() {
+    let mut m = start_user();
+    let mut pf = gate(PF);
+    pf[4] = 1;
+    m.ram.write(IDT + 14 * 16, &pf).unwrap();
+    m.ram.write(TSS + 36, &0x9000u64.to_le_bytes()).unwrap();
+    map(&mut m, 0xb000 + 7 * 8, 0);
+    assert_eq!(
+        m.raise(Event::GeneralProtection(0)),
+        Ok(Step::Exception(Event::PageFault(2)))
+    );
+    assert_eq!(m.rip, PF);
+    assert_eq!(m.ram.word(0x9000 - 48), Ok(2));
+}

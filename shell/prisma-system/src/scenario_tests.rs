@@ -1,4 +1,5 @@
 use super::*;
+use crate::cpu::jit_len;
 
 fn configured() -> Machine {
     let mut m = image().unwrap();

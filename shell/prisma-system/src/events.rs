@@ -13,6 +13,7 @@ const TF: u64 = 1 << 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error {
     Address,
+    Shutdown,
     PageFault(u32),
     Limit,
     Descriptor,
@@ -102,8 +103,9 @@ impl Table {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
+    DoubleFault,
     Interrupt(u8),
     GeneralProtection(u32),
     PageFault(u32),
@@ -112,6 +114,7 @@ pub(super) enum Event {
 #[derive(Default)]
 pub(super) struct Machine {
     pub(super) ram: Ram,
+    pub(super) shutdown: bool,
     pub(super) frame: CpuStateFrame,
     pub(super) control: Control,
     pub(super) rip: u64,
@@ -209,6 +212,7 @@ impl Machine {
 
     pub(super) fn deliver(&mut self, event: Event) -> Result<()> {
         let (vector, error) = match event {
+            Event::DoubleFault => (8, Some(0)),
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
             Event::Interrupt(_) => return Err(Error::Masked),
             Event::GeneralProtection(code) => (13, Some(code)),

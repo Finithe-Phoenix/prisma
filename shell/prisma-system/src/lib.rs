@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod control;
+mod cpu;
 mod events;
 mod fast;
 mod mmu;

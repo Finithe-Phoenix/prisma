@@ -1,0 +1,203 @@
+//! Guest CPU dispatch shared by the fixed images. Only register operations enter the JIT.
+use super::control::Fault;
+use super::events::{Error, Event, Machine};
+use prisma_runtime::executor::{execute_block, gpr::RSP, EXIT_NORMAL};
+use prisma_translator::Translator;
+
+type Result<T> = std::result::Result<T, Error>;
+pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
+    let pc = m.rip;
+    let rsp = m.frame.gpr[RSP];
+    if m.control.halted {
+        return Err(Error::Control(Fault::Halted));
+    }
+    let len = match code {
+        [15, 0xa2, ..] => {
+            super::mmu::cpuid(&mut m.frame);
+            2
+        }
+        [15, 1, 0x38, ..] => {
+            // INVLPG [rax]
+            m.privileged()?;
+            if super::events::canonical(m.frame.gpr[0]).is_ok() {
+                m.control.paging.flush();
+            }
+            3
+        }
+        [0x48, op @ (0xa1 | 0xa3), address @ ..] if address.len() >= 8 => {
+            let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
+            if *op == 0xa1 {
+                m.frame.gpr[0] = u64::from_le_bytes(m.load(addr, m.control.cpl)?);
+            } else {
+                m.store(addr, &m.frame.gpr[0].to_le_bytes(), m.control.cpl)?;
+            }
+            10
+        }
+        [15, 0x30 | 0x32 | 5, ..] | [15, 1, 0xf8, ..] | [0x48, 15, 7, ..] => return m.fast(code),
+        [15, 1, kind @ (0x15 | 0x1d), a, b, c, d, ..] => {
+            let displacement = i32::from_le_bytes([*a, *b, *c, *d]);
+            let address = pc
+                .wrapping_add(7)
+                .wrapping_add_signed(i64::from(displacement));
+            m.load_table(address, *kind == 0x1d)?;
+            7
+        }
+        [15, 0, 0xd8, ..] => {
+            m.load_task(m.frame.gpr[0] as u16)?;
+            3
+        }
+        [0x48, 0xcf, ..] => return m.iretq(),
+        [pop @ (0x59 | 0x5a), ..] => {
+            let value = u64::from_le_bytes(m.load(rsp, m.control.cpl)?);
+            m.frame.gpr[usize::from(*pop - 0x58)] = value;
+            m.frame.gpr[RSP] = rsp.wrapping_add(8);
+            1
+        }
+        [0x52, ..] => {
+            let addr = rsp.checked_sub(8).ok_or(Error::Address)?;
+            m.store(addr, &m.frame.gpr[2].to_le_bytes(), m.control.cpl)?;
+            m.frame.gpr[RSP] = addr;
+            1
+        }
+        _ => {
+            let (_, len) = m.control.step(&mut m.frame, code).map_err(Error::Control)?;
+            m.rip = pc.wrapping_add(len as u64);
+            m.frame.rflags &= !(1 << 16);
+            return Ok(());
+        }
+    };
+    m.control.after_ordinary();
+    m.frame.rflags &= !(1 << 16);
+    m.rip = pc.wrapping_add(len);
+    Ok(())
+}
+
+// Decode only the byte count needed by the accepted subset. In particular, a
+// one-byte HLT at the end of a page must not fetch from the following page.
+pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
+    let mut bytes = [0u8; 15];
+    let mut n = 0;
+    loop {
+        bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
+        n += 1;
+        let (rex, body) = match &bytes[..n] {
+            [0x40..=0x4f, rest @ ..] => (1, rest),
+            other => (0, other),
+        };
+        let len = match body {
+            [] | [15] | [15, 1] => continue,
+            [15, 1, 0x15 | 0x1d, ..] => 7,
+            [15, 0 | 1 | 0x20 | 0x22, ..] => 3,
+            [15, ..] => 2,
+            [0x83, ..] => 3,
+            [0xb8..=0xba, ..] => 5,
+            [0xa1 | 0xa3, ..] if bytes[0] == 0x48 => 9,
+            _ => 1,
+        } + rex;
+        if n >= len {
+            return Ok(bytes);
+        }
+    }
+}
+
+pub(super) fn jit_len(code: &[u8]) -> Option<usize> {
+    match code {
+        [0xb8..=0xba, _, _, _, _, ..] => Some(5),
+        [0x83, 0xc0, _, ..] => Some(3),
+        [0x48, 0x83, 0xc2, _, ..] => Some(4),
+        _ => None,
+    }
+}
+
+fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]) -> Result<()> {
+    let (block, end) = translator
+        .translate_dispatch_instruction(m.rip, bytes)
+        .map_err(|_| Error::Unsupported)?;
+    if end || block.code.is_empty() || block.guest_bytes != bytes.len() {
+        return Err(Error::Unsupported);
+    }
+    m.frame.exit_reason = EXIT_NORMAL;
+    execute_block(&block.code, &mut m.frame).map_err(|_| Error::Execution)?;
+    if m.frame.exit_reason != EXIT_NORMAL {
+        return Err(Error::Execution);
+    }
+    m.control.after_ordinary();
+    m.frame.rflags &= !(1 << 16);
+    m.rip = m.rip.wrapping_add(block.guest_bytes as u64);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    Translated,
+    System,
+    Returned,
+    Exception(Event),
+}
+
+impl Machine {
+    // Keep delivery bounded even if the guest loses both its IDT and its stack.
+    pub(super) fn raise(&mut self, mut event: Event) -> Result<Step> {
+        if self.shutdown {
+            return Err(Error::Shutdown);
+        }
+        loop {
+            match self.deliver(event) {
+                Ok(()) => return Ok(Step::Exception(event)),
+                Err(
+                    err @ (Error::PageFault(_)
+                    | Error::Descriptor
+                    | Error::NotPresent
+                    | Error::Limit
+                    | Error::Privilege),
+                ) => {
+                    event = match (event, err) {
+                        (Event::DoubleFault, _) => {
+                            self.shutdown = true;
+                            return Err(Error::Shutdown);
+                        }
+                        (Event::GeneralProtection(_), Error::PageFault(code)) => {
+                            Event::PageFault(code)
+                        }
+                        (Event::GeneralProtection(_) | Event::PageFault(_), _) => {
+                            Event::DoubleFault
+                        }
+                        (Event::Interrupt(_), Error::PageFault(code)) => Event::PageFault(code),
+                        _ => return Err(err),
+                    };
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn retire(&mut self, translator: &mut Translator) -> Result<Step> {
+        let code = instruction(self)?;
+        if let Some(len) = jit_len(&code) {
+            execute(self, translator, &code[..len])?;
+            return Ok(Step::Translated);
+        }
+        system(self, &code)?;
+        Ok(if code.starts_with(&[0x48, 0xcf]) {
+            Step::Returned
+        } else {
+            Step::System
+        })
+    }
+
+    pub(super) fn step(&mut self, translator: &mut Translator) -> Result<Step> {
+        if self.shutdown {
+            return Err(Error::Shutdown);
+        }
+        if self.control.halted {
+            return Err(Error::Control(Fault::Halted));
+        }
+        match self.retire(translator) {
+            Err(Error::PageFault(code)) => self.raise(Event::PageFault(code)),
+            Err(Error::Control(Fault::Protection) | Error::Privilege) => {
+                self.raise(Event::GeneralProtection(0))
+            }
+            result => result,
+        }
+    }
+}
