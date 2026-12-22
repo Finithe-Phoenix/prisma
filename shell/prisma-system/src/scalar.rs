@@ -103,7 +103,8 @@ fn padding(mut code: &[u8]) -> bool {
 
 fn data_body(code: &[u8]) -> &[u8] {
     let body = match code {
-        [0x64 | 0x65, rest @ ..] => rest,
+        [0x66, 0xf0, rest @ ..] => return rest,
+        [0x64 | 0x65 | 0xf0, rest @ ..] => rest,
         _ => code,
     };
     body.strip_prefix(&[0x66]).unwrap_or(body)
@@ -121,6 +122,9 @@ fn imul(code: &[u8]) -> bool {
 }
 
 fn supported(code: &[u8]) -> bool {
+    if matches!(code, [0xf0, ..] | [0x66, 0xf0, ..]) {
+        return matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
+    }
     if matches!(code, [0x64 | 0x65, ..]) {
         // Only memory ModRM forms whose effective address includes LoadSegBase.
         return match operands(code) {
@@ -171,6 +175,7 @@ fn supported(code: &[u8]) -> bool {
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
+        [15, 0xb0 | 0xb1, 0..=0xbf, ..] => true,
         [15, 0x1f
         | 0x40..=0x4f
         | 0x80..=0x8f
@@ -320,6 +325,19 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
                 } else {
                     v & x.from_size.mask()
                 }) & x.to_size.mask()
+            }
+            Op::AtomicCmpxchg(x) if store.is_none() => {
+                // One vCPU exclusively owns RAM throughout this step. Never
+                // yield between the read and the deferred write, even on mismatch.
+                let addr = get(x.addr)?;
+                let old = m.read_for_write(addr, x.size.bit_width() as usize / 8)?;
+                let new = if old == get(x.expected)? {
+                    get(x.new_value)?
+                } else {
+                    old
+                };
+                store = Some(Write(addr, new, x.size));
+                old
             }
             Op::LoadMem(x) if store.is_none() => read(m, get(x.addr)?, x.size)?,
             Op::StoreMem(x) if store.is_none() => {

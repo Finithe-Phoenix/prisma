@@ -1206,7 +1206,9 @@ fn decode_two_byte(
             decode_bt_group_imm8(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::Bswap => decode_bswap(prefixes, op2, stmts),
-        tables::TwoByteOpcode::Cmpxchg => decode_cmpxchg(prefixes, op2, bytes, start, stmts),
+        tables::TwoByteOpcode::Cmpxchg => {
+            decode_cmpxchg(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::Cmpxchg8b16b => {
             decode_cmpxchg8b16b(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
@@ -5904,12 +5906,13 @@ fn decode_xadd(
 /// when the r/m operand aliases RAX (e.g. `cmpxchg rax, rcx`) the compare
 /// always succeeds and the dst write wins (SDM accumulator-then-DEST order).
 ///
-/// LOCK forms (and CMPXCHG8B/16B) are deferred.
+/// Memory forms share AtomicCmpxchg, with or without LOCK.
 fn decode_cmpxchg(
     prefixes: &PrefixSet,
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     // Prefix guards mirroring the C++ dispatch: REP forms are invalid, and
@@ -5975,7 +5978,10 @@ fn decode_cmpxchg(
         ));
         (dst, Some(dst_reg), 1)
     } else {
-        let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(2 + len as u64);
+        let (addr, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         let dst = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(dst),

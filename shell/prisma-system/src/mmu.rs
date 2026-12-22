@@ -302,6 +302,22 @@ impl Machine {
     pub(super) fn load<const N: usize>(&mut self, addr: u64, cpl: u8) -> Result<[u8; N], Error> {
         self.copy_in(addr, Access::Read, cpl)
     }
+    // A failed CMPXCHG still performs a write. Check both pages as writable
+    // before reading, including for a not-present page (#PF.W must be set).
+    pub(super) fn read_for_write(&mut self, addr: u64, width: usize) -> Result<u64, Error> {
+        if !matches!(width, 1 | 2 | 4 | 8) {
+            return Err(Error::Unsupported);
+        }
+        let (first, split, second) =
+            self.fragments(addr, width, Access::Write, self.control.cpl)?;
+        let mut value = [0; 8];
+        self.ram.copy_into(first, &mut value[..split])?;
+        if let Some(next) = second {
+            self.ram.copy_into(next, &mut value[split..width])?;
+        }
+        Ok(u64::from_le_bytes(value))
+    }
+
     pub(super) fn store(&mut self, addr: u64, data: &[u8], cpl: u8) -> Result<(), Error> {
         if !data.is_empty() && data.len() <= 4096 - (addr & OFFSET) as usize {
             let phys = self.translate(addr, Access::Write, cpl)?;
