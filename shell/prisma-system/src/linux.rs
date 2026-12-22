@@ -593,6 +593,10 @@ fn trace(
                     (m.rip, path),
                     (0xffff_ffff_8217_2007, 0x1f54_002d_c154_17ee)
                 ),
+                1_124_106_329 => assert_eq!(m.rip, 0xffff_ffff_8217_2009),
+                1_124_106_330 => assert_eq!(m.frame.gpr[0] as u8, 0xb4),
+                1_124_106_334 => assert_eq!(m.rip, 0xffff_ffff_8217_2014),
+                1_124_106_336 => assert_eq!(m.rip, 0xffff_ffff_8217_2019),
                 _ => {}
             }
         }
@@ -757,7 +761,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_124_106_328), "{r:?}");
+            assert!(r.steps >= limit.min(1_124_106_336), "{r:?}");
         }
         if limit >= 1_124_106_328 {
             assert!(r.serial.contains("SLUB: HWalign=32"));

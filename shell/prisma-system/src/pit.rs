@@ -1,0 +1,202 @@
+//! i8254 counter 0 with GATE tied high, binary mode 2, low/high access.
+//! The direct-boot profile starts with a running divisor of 65536.
+use super::events::Error;
+
+const DATA: u16 = 0x40;
+const COMMAND: u16 = 0x43;
+
+pub(super) fn handles(port: u16) -> bool {
+    matches!(port, DATA | COMMAND)
+}
+
+pub(super) struct Pit {
+    control: u8,
+    period: u64,
+    origin: u64,
+    pending: Option<(u64, u64)>,
+    low_write: Option<u8>,
+    status: Option<u8>,
+    count: Option<u16>,
+    high_next: bool,
+}
+
+impl Default for Pit {
+    fn default() -> Self {
+        Self {
+            control: 0x34,
+            period: 65536,
+            origin: 0,
+            pending: None,
+            low_write: None,
+            status: None,
+            count: None,
+            high_next: false,
+        }
+    }
+}
+
+impl Pit {
+    pub(super) fn byte(&mut self, port: u16, value: Option<u8>, cycles: u64) -> Result<u8, Error> {
+        // One virtual 100 MHz cycle per machine step, independent of JIT speed.
+        let tick = (u128::from(cycles) * 1_193_182 / 100_000_000) as u64;
+        self.access(port, value, tick)
+    }
+
+    fn access(&mut self, port: u16, value: Option<u8>, tick: u64) -> Result<u8, Error> {
+        if let Some((start, period)) = self.pending {
+            if tick >= start {
+                self.origin = start;
+                self.period = period;
+                self.pending = None;
+            }
+        }
+        let remaining = if self.period == 0 {
+            0
+        } else {
+            self.period - (tick - self.origin) % self.period
+        };
+        match (port, value) {
+            (COMMAND, Some(control @ (0x34 | 0x3c))) => {
+                *self = Self {
+                    control,
+                    period: 0,
+                    ..Self::default()
+                };
+            }
+            (COMMAND, Some(cmd @ (0x00..=0x0f | 0xc2 | 0xd2 | 0xe2))) => {
+                if matches!(cmd, 0xc2 | 0xe2) {
+                    let out = u8::from(remaining != 1) << 7;
+                    let null = u8::from(self.pending.is_some() || self.period == 0) << 6;
+                    self.status.get_or_insert(out | null | self.control);
+                }
+                if cmd != 0xe2 && self.count.is_none() {
+                    self.count = Some(remaining as u16);
+                }
+            }
+            (DATA, Some(byte)) => {
+                if let Some(low) = self.low_write {
+                    let divisor = u16::from_le_bytes([low, byte]);
+                    let period = match divisor {
+                        0 => 65536,
+                        1 => return Err(Error::Port(DATA)),
+                        n => u64::from(n),
+                    };
+                    // A running rate generator finishes its current period.
+                    self.pending = Some((tick + remaining.max(1), period));
+                    self.low_write = None;
+                } else {
+                    self.low_write = Some(byte);
+                }
+            }
+            (DATA, None) => {
+                if let Some(status) = self.status.take() {
+                    return Ok(status);
+                }
+                let count = self.count.unwrap_or(remaining as u16);
+                let result = if self.high_next {
+                    self.count = None;
+                    (count >> 8) as u8
+                } else {
+                    count as u8
+                };
+                self.high_next = !self.high_next;
+                return Ok(result);
+            }
+            _ => return Err(Error::Port(port)),
+        }
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{events::Machine, io::Width};
+
+    impl Pit {
+        fn read(&mut self, tick: u64) -> u8 {
+            self.access(DATA, None, tick).unwrap()
+        }
+        fn command(&mut self, tick: u64, cmd: u8) {
+            self.access(COMMAND, Some(cmd), tick).unwrap();
+        }
+        fn load(&mut self, tick: u64, divisor: u16) {
+            for byte in divisor.to_le_bytes() {
+                self.access(DATA, Some(byte), tick).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn read_back_retains_unread_status_and_count_independently() {
+        let mut pit = Pit::default();
+        pit.command(65535, 0xc2);
+        pit.command(65536, 0xc2);
+        assert_eq!(pit.read(65536), 0x34);
+        pit.command(65537, 0xc2);
+        assert_eq!(pit.read(65537), 0xb4);
+        assert_eq!(pit.read(65537), 1);
+        pit.command(65538, 0xd2);
+        assert_eq!(pit.read(65538), 0);
+        pit.command(65539, 0);
+        assert_eq!(pit.read(65539), 0xfd);
+        assert_eq!(pit.read(70000), 0xff);
+    }
+
+    #[test]
+    fn mode_two_load_and_reload_obey_clock_boundaries() {
+        let mut pit = Pit::default();
+        pit.command(4, 0x34);
+        pit.load(5, 3);
+        pit.command(5, 0xe2);
+        assert_eq!(pit.read(6), 0xf4);
+        pit.load(7, 0);
+        for (tick, status, expected) in [
+            (7, 0xf4, 2u16),
+            (8, 0x74, 1),
+            (9, 0xb4, 0),
+            (10, 0xb4, 65535),
+        ] {
+            pit.command(tick, 0xc2);
+            assert_eq!(pit.read(tick), status);
+            assert_eq!(
+                u16::from_le_bytes([pit.read(tick), pit.read(tick)]),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_controls_and_io_permissions_leave_sample_intact() {
+        let mut m = Machine::default();
+        m.frame.gpr[0] = 0xabcdc2;
+        m.control.cpl = 3;
+        assert_eq!(m.port(COMMAND, Width::Byte, true), Err(Error::Privilege));
+        m.control.cpl = 0;
+        m.cycles = 100_000_000;
+        m.port(COMMAND, Width::Byte, true).unwrap();
+        for invalid in [0x35, 0x36, 0x74, 0xb4, 0xc4, 0xc6] {
+            m.frame.gpr[0] = 0xabcd00 | invalid;
+            assert_eq!(
+                m.port(COMMAND, Width::Byte, true),
+                Err(Error::Port(COMMAND))
+            );
+        }
+        assert_eq!(
+            m.port(COMMAND, Width::Byte, false),
+            Err(Error::Port(COMMAND))
+        );
+        for width in [Width::Word, Width::Dword] {
+            assert_eq!(m.port(DATA, width, false), Err(Error::Port(DATA)));
+        }
+        let mut other = Machine::default();
+        other.port(DATA, Width::Byte, false).unwrap();
+        assert_eq!(other.frame.gpr[0], 0);
+        let [lo, hi] = (0u16.wrapping_sub(1_193_182u32 as u16)).to_le_bytes();
+        for b in [0xb4, lo, hi] {
+            m.cycles += 100_000;
+            m.port(DATA, Width::Byte, false).unwrap();
+            assert_eq!(m.frame.gpr[0], 0xabcd00 | u64::from(b));
+        }
+    }
+}

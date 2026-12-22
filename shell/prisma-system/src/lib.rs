@@ -9,6 +9,7 @@ mod io;
 mod jit;
 pub mod linux;
 mod mmu;
+mod pit;
 mod scalar;
 mod scenario;
 mod serial;

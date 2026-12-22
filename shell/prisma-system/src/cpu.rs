@@ -432,7 +432,11 @@ impl Machine {
         if self.control.halted {
             return Err(Error::Control(Fault::Halted));
         }
-        match self.retire(translator) {
+        let result = self.retire(translator);
+        if result.is_ok() {
+            self.cycles = self.cycles.saturating_add(1);
+        }
+        match result {
             Err(Error::Divide) => self.raise(Event::DivideError),
             Err(Error::InvalidLdt(code)) => self.raise(Event::GeneralProtection(code)),
             Err(Error::AbsentLdt(code)) => self.raise(Event::SegmentNotPresent(code)),

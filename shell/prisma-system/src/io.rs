@@ -61,6 +61,8 @@ impl Machine {
         let value = write.then_some(a as u32 & width.mask());
         let data = if width == Width::Byte && super::serial::handles(port) {
             u32::from(self.serial.byte(port, value.map(|b| b as u8))?)
+        } else if width == Width::Byte && super::pit::handles(port) {
+            u32::from(self.pit.byte(port, value.map(|b| b as u8), self.cycles)?)
         } else {
             self.pci.access(port, width, value)?
         };

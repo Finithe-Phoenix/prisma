@@ -124,6 +124,8 @@ pub(super) struct Machine {
     pub(super) ram: Ram,
     pub(super) serial: super::serial::Serial,
     pub(super) pci: super::io::PciConfig,
+    pub(super) pit: super::pit::Pit,
+    pub(super) cycles: u64,
     pub(super) cache: super::jit::Cache,
     pub(super) decoded: super::scalar::DecodeCache,
     pub(super) shutdown: bool,
