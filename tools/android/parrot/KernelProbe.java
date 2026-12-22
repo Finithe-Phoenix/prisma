@@ -28,7 +28,8 @@ final class KernelProbe {
     private final boolean extended, withInit;
     private static final int BUSYBOX_SIZE = 2193272;
     private final Dialog panel;
-    private final TextView status, detail, note;
+    private final TextView status, detail, note, preview;
+    private String pendingPreview;
     private final Button action, longer, initButton;
     private volatile boolean cancelled;
     private boolean done;
@@ -74,6 +75,12 @@ final class KernelProbe {
                 : "La prueba puede tardar varios minutos. Puedes detenerla en cualquier momento.")
             : "Prueba breve del descompresor. El escritorio ARM64 se mantiene separado.",
             14, Studio.MUTED, false);
+        preview = ui.label(card, "", 13, Studio.MINT, false);
+        preview.setTypeface(android.graphics.Typeface.MONOSPACE);
+        preview.setTextDirection(View.TEXT_DIRECTION_LTR);
+        preview.setPadding(0, ui.dp(12), 0, 0);
+        preview.setMaxLines(9);
+        preview.setVisibility(View.GONE);
         ui.space(card, 18);
         LinearLayout controls = ui.group(false, 0);
         card.addView(controls);
@@ -127,12 +134,15 @@ final class KernelProbe {
     }
 
     // Called synchronously from the Rust worker between complete instructions.
-    private boolean progress(long steps, long pc, long jit, long bytes) {
+    private boolean progress(long steps, long pc, long jit, long bytes, String serial) {
         if (cancelled) return false;
+        if (serial != null) pendingPreview = serial;
         long now = SystemClock.elapsedRealtime();
         // Keep accessibility announcements stable while polling cancellation more often.
         if (steps != 0 && now - lastRefresh < 1600) return true;
         lastRefresh = now;
+        final String lines = pendingPreview;
+        pendingPreview = null;
         long seconds = (now - start) / 1000;
         String text = String.format(Locale.US,
             "%,d instrucciones   ·   %,d con JIT\nRIP 0x%x   ·   %d min %02d s",
@@ -142,6 +152,10 @@ final class KernelProbe {
             if (cancelled || done || !panel.isShowing()) return;
             status.setText(extended ? "Prueba extensa en curso" : "Ejecutando el kernel");
             detail.setText(text + sample);
+            if (lines != null && !lines.isEmpty()) {
+                preview.setText("COM1   /   Linux amd64\n" + lines);
+                preview.setVisibility(View.VISIBLE);
+            }
         });
         return !cancelled;
     }
@@ -191,6 +205,8 @@ final class KernelProbe {
             Window window = panel.getWindow();
             if (window != null) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             status.setText(report.contains("Prueba detenida") ? "Prueba detenida" : "Resultado del kernel");
+            preview.setVisibility(View.GONE);
+            preview.setText("");
             detail.setText(report);
             detail.setTextIsSelectable(true);
             action.setEnabled(true);

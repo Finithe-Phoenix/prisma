@@ -363,10 +363,19 @@ fn panic_line(tx: &[u8]) -> bool {
             }))
 }
 
+#[cfg(test)]
 fn trace(
-    mut m: Machine,
+    m: Machine,
     limit: usize,
     mut progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
+) -> Report {
+    trace_console(m, limit, |n, pc, jit, size, _| progress(n, pc, jit, size))
+}
+
+fn trace_console(
+    mut m: Machine,
+    limit: usize,
+    mut progress: impl FnMut(usize, u64, usize, usize, &[u8]) -> Result<bool>,
 ) -> Report {
     // The initrd changes the memory map and control flow. The reference
     // addresses below belong to a cold boot with no ramdisk.
@@ -387,7 +396,7 @@ fn trace(
             break Error::Limit;
         }
         if steps & (SHORT_RUN - 1) == 0 {
-            match progress(steps, m.rip, jit, output_check.size) {
+            match progress(steps, m.rip, jit, output_check.size, &m.serial.tx) {
                 Ok(true) => {}
                 Ok(false) => break Error::Cancelled,
                 Err(e) => break e,
@@ -709,6 +718,20 @@ fn trace(
                     let byte = m.frame.gpr[prisma_runtime::executor::gpr::RSI] as u8;
                     assert_eq!(m.frame.xmm(0), Some([byte; 16]));
                 }
+                3_188_615_855 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x43037a, 0xa1c2_b8f8_7440_a6f1, 3)
+                    );
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([0x66, 15, 0x12, 15]));
+                }
+                3_188_615_859 => {
+                    assert_eq!((m.rip, m.control.cpl), (0x43038c, 3));
+                    for (lane, reg) in [(1, prisma_runtime::executor::gpr::RDI), (2, RSI)] {
+                        let expected = m.load::<16>(m.frame.gpr[reg], 3).unwrap();
+                        assert_eq!(m.frame.xmm(lane), Some(expected));
+                    }
+                }
                 _ => {}
             }
         }
@@ -960,9 +983,9 @@ fn trace(
             break Error::Control(Fault::Halted);
         }
     };
-    let output = m
-        .ram
-        .region(entry - 512, 1 << 20)
+    let output = entry
+        .checked_sub(512)
+        .and_then(|base| m.ram.region(base, 1 << 20).ok())
         .map(|data| to_hex(sha256(data)))
         .unwrap_or_default();
     Report {
@@ -993,14 +1016,14 @@ fn trace(
 }
 
 pub fn diagnostic(image: &[u8]) -> String {
-    run(image, None, LIMIT, |_, _, _, _| Ok(true))
+    run(image, None, LIMIT, |_, _, _, _, _| Ok(true))
 }
 
 fn run(
     image: &[u8],
     busybox: Option<&[u8]>,
     limit: usize,
-    progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
+    progress: impl FnMut(usize, u64, usize, usize, &[u8]) -> Result<bool>,
 ) -> String {
     let mut m = match load(image) {
         Ok(m) => m,
@@ -1016,7 +1039,7 @@ fn run(
     } else {
         "Sin initrd ni disco. Arranque incompleto.".to_string()
     };
-    let r = trace(m, limit, progress);
+    let r = trace_console(m, limit, progress);
     let reason = match r.reason {
         Error::Control(Fault::Halted) => r.context.halt_summary(),
         Error::GuestPanic => "Pánico del kernel invitado · ver COM1".into(),
@@ -1502,6 +1525,52 @@ mod tests {
         assert!(check.digest.is_empty());
     }
 }
+// A bounded plain-text view. The diagnostic report retains the original COM1 bytes.
+#[cfg(any(target_os = "android", test))]
+fn serial_preview(tx: &[u8]) -> String {
+    let tail = &tx[tx.len().saturating_sub(1024)..];
+    let mut lines = Vec::with_capacity(4);
+    for raw in tail.rsplit(|&b| b == b'\n') {
+        let line: String = String::from_utf8_lossy(raw)
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            })
+            .take(92)
+            .collect();
+        if !line.trim().is_empty() {
+            lines.push(line);
+            if lines.len() == 4 {
+                break;
+            }
+        }
+    }
+    lines.reverse();
+    lines.join("\n")
+}
+
+#[cfg(test)]
+#[test]
+fn live_com1_preview_is_bounded_and_does_not_consume_the_report() {
+    let bytes = b"old\n1\r\n2\n\n3\r\n4\x1b\x00";
+    assert_eq!(serial_preview(bytes), "1\n2\n3\n4");
+    assert_eq!(serial_preview(&[b'X'; 4096]), "X".repeat(92));
+    assert_eq!(serial_preview(b"\r\n"), "");
+    assert_eq!(serial_preview(b"\xffX"), "\u{fffd}X");
+    let mut m = Machine::new(4096);
+    m.serial.tx.extend_from_slice(bytes);
+    let mut called = false;
+    let r = trace_console(m, 1, |_, _, _, _, tx| {
+        assert_eq!(tx, bytes);
+        called = true;
+        Ok(false)
+    });
+    assert!(called);
+    assert_eq!(r.reason, Error::Cancelled);
+    assert_eq!(r.serial.as_bytes(), bytes);
+    assert!(r.output.is_empty());
+}
+
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
@@ -1533,17 +1602,34 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
             };
             Some(binary)
         };
-        run(&bytes, binary.as_deref(), limit, |steps, pc, jit, size| {
-            let args = [
-                JValue::Long(steps as i64),
-                JValue::Long(pc as i64),
-                JValue::Long(jit as i64),
-                JValue::Long(size as i64),
-            ];
-            env.call_method(&host, "progress", "(JJJJ)Z", &args)
-                .and_then(|v| v.z())
-                .map_err(|_| Error::Execution)
-        })
+        let mut last_len = 0;
+        run(
+            &bytes,
+            binary.as_deref(),
+            limit,
+            |steps, pc, jit, size, tx| {
+                let preview = if extended != 0 && tx.len() != last_len {
+                    last_len = tx.len();
+                    let text = env
+                        .new_string(serial_preview(tx))
+                        .map_err(|_| Error::Execution)?;
+                    jni::objects::JObject::from(text)
+                } else {
+                    jni::objects::JObject::null()
+                };
+                let preview = env.auto_local(preview);
+                let args = [
+                    JValue::Long(steps as i64),
+                    JValue::Long(pc as i64),
+                    JValue::Long(jit as i64),
+                    JValue::Long(size as i64),
+                    JValue::Object(&preview),
+                ];
+                env.call_method(&host, "progress", "(JJJJLjava/lang/String;)Z", &args)
+                    .and_then(|v| v.z())
+                    .map_err(|_| Error::Execution)
+            },
+        )
     }))
     .unwrap_or_else(|_| "Fallo en la prueba de kernel".into());
     if env.exception_check().unwrap_or(true) {
