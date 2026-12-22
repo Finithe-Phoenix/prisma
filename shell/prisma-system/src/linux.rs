@@ -143,16 +143,143 @@ struct Report {
     serial: String,
     dropped: usize,
     output: String,
+    check: OutputCheck,
 }
 
-fn trace(mut m: Machine) -> Report {
-    #[cfg(test)]
-    let limit = std::env::var("PRISMA_LAB_STEPS")
-        .ok()
-        .map(|s| s.parse::<usize>().unwrap().clamp(SHORT_RUN, 1 << 30))
-        .unwrap_or(SHORT_RUN);
-    #[cfg(not(test))]
-    let limit = LIMIT;
+#[cfg(any(test, target_os = "android"))]
+const EXTENDED: usize = u32::MAX as usize;
+const OUTPUT: [(usize, u64); 5] = [
+    (4 << 20, 0xcccc_cccc_cccc_cccc),
+    (8 << 20, 0x1000_e9a8_fbff_ff44),
+    (16 << 20, 0x9090_9090_9090_9090),
+    (32 << 20, 0x545f_4859_5045_5256),
+    (64_253_108, 0xe78a_f183_008b_f183),
+];
+
+#[cfg(test)]
+const REFERENCE: [&str; 5] = [
+    "4d7e8b12fdb16ccc0a2e5712ea49be2dccfa3777cd015cc1490f64145aae0324",
+    "00489b228bd39b52fb9251b85c2b2e94528a55e8524d9592eb23d30a28277d1a",
+    "5ff6e0cbdcc9fac03ab7ffd731b908e755b3ee1cc85a105f7b64a99e5cb6a630",
+    "add5a4a780356b0daacbab142cde9f54977742276007c50e5b407f4cd78ed785",
+    "4fbc0697232f48926dc155fcb5edc6692fd23afc8ec3f6f5b214d17be5eaeb4d",
+];
+
+// Read-only evidence for this identity-mapped, non-randomized lab image.
+// The guest chooses where to jump. The probe never changes RIP.
+#[derive(Debug)]
+struct EntrySample {
+    address: u64,
+    first: [u8; 16],
+    retired_at: Option<usize>,
+}
+
+impl EntrySample {
+    fn from_elf(elf: &[u8]) -> Option<Self> {
+        fn field<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+            bytes.get(at..)?.get(..N)?.try_into().ok()
+        }
+        if elf.get(..7)? != b"\x7fELF\x02\x01\x01" || u16::from_le_bytes(field(elf, 18)?) != 62 {
+            return None;
+        }
+        let address = u64::from_le_bytes(field(elf, 24)?);
+        let table = usize::try_from(u64::from_le_bytes(field(elf, 32)?)).ok()?;
+        let stride = usize::from(u16::from_le_bytes(field(elf, 54)?));
+        let count = usize::from(u16::from_le_bytes(field(elf, 56)?));
+        if stride != 56 || count > 128 {
+            return None;
+        }
+        let headers = elf.get(table..)?.get(..stride * count)?;
+        for h in headers.chunks_exact(stride) {
+            if u32::from_le_bytes(field(h, 0)?) != 1 {
+                continue;
+            }
+            let offset = u64::from_le_bytes(field(h, 8)?);
+            let physical = u64::from_le_bytes(field(h, 24)?);
+            let filesz = u64::from_le_bytes(field(h, 32)?);
+            let Some(delta) = address.checked_sub(physical) else {
+                continue;
+            };
+            if delta.checked_add(16)? > filesz {
+                continue;
+            }
+            if offset.checked_add(filesz)? > elf.len() as u64 {
+                return None;
+            }
+            let start = usize::try_from(offset.checked_add(delta)?).ok()?;
+            return Some(Self {
+                address,
+                first: field(elf, start)?,
+                retired_at: None,
+            });
+        }
+        None
+    }
+
+    fn retired(&mut self, m: &Machine, pc: u64, steps: usize) {
+        if self.retired_at.is_none() && pc == self.address && m.ram.read(pc) == Ok(self.first) {
+            self.retired_at = Some(steps);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct OutputCheck {
+    entry: Option<EntrySample>,
+    samples: usize,
+    at: usize,
+    size: usize,
+    digest: String,
+}
+
+impl OutputCheck {
+    // A matching suffix triggers a measurement. It does not prove correctness.
+    fn observe(&mut self, m: &Machine, base: u64, steps: usize) -> Result<()> {
+        #[cfg(test)]
+        if steps & ((1 << 26) - 1) == 0 {
+            println!(
+                "ELF progress steps={steps} rip={:#x} samples={}",
+                m.rip, self.samples
+            );
+        }
+        let Some(&(len, tail)) = OUTPUT.get(self.samples) else {
+            return Ok(());
+        };
+        let bytes = m.ram.region(base, len)?;
+        if bytes[len - 8..] != tail.to_be_bytes() {
+            return Ok(());
+        }
+        self.digest = to_hex(sha256(bytes));
+        self.size = len;
+        self.at = steps;
+        #[cfg(test)]
+        {
+            assert_eq!(
+                self.digest, REFERENCE[self.samples],
+                "ELF bytes={len} steps={steps}"
+            );
+            println!(
+                "ELF verified steps={steps} bytes={len} sha256={}",
+                self.digest
+            );
+        }
+
+        self.samples += 1;
+        if self.samples == OUTPUT.len() {
+            self.entry = EntrySample::from_elf(bytes);
+            #[cfg(test)]
+            assert_eq!(self.entry.as_ref().map(|e| e.address), Some(0x3adeec0));
+        }
+        Ok(())
+    }
+}
+
+fn trace(
+    mut m: Machine,
+    limit: usize,
+    mut progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
+) -> Report {
+    let mut output_check = OutputCheck::default();
     let mut t = Translator::for_dispatch();
     let entry = m.rip;
     let mut last = entry;
@@ -164,10 +291,24 @@ fn trace(mut m: Machine) -> Report {
         if steps >= limit {
             break Error::Limit;
         }
+        if steps & (SHORT_RUN - 1) == 0 {
+            match progress(steps, m.rip, jit, output_check.size) {
+                Ok(true) => {}
+                Ok(false) => break Error::Cancelled,
+                Err(e) => break e,
+            }
+        }
         let pc = m.rip;
         match m.step(&mut t) {
-            Ok(Step::Translated) => jit += 1,
-            Ok(_) => {}
+            Ok(Step::Exception(_)) => {}
+            Ok(step) => {
+                if step == Step::Translated {
+                    jit += 1;
+                }
+                if let Some(entry) = &mut output_check.entry {
+                    entry.retired(&m, pc, steps + 1);
+                }
+            }
             Err(e) => break e,
         }
         // Compare paths with the test-only scalar run, including all GPRs.
@@ -201,6 +342,11 @@ fn trace(mut m: Machine) -> Report {
                 "696036e519a75bc0a2cdcccbe966a87cde452dfb58e661e908ecd8adc8d9cc7e"
             );
         }
+        if steps > LIMIT && steps & 1023 == 0 {
+            if let Err(e) = output_check.observe(&m, entry - 512, steps) {
+                break e;
+            }
+        }
         last = pc;
     };
     let output = m
@@ -209,6 +355,7 @@ fn trace(mut m: Machine) -> Report {
         .map(|data| to_hex(sha256(data)))
         .unwrap_or_default();
     Report {
+        check: output_check,
         output,
         path,
         moved,
@@ -227,18 +374,65 @@ fn trace(mut m: Machine) -> Report {
 }
 
 pub fn diagnostic(image: &[u8]) -> String {
+    run(image, LIMIT, |_, _, _, _| Ok(true))
+}
+
+fn run(
+    image: &[u8],
+    limit: usize,
+    progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
+) -> String {
     let m = match load(image) {
         Ok(m) => m,
         Err(e) => return format!("Kernel rechazado · {e:?}"),
     };
-    let r = trace(m);
+    let r = trace(m, limit, progress);
     let reason = match r.reason {
-        Error::Unsupported => "Instrucción pendiente".to_string(),
-        Error::Limit if r.steps >= LIMIT => "Límite de instrucciones".to_string(),
+        Error::Cancelled => "Prueba detenida".into(),
+        Error::Unsupported => "Instrucción pendiente".into(),
+        Error::Limit if r.steps >= limit => "Límite de instrucciones".into(),
         Error::Port(port) => format!("Puerto pendiente {port:#x}"),
         other => format!("{other:?}"),
     };
-    format!("Parrot 7.5 · amd64 · kernel 7.2.11\nEntrada directa {:#x} · 96 MiB\nInstrucciones {} · JIT {} · aciertos {}\nIR reutilizado {} · Primer salto fuera {:#x}\nTraza {:016x}\nÚltima {:#x}\nDetenido en {:#x} · {:02x?} · {}\nSHA-256 de 1 MiB en 0x1000000\n{}\nSin initrd ni disco. Arranque incompleto.\nCOM1 · {} bytes omitidos\n{}",r.entry,r.steps,r.jit,r.hits,r.decoded,r.moved.unwrap_or_default(),r.path,r.last,r.pc,r.op,reason,r.output,r.dropped,r.serial)
+    let jump = match r.check.entry {
+        None => String::new(),
+        Some(e) => match e.retired_at {
+            Some(n) => format!("Entrada ELF {:#x} ejecutada en el paso {n}\n", e.address),
+            None => format!("Entrada ELF {:#x} pendiente\n", e.address),
+        },
+    };
+    let (name, digest) = if r.check.size == 0 {
+        ("1 MiB en 0x1000000".to_owned(), r.output)
+    } else {
+        (
+            format!("{} bytes en el paso {}", r.check.size, r.check.at),
+            r.check.digest,
+        )
+    };
+    format!(
+        "Parrot 7.5 · amd64 · kernel 7.2.11\n\
+         Entrada directa {:#x} · 96 MiB\n\
+         Instrucciones {} · JIT {} · aciertos {}\n\
+         IR reutilizado {} · Primer salto fuera {:#x}\n\
+         Traza {:016x}\nÚltima {:#x}\n\
+         Detenido en {:#x} · {:02x?} · {}\n\
+         SHA-256 de {name}\n{digest}\n\
+         {jump}Sin initrd ni disco. Arranque incompleto.\n\
+         COM1 · {} bytes omitidos\n{}",
+        r.entry,
+        r.steps,
+        r.jit,
+        r.hits,
+        r.decoded,
+        r.moved.unwrap_or_default(),
+        r.path,
+        r.last,
+        r.pc,
+        r.op,
+        reason,
+        r.dropped,
+        r.serial
+    )
 }
 
 #[cfg(test)]
@@ -273,14 +467,25 @@ mod tests {
         );
         assert_eq!(m.ram.read::<1>(PARAMS + 0x1e8).unwrap(), [3]);
         m.interpret_only = true;
-        let r = trace(m);
-        println!("HOST IR {r:?}");
-        assert!(r.steps >= SHORT_RUN, "{r:?}");
-        if std::env::var("PRISMA_LAB_STEPS")
+        let limit = std::env::var("PRISMA_LAB_STEPS")
             .ok()
-            .is_some_and(|s| s.parse::<usize>().unwrap() >= LIMIT)
-        {
-            assert!(r.steps >= LIMIT, "{r:?}");
+            .map(|v| v.parse::<usize>().unwrap().clamp(SHORT_RUN, EXTENDED))
+            .unwrap_or(SHORT_RUN);
+        let mut ticks = 0;
+        let r = trace(m, limit, |n, _, _, _| {
+            assert_eq!(n, ticks << 20);
+            ticks += 1;
+            Ok(true)
+        });
+        println!("HOST IR {r:?}");
+        assert!(r.steps >= limit.min(LIMIT), "{r:?}");
+        assert!(ticks > 0);
+        if limit >= 134_217_728 {
+            assert!(r.check.samples >= 2, "{r:?}");
+        }
+        if limit >= 983_902_208 {
+            assert_eq!(r.check.samples, OUTPUT.len(), "{r:?}");
+            assert_eq!(r.check.digest, REFERENCE[4]);
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
@@ -294,24 +499,108 @@ mod tests {
             assert!(layout(&b).is_err(), "field {index:x}");
         }
     }
+
+    #[test]
+    fn elf_entry_requires_a_backed_load_segment_and_matching_bytes() {
+        let mut b = [0; 160];
+        b[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        b[18] = 62;
+        b[24..32].copy_from_slice(&0x1008u64.to_le_bytes());
+        b[32] = 64;
+        b[54] = 56;
+        b[56] = 1;
+        b[64] = 1;
+        b[72] = 128;
+        b[88..96].copy_from_slice(&0x1000u64.to_le_bytes());
+        b[96] = 32;
+        b[136..152].fill(0x90);
+        let mut entry = EntrySample::from_elf(&b).unwrap();
+        assert_eq!(entry.address, 0x1008);
+        let mut m = Machine::new(8192);
+        entry.retired(&m, 0x1008, 1);
+        m.ram.write(0x1008, &[0x90; 16]).unwrap();
+        entry.retired(&m, 0x1009, 2);
+        assert_eq!(entry.retired_at, None);
+        entry.retired(&m, 0x1008, 3);
+        entry.retired(&m, 0x1008, 4);
+        assert_eq!(entry.retired_at, Some(3));
+        for n in 0..160 {
+            assert!(EntrySample::from_elf(&b[..n]).is_none());
+        }
+        for i in [0, 4, 5, 18, 32, 54, 56, 64, 72, 88, 96] {
+            let mut bad = b;
+            bad[i..i + 8].fill(0xff);
+            assert!(EntrySample::from_elf(&bad).is_none(), "{i}");
+        }
+    }
+
+    #[test]
+    fn cancellation_precedes_the_first_instruction() {
+        let mut m = Machine::try_new(2 << 20).unwrap();
+        m.rip = 0x1200;
+        let mut calls = 0;
+        let r = trace(m, EXTENDED, |n, pc, jit, size| {
+            calls += 1;
+            assert_eq!((n, pc, jit, size), (0, 0x1200, 0, 0));
+            Ok(false)
+        });
+        assert_eq!(
+            (calls, r.steps, r.pc, r.reason),
+            (1, 0, 0x1200, Error::Cancelled)
+        );
+    }
+
+    #[test]
+    fn callback_error_is_distinct_from_cancellation() {
+        let mut m = Machine::try_new(2 << 20).unwrap();
+        m.rip = 0x1200;
+        let r = trace(m, EXTENDED, |_, _, _, _| Err(Error::Execution));
+        assert_eq!((r.steps, r.reason), (0, Error::Execution));
+    }
+
+    #[test]
+    fn output_probe_checks_bounds_and_waits_for_unwritten_tail() {
+        let m = Machine::try_new(4 << 20).unwrap();
+        let mut check = OutputCheck::default();
+        assert_eq!(check.observe(&m, 1, LIMIT), Err(Error::Address));
+        check.observe(&m, 0, LIMIT).unwrap();
+        assert_eq!(check.samples, 0);
+        assert!(check.digest.is_empty());
+    }
 }
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
-    env: jni::JNIEnv<'_>,
-    _: jni::objects::JClass<'_>,
+    mut env: jni::JNIEnv<'_>,
+    host: jni::objects::JObject<'_>,
     image: jni::objects::JByteArray<'_>,
+    extended: jni::sys::jboolean,
 ) -> jni::sys::jstring {
+    use jni::objects::JValue;
     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if env.get_array_length(&image).ok() != Some(LENGTH as i32) {
             return "Kernel rechazado · tamaño".to_string();
         }
-        env.convert_byte_array(&image).map_or_else(
-            |_| "Fallo al leer el kernel".into(),
-            |bytes| diagnostic(&bytes),
-        )
+        let Ok(bytes) = env.convert_byte_array(&image) else {
+            return "Fallo al leer el kernel".into();
+        };
+        let limit = if extended == 0 { LIMIT } else { EXTENDED };
+        run(&bytes, limit, |steps, pc, jit, size| {
+            let args = [
+                JValue::Long(steps as i64),
+                JValue::Long(pc as i64),
+                JValue::Long(jit as i64),
+                JValue::Long(size as i64),
+            ];
+            env.call_method(&host, "progress", "(JJJJ)Z", &args)
+                .and_then(|v| v.z())
+                .map_err(|_| Error::Execution)
+        })
     }))
     .unwrap_or_else(|_| "Fallo en la prueba de kernel".into());
+    if env.exception_check().unwrap_or(true) {
+        return std::ptr::null_mut();
+    }
     env.new_string(report)
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }

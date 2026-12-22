@@ -117,7 +117,7 @@ public final class LinuxActivity extends Activity {
         if(KernelProbe.available(this)){
             ui.space(head,8);
             Button kernel=ui.button(head,"Kernel amd64",false,()->{});
-            kernel.setOnClickListener(v->KernelProbe.start(this,kernel));
+            kernel.setOnClickListener(v->showKernel(kernel,false));
         }
         probe.setOnClickListener(v->CpuProbe.start(this,probe));
         ui.space(head,12);
@@ -436,6 +436,21 @@ public final class LinuxActivity extends Activity {
             });
         }
     }
+    private KernelProbe kernelProbe;
+
+    void showKernel(Button launch, boolean extended) {
+        kernelProbe = new KernelProbe(this, launch, extended);
+        kernelProbe.start();
+    }
+
+    @Override protected void onStop() {
+        if (kernelProbe != null) {
+            kernelProbe.cancel();
+            kernelProbe = null;
+        }
+        super.onStop();
+    }
+
     @Override public void onDestroy() {
         stop();
         worker.shutdown();
