@@ -2,14 +2,14 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.58-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.59-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
 primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
-la calibración. El kernel ejecutó FNINIT y FXSAVE y superó la prueba
-de INT3. Retomar LFENCE en 0xffffffff81001d51. El código en ejecución
-es distinto de los NOP de la imagen original. Consultar la matriz y
-las pruebas del perfil de CPU antes de habilitar nuevas capacidades.
+la calibración. Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE, y llegó
+al montaje inicial de rootfs sobre nullfs. Retomar SHRD en
+0xffffffff813ee115. La cobertura del perfil SSE/SSE2 es parcial.
+Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.
 Linux anunció SLUB, el aislamiento de tablas, ftrace y RCU. Pasó la
 consulta del i8254 por los puertos 0x43 y 0x40. Linux leyó las máscaras

@@ -1048,3 +1048,56 @@ en 0xffffffff83ae3b74. El diagnóstico registra la primera entrega de #BP y
 el primer IRETQ posterior. Para atribuir el retorno a esa trampa hay que
 comprobar el destino porque puede llegar otra interrupción intermedia.
 La máquina no escribe la constante de prueba ni modifica el flujo de Linux.
+
+### Barreras y primer conjunto XMM en la CPU de sistema · 0.59
+
+En el perfil de diagnóstico se habilitan los bits 25 y 26 de CPUID.01H:EDX
+para ejecutar las barreras y las operaciones SSE y SSE2 implementadas.
+El soporte es parcial. El perfil solo admite la imagen verificada y
+detiene la ejecución al encontrar instrucciones sin implementar. No se
+anuncian XSAVE, AVX ni AVX2. Se conservan en pruebas los perfiles
+anteriores de 0.57 y 0.58, con las mismas huellas hasta sus últimas
+instrucciones de referencia.
+
+| x86 | CPUID | Intérprete x86-64 | JIT ARM64 y referencia en ARM64 |
+| --- | --- | --- | --- |
+| LFENCE | SSE2 | LFENCE | DSB SY seguido de ISB |
+| MFENCE | SSE2 | MFENCE | DMB ISH |
+| SFENCE | SSE | SFENCE | DMB ISHST |
+
+El decodificador comparte la representación Op::Fence con el traductor.
+Las tres instrucciones ignoran los tres bits bajos del ModR/M en la forma
+de registro. Las formas de memoria pasan por la MMU. El emisor de LFENCE
+serializa la ejecución además de ordenar los accesos. Se verifica el
+código ARM64 de las traducciones y se comprueba que una barrera sustituya
+un NOP en caché, cambie de tipo y deje de ejecutarse al revocar el permiso
+de la página. Las pruebas comprueban IF, registros, CPL y el límite
+de captura de tres bytes.
+
+Las formas de registro admitidas de MOVAPS, MOVUPS, MOVDQA, MOVDQU,
+XORPS, PXOR y PADDD usan el JIT y el estado XMM de la vCPU. Los
+operandos en memoria usan el intérprete y la traducción de páginas del
+invitado. La prueba de referencia de PXOR y PADDD compara 512 resultados
+contra SSE2 nativo. CR0.EM y CR4.OSFXSR controlan #UD. CR0.TS controla
+#NM. Se vuelven a revisar en cada uso de la caché de instrucciones.
+LDMXCSR y STMXCSR comparten el estado de FXSAVE y FXRSTOR. La carga
+comprueba la máscara antes de cambiar el registro. Se prueba #GP para
+bits reservados y direcciones desalineadas donde se exige alineación.
+La aritmética de punto flotante SSE y la cobertura general siguen pendientes.
+
+#### Prefijo DS en actualizaciones de memoria
+
+En el ELF de referencia, 0xffffffff81348231 contiene F0 4C 0F AB 28.
+En la ejecución con una vCPU el primer byte cambia a 3E. El operando
+sigue siendo un bit de memoria con índice en R13. El motor revalida los
+bytes de la instrucción y ejecuta BTS sin LOCK. El cálculo de la
+dirección relativa a RIP incluye el prefijo y conserva la extensión REX.
+Las pruebas verifican los dos órdenes con 66, el fallo de escritura
+antes de cambiar los datos o las banderas y el reintento tras el fallo.
+El modelo sigue limitado a una sola vCPU.
+
+Referencias de [LFENCE](https://www.felixcloutier.com/x86/lfence),
+[MFENCE](https://www.felixcloutier.com/x86/mfence),
+[SFENCE](https://www.felixcloutier.com/x86/sfence),
+[LDMXCSR](https://www.felixcloutier.com/x86/ldmxcsr) y
+[STMXCSR](https://www.felixcloutier.com/x86/stmxcsr).

@@ -1,5 +1,12 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-001 · Barreras y VFS en la SM-X910 · 22 de diciembre de 2026
+
+La [prueba de 0.59](HANDOFF/CPU-SM-X910.md) ejecutó el LFENCE instalado
+por Linux y el BTS con prefijo DS. El último mensaje de COM1 registra
+el montaje de rootfs sobre nullfs. El siguiente paso es SHRD en
+0xffffffff813ee115. Conservar la verificación de los perfiles anteriores.
+
 ## F3-SYS-001 · FPU e INT3 en la SM-X910 · 22 de diciembre de 2026
 
 La [prueba de 0.58](HANDOFF/CPU-SM-X910.md) superó el bucle de espera.

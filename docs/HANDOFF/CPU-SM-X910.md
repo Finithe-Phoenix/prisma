@@ -4,6 +4,69 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux monta su raíz inicial sobre nullfs · APK 0.59-lab
+
+En **Kernel amd64** y **Prueba extensa** se comprobó el primer LFENCE.
+Linux registró la inicialización de AppArmor y terminó con el mensaje
+`VFS: Finished mounting rootfs on nullfs`. Es el montaje inicial del
+kernel. Falta cargar el initramfs y montar la distribución desde el disco.
+Todavía no se puede abrir una terminal ni el escritorio amd64.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos | 1 264 963 248 |
+| Huella de RIP y registros generales | `4ef4e615deef622a` |
+| JIT ARM64 | 543 310 770 instrucciones y 543 045 950 aciertos |
+| Reutilizaciones de IR | 1 144 206 634 |
+| IRQ0 | 257, primer retorno verificado en 1 179 603 260 |
+| INT3 y retorno a 0xffffffff83ae39da | Pasos 1 183 143 228 y 1 183 143 682 |
+| Barreras | 126, primera LFENCE en 0xffffffff81001d51 |
+| Última instrucción completada | 0xffffffff813ee110 |
+| RIP pendiente | 0xffffffff813ee115 · SHRD RAX, RDX, 32 |
+| SHA-256 del APK instalado | `ba054df337fa979264bddf9396acc03f9eb0acd8963d5ec737aa66238c590a97` |
+| SHA-256 del informe | `d34a7e4d5877b1a566114c7f5effa976d171e2d84b2d05bd3918fbb8a8501d50` |
+
+### Cambios de código durante el arranque
+
+La [CPU Rust](../rfc/0024-system-cpu-probe.md) ejecutó el LFENCE
+instalado por Linux sobre los NOP del ELF. En el primer ensayo
+`sys001iSseB` llegó a 1 241 570 662 pasos y 55 barreras. En
+0xffffffff81348231 se leyó 3E 4C 0F AB 28 en lugar de F0 4C 0F AB 28.
+Se agregó la forma de BTS con prefijo DS y una prueba del reintento
+tras fallo de página. Se conserva el control de la huella anterior al BTS.
+
+El siguiente límite se identificó comparando los cuatro bytes mostrados
+por la aplicación con la instrucción completa del ELF, 48 0F AC D0 20.
+La misma secuencia aparece en 0xffffffff813ee13a. Verificar ambos sitios,
+las banderas y la variante que toma el desplazamiento de CL. Referencias
+de [SHRD](https://www.felixcloutier.com/x86/shrd) y
+[SHLD](https://www.felixcloutier.com/x86/shld).
+
+### Validación de 0.59
+
+Los tres informes extensos de la SM-X910 coinciden en SHA-256.
+El intérprete de WSL coincide en pasos, huella, IRQ, FPU, INT3, barreras,
+parada y los 7 195 caracteres de COM1. También se cotejaron las tres
+pruebas cortas, los tres controles de CPU, el APK instalado, el kernel
+privado y el marcador de datos ARM64. En WSL se reprodujeron los perfiles
+de CPU de 0.57 y 0.58. Las tres pruebas con imagen privada se excluyen
+del binario auxiliar de la tableta.
+
+Pasaron 225 pruebas de sistema en WSL y 216 en ARM64. La comparación con
+SSE2 nativo cubrió 512 casos. El soporte SSE/SSE2 sigue siendo parcial.
+Las pruebas de XMM y MXCSR usan secuencias aisladas. El ensamblador del
+NDK confirmó las cuatro palabras ARM64 en `sys001baEncoding`.
+Pasaron 150 pruebas del backend y dos de integración, 308 del decodificador
+y cinco de integración, formato, Clippy en ambos destinos, ASan con
+detección de fugas, 22 pruebas locales de Android y 1 188 de CTest.
+
+Se conservaron tres salidas 101. En `sys001iSseA` faltaba Debug en Profile.
+En `sys001baclippy` se corrigió el formato de un identificador de Rust en
+la documentación y en `sys001baBclippy` se sustituyó chunks_exact por
+as_chunks. Pasaron `sys001baCtest`, `sys001baCclippy`, `sys001iEntryBA`
+y `fluidSys001ba`. Los registros locales corresponden a `sys001ba*` y
+las capturas a `sys001ba_ex-done.png` y `sys001ba_ex-tail.png`.
+
 ## Parrot inicializa la FPU y ejecuta INT3 · APK 0.58-lab
 
 En **Kernel amd64** y **Prueba extensa**, el kernel 7.2.11 de Parrot
@@ -1500,7 +1563,11 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | FXSAVE y FXRSTOR | Decodificador de memoria, MMU y vCPU | Áreas de 512 bytes, cruce de páginas, etiquetas, XMM, MXCSR | `x87_context_roundtrip_keeps_logical_stack_physical_tags_xmm_and_software_bytes` |
 | FWAIT, FNCLEX, FLDCW, FNSTCW, FNSTSW y CLTS | Control x87 | #NM, #MF, enmascaramiento, CPL y reinicio | `x87_stack_overflow_masked_and_pending_unmasked_fault` y 0.58 |
 | INT3 | Vector 3 de IDT | Puerta de trampa e interrupción, #GP y #NP | `int3_user_gate_checks_dpl_and_presence_before_committing_rip` y 0.58 |
-| PXOR, VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
+| LFENCE, MFENCE y SFENCE | IR y barreras ARM64 | ModR/M, reemplazo de código y permisos | `fence_aliases_serialize_and_translate_to_the_correct_arm_barriers` y 0.59 |
+| MOVAPS, MOVUPS, MOVDQA, MOVDQU, XORPS, PXOR y PADDD | Registros XMM y MMU | Fallos precisos, alias y cruces de página | `compare_xmm_integer_lanes_against_native_sse2` y `xmm_memory_fault_is_atomic_and_retry_revalidates_the_second_page` |
+| LDMXCSR y STMXCSR | Control de la FPU | Máscara y alineación | `mxcsr_roundtrips_without_16byte_alignment_and_rejects_reserved_bits` |
+| BTS con DS | Actualización de memoria | REX e invalidación del código parcheado | `kernel_lock_to_ds_patch_keeps_the_rex_index_and_invalidates_cached_bytes` y 0.59 |
+| VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

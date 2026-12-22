@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.58 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.59 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -29,8 +29,8 @@ Linux leyó el reloj CMOS de laboratorio y anunció jiffies.
 Linux activó ttyS0 y desactivó earlyser0. Continuó en modo PIC.
 La corrección de POP RSP resolvió el pánico al atender la interrupción.
 El kernel completó la calibración, inicializó la FPU y usó FXSAVE.
-En 0.58 el manejador de INT3 devolvió el control a 0xffffffff83ae39da.
-El siguiente límite fue LFENCE en 0xffffffff81001d51 tras 1 223 262 548 pasos.
+Pasó INT3 y ejecutó 126 barreras. VFS montó rootfs sobre nullfs.
+El siguiente límite fue SHRD en 0xffffffff813ee115 tras 1 264 963 248 pasos.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.58](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.59](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -10,7 +10,8 @@ GS. El kernel principal activó `earlyser0` y escribió por COM1.
 Linux anunció SLUB, el aislamiento de tablas de páginas, ftrace y RCU.
 Superó la consulta de máscaras del 8259A y leyó el reloj CMOS.
 Linux activó ttyS0, recibió IRQ0 en modo PIC y completó la calibración.
-Linux ejecutó FNINIT, FXSAVE y la prueba de INT3. Sigue LFENCE en F3-SYS-001.
+Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE. VFS registró el montaje
+inicial de rootfs sobre nullfs. Sigue SHRD en F3-SYS-001.
 Faltan la terminal interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -110,8 +111,12 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [x] Entregar INT3 al vector 3 de Linux y comprobar el destino de IRETQ.
 - [ ] Completar la aritmética x87 y las excepciones aún pendientes.
   Verificar FXRSTOR durante un cambio de contexto real de Linux.
-- [ ] Ejecutar las barreras de memoria del perfil SSE/SSE2 con el motor
-  Rust. Comprobar coherencia con CPUID y el código modificado por Linux.
+- [x] Ejecutar las barreras SSE/SSE2 en Rust y verificar el LFENCE
+  instalado por Linux, con pruebas de invalidación y perfiles de CPUID.
+- [ ] Completar SSE/SSE2, incluidos los cálculos de punto flotante.
+  Mantener la indicación de cobertura parcial mientras falten operaciones.
+- [ ] Ejecutar los desplazamientos dobles, comprobar los indicadores
+  y superar SHRD en 0xffffffff813ee115 en el kernel de la tableta.
 - [ ] Ampliar el modelo de estado con registros de control y de segmento,
   MSR, tablas de descriptores, niveles de privilegio, cambios de modo,
   interrupciones, excepciones precisas y retorno al contexto interrumpido.
