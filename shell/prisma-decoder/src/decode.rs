@@ -521,9 +521,14 @@ pub fn decode_one_at(
         tables::OneByteOpcode::IntImm8 => {
             decode_int_imm8(&prefixes, opcode, bytes, cursor, &mut stmts)?
         }
-        tables::OneByteOpcode::Group3 => {
-            decode_group3(&prefixes, opcode, bytes, cursor, &mut stmts)?
-        }
+        tables::OneByteOpcode::Group3 => decode_group3(
+            &prefixes,
+            opcode,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::Group4 => decode_group4(&prefixes, bytes, cursor, &mut stmts)?,
         tables::OneByteOpcode::Group5 => {
             decode_group5(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
@@ -4449,6 +4454,7 @@ fn decode_group3(
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let size = if opcode == 0xF6 {
@@ -4458,11 +4464,12 @@ fn decode_group3(
     };
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
     let all_ones = size.mask();
+    let modrm_bytes = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+    let after_operand = opcode_guest_pc.wrapping_add(1 + modrm_bytes as u64);
 
     match modrm.reg {
         // test r/m, imm: flags = dst & imm
         0 => {
-            let modrm_bytes = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
             let imm_offset = cursor + 1 + modrm_bytes;
             let imm_bytes = if opcode == 0xF6 {
                 1
@@ -4489,8 +4496,14 @@ fn decode_group3(
                 ));
                 r
             } else {
-                let (addr_ref, used) =
-                    emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+                let (addr_ref, used) = emit_addr_with_size_at(
+                    modrm,
+                    prefixes,
+                    bytes,
+                    cursor + 1,
+                    after_operand.wrapping_add(imm_bytes as u64),
+                    stmts,
+                )?;
                 debug_assert_eq!(used, modrm_bytes);
                 let r = alloc_ref(stmts);
                 stmts.push(Stmt::new(
@@ -4542,8 +4555,14 @@ fn decode_group3(
                 ));
                 Ok(2)
             } else {
-                let (addr_ref, used) =
-                    emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+                let (addr_ref, used) = emit_addr_with_size_at(
+                    modrm,
+                    prefixes,
+                    bytes,
+                    cursor + 1,
+                    after_operand,
+                    stmts,
+                )?;
                 let value_ref = alloc_ref(stmts);
                 stmts.push(Stmt::new(
                     Some(value_ref),
@@ -4616,8 +4635,14 @@ fn decode_group3(
                 push_alu_flags(stmts, BinOpKind::Sub, zero_ref, value_ref, size);
                 Ok(2)
             } else {
-                let (addr_ref, used) =
-                    emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+                let (addr_ref, used) = emit_addr_with_size_at(
+                    modrm,
+                    prefixes,
+                    bytes,
+                    cursor + 1,
+                    after_operand,
+                    stmts,
+                )?;
                 let value_ref = alloc_ref(stmts);
                 stmts.push(Stmt::new(
                     Some(value_ref),
@@ -4672,8 +4697,14 @@ fn decode_group3(
                 ));
                 (rhs_ref, 1)
             } else {
-                let (addr_ref, used) =
-                    emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+                let (addr_ref, used) = emit_addr_with_size_at(
+                    modrm,
+                    prefixes,
+                    bytes,
+                    cursor + 1,
+                    after_operand,
+                    stmts,
+                )?;
                 let rhs_ref = alloc_ref(stmts);
                 stmts.push(Stmt::new(
                     Some(rhs_ref),
@@ -17887,6 +17918,31 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn group3_rip_relative_includes_prefix_and_trailing_immediate() {
+        for bytes in [
+            &[0xf6, 0x05, 0xfc, 0xff, 0xff, 0xff, 2][..],
+            &[0x66, 0xf7, 0x05, 0xfc, 0xff, 0xff, 0xff, 1, 0],
+            &[0x48, 0xf7, 0x05, 0xfc, 0xff, 0xff, 0xff, 1, 0, 0, 0],
+            &[0x48, 0xf7, 0x15, 0xfc, 0xff, 0xff, 0xff],
+            &[0xf7, 0x1d, 0xfc, 0xff, 0xff, 0xff],
+            &[0xf7, 0x25, 0xfc, 0xff, 0xff, 0xff],
+        ] {
+            let d = decode_one_at(bytes, 0, 0x4000).unwrap();
+            assert_eq!(d.bytes_consumed, bytes.len());
+            let address = d
+                .stmts
+                .iter()
+                .find_map(|s| match &s.op {
+                    Op::LoadMem(mem) => Some(mem.addr),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(d.stmts.iter().any(|s| s.result == Some(address)
+                && matches!(&s.op,Op::Constant(c) if c.value==0x4000+bytes.len() as u64-4)));
+        }
     }
 
     #[test]
