@@ -206,11 +206,11 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
         [15, 0xa2, ..] => {
             #[cfg(test)]
-            let legacy = m.legacy_features && m.frame.gpr[0] as u32 == 1;
+            let feature_leaf = m.frame.gpr[0] as u32 == 1;
             super::mmu::cpuid(&mut m.frame);
             #[cfg(test)]
-            if legacy {
-                m.frame.gpr[2] &= !(1 | (1 << 24));
+            if feature_leaf {
+                m.frame.gpr[2] &= m.profile.mask();
             }
             2
         }
@@ -277,6 +277,16 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
     loop {
         bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
         n += 1;
+        // Read enough to distinguish MOVDQU from a string repeat.
+        if long
+            && bytes[0] == 0xf3
+            && matches!(
+                &bytes[..n],
+                [0xf3] | [0xf3, 0x40..=0x47] | [0xf3, 15] | [0xf3, 0x40..=0x47, 15]
+            )
+        {
+            continue;
+        }
         let (rex, body) = match &bytes[..n] {
             [0x40..=0x4f, rest @ ..] if long => (1, rest),
             other => (0, other),
@@ -429,7 +439,10 @@ impl Machine {
                             _,
                         ) => Event::DoubleFault,
                         (
-                            Event::Interrupt(_) | Event::FloatingPoint | Event::DeviceUnavailable,
+                            Event::Interrupt(_)
+                            | Event::FloatingPoint
+                            | Event::DeviceUnavailable
+                            | Event::InvalidOpcode,
                             Error::PageFault(code),
                         ) => Event::PageFault(code),
                         _ => return Err(err),
@@ -449,6 +462,11 @@ impl Machine {
             }
         }
         let code = instruction(self)?;
+        if self.control.paging.mode == Mode::Long64
+            && (super::simd::xmm(&code) || matches!(code, [15, 0xae, 0xe8..=0xff, ..]))
+        {
+            return super::scalar::step(self, translator);
+        }
         if code[0] == 0xcc && self.control.paging.mode == Mode::Long64 {
             self.deliver(Event::Breakpoint)?;
             return Ok(Step::Exception(Event::Breakpoint));
@@ -513,6 +531,7 @@ impl Machine {
         }
         match result {
             Err(Error::DeviceUnavailable) => self.raise(Event::DeviceUnavailable),
+            Err(Error::InvalidOpcode) => self.raise(Event::InvalidOpcode),
             Err(Error::FloatingPoint) => self.raise(Event::FloatingPoint),
             Err(Error::Divide) => self.raise(Event::DivideError),
             Err(Error::InvalidLdt(code) | Error::GateProtection(code)) => {

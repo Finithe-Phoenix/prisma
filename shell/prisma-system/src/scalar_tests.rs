@@ -642,7 +642,7 @@ fn kernel_flags_check_restores_flags_and_stack() {
     }
     assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 12, rsp));
     assert_eq!((m.frame.cf, m.frame.rflags), (1, 0x247));
-    assert_eq!(m.frame.gpr[2], 0x0100_0061);
+    assert_eq!(m.frame.gpr[2], 0x0700_0061);
 }
 
 #[test]
@@ -3779,9 +3779,8 @@ fn system_profile_rejects_unadvertised_vector_examples_without_retiring() {
     // User-mode translation does not guarantee system-mode support.
     let mut t = Translator::for_dispatch();
     for code in [
-        &[0x66, 15, 0xef, 0xc0][..], // PXOR XMM0,XMM0
-        &[0xc5, 0xfc, 0x58, 0xc1],   // VADDPS YMM0,YMM0,YMM1
-        &[0xc5, 0xfd, 0xfe, 0xc1],   // VPADDD YMM0,YMM0,YMM1
+        &[0xc5, 0xfc, 0x58, 0xc1][..], // VADDPS YMM0,YMM0,YMM1
+        &[0xc5, 0xfd, 0xfe, 0xc1],     // VPADDD YMM0,YMM0,YMM1
     ] {
         let mut m = raw(code);
         m.interpret_only = !cfg!(target_arch = "aarch64");
@@ -3794,7 +3793,7 @@ fn system_profile_rejects_unadvertised_vector_examples_without_retiring() {
                 if leaf == 1 {
                     assert_eq!(
                         m.frame.gpr[2] & (1 | (1 << 24) | (1 << 25) | (1 << 26)),
-                        1 | (1 << 24)
+                        1 | (1 << 24) | (1 << 25) | (1 << 26)
                     );
                     assert_eq!(m.frame.gpr[1] & ((1 << 26) | (1 << 27) | (1 << 28)), 0);
                 } else {
@@ -4322,4 +4321,65 @@ fn x87_user_mode_operates_only_on_user_mappings() {
     assert_eq!(m.fpu, state);
     assert_eq!(m.frame.rflags, 0x247);
     assert_eq!(m.rip, ENTRY + 10);
+}
+
+#[test]
+fn kernel_lock_to_ds_patch_keeps_the_rex_index_and_invalidates_cached_bytes() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0xf0, 0x4c, 15, 0xab, 0x28]);
+    m.frame.gpr[0] = 0xc010;
+    m.frame.gpr[13] = 65;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(0xc018), Ok(2));
+    assert_eq!(m.frame.cf, 0);
+    m.ram.write(ENTRY, &[0x3e]).unwrap();
+    m.rip = ENTRY;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.cf, m.rip, m.decoded.hits), (1, ENTRY + 5, 0));
+    m.rip = ENTRY;
+    m.frame.gpr[13] = u64::MAX;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(0xc008), Ok(1 << 63));
+    assert_eq!((m.frame.cf, m.decoded.hits), (0, 1));
+}
+
+#[test]
+fn ds_prefixed_updates_include_the_prefix_in_rip_and_fault_before_commit() {
+    let mut t = Translator::for_dispatch();
+    for prefix in [[0x66, 0x3e], [0x3e, 0x66]] {
+        let mut code = prefix.to_vec();
+        code.extend([15, 0xba, 0x2d]);
+        code.extend(((0xc000 - ENTRY - 10) as i32).to_le_bytes());
+        code.push(7);
+        let mut m = raw(&code);
+        assert!(!crate::scalar::jit_safe(&code, ENTRY));
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.ram.word(0xc000)), (ENTRY + 10, Ok(41 | 128)));
+    }
+    let mut m = raw(&[0x3e, 0x48, 0xff, 0x03]);
+    m.frame.gpr[3] = 0xcffc;
+    m.frame.rflags = 0x247;
+    m.ram.write(0xb068, &0xd001u64.to_le_bytes()).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(3))
+    );
+    assert_eq!(
+        (m.rip, m.frame.rflags, m.control.cr2),
+        (ENTRY, 0x247, 0xd000)
+    );
+    assert_eq!(m.ram.word(0xcffc), Ok(0));
+    m.ram.write(0xb068, &0xd003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(0xcffc), Ok(1));
+    for code in [
+        &[0x3e, 0x48, 15, 0xab, 0xc0][..],
+        &[0x3e, 0x90],
+        &[0x3e, 0x8b, 3],
+    ] {
+        let mut rejected = raw(code);
+        assert_eq!(rejected.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(rejected.rip, ENTRY);
+    }
 }

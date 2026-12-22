@@ -41,7 +41,7 @@ fn condition(cc: C, f: u64) -> bool {
     }
 }
 
-fn binary(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
+pub(super) fn binary(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
     let n = b as u32 & if size == Size::I64 { 63 } else { 31 };
     let result = match op {
         B::Add => a.wrapping_add(b),
@@ -109,8 +109,8 @@ fn padding(mut code: &[u8]) -> bool {
 
 fn data_body(code: &[u8]) -> &[u8] {
     let body = match code {
-        [0x66, 0xf0, rest @ ..] => return rest,
-        [0x64 | 0x65 | 0xf0, rest @ ..] => rest,
+        [0x66, 0xf0 | 0x3e, rest @ ..] => return rest,
+        [0x3e | 0x64 | 0x65 | 0xf0, rest @ ..] => rest,
         _ => code,
     };
     body.strip_prefix(&[0x66]).unwrap_or(body)
@@ -157,7 +157,10 @@ fn bit_update_memory(code: &[u8]) -> bool {
 }
 
 fn supported(code: &[u8]) -> bool {
-    if matches!(code, [0xf0, ..] | [0x66, 0xf0, ..]) {
+    if matches!(code, [15, 0xae, 0xe8..=0xff]) || super::simd::xmm(code) {
+        return true;
+    }
+    if matches!(code, [0xf0 | 0x3e, ..] | [0x66, 0xf0 | 0x3e, ..]) {
         return inc_dec_memory(code)
             || alu_update_memory(code)
             || bit_update_memory(code)
@@ -301,6 +304,10 @@ pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
                     | Op::AluFlags(_)
                     | Op::AluFlagsPreserveCarry(_)
                     | Op::StoreRflagsFromNzcv(_)
+                    | Op::Fence(_)
+                    | Op::LoadVecReg(_)
+                    | Op::StoreVecReg(_)
+                    | Op::VecBinOp(_)
             )
         })
 }
@@ -309,7 +316,22 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
     let mut code = [0; 15];
     for i in 0..15 {
         code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
-        let bytes = &code[..=i];
+        // Linux may patch LOCK to DS on a single CPU. DS has base zero in
+        // long mode. Preserve the original bytes for the cache and RIP.
+        let mut compact;
+        let (bytes, skip) = match &code[..=i] {
+            [0x3e, tail @ ..] => (tail, 1),
+            [0x66, 0x3e, ..] => {
+                compact = code;
+                compact[1] = 0x66;
+                (&compact[1..=i], 1)
+            }
+            bytes => (bytes, 0),
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let pc = m.rip.wrapping_add(skip as u64);
         let decoded = match operands(bytes) {
             [0xc6 | 0xc7, ..] if matches!(bytes[0], 0x64 | 0x65) => {
                 prisma_decoder::system_segment_mov_imm64(bytes, m.rip)
@@ -322,12 +344,16 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
                     d
                 }),
             [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba, 0..=0xbf, ..] => {
-                prisma_decoder::system_bit_memory64(bytes, m.rip)
+                prisma_decoder::system_bit_memory64(bytes, pc)
             }
             // The register decoder rejects LOCK even before the ModRM is available.
             [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba] => continue,
-            _ => decode_one_at(bytes, 0, m.rip),
-        };
+            _ => decode_one_at(bytes, 0, pc),
+        }
+        .map(|mut d| {
+            d.bytes_consumed += skip;
+            d
+        });
         match decoded {
             Ok(d) if d.bytes_consumed == i + 1 && supported(&code[..=i]) => {
                 if d.stmts.is_empty() && !padding(&code[..=i]) {
@@ -373,6 +399,10 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 .ok_or(Error::Unsupported)
         };
         let value = match &stmt.op {
+            Op::Fence(f) => {
+                super::simd::fence(f.kind);
+                continue;
+            }
             Op::Constant(x) => x.value & x.size.mask(),
             Op::LoadReg(x) => {
                 let (i, shift) = byte_index(legacy, x.reg as usize, x.size);
@@ -592,6 +622,8 @@ struct Cached {
     ir: Decoded,
     native: bool,
     read_for_write: bool,
+    xmm: bool,
+    fence: Option<prisma_ir::FenceKind>,
     pair_product: Option<(Size, bool)>,
 }
 
@@ -638,6 +670,14 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
         None
     };
     let entry = Rc::new(Cached {
+        xmm: super::simd::xmm(bytes),
+        fence: ir.stmts.first().and_then(|stmt| {
+            if let Op::Fence(f) = &stmt.op {
+                Some(f.kind)
+            } else {
+                None
+            }
+        }),
         pair_product,
         pc: m.rip,
         code,
@@ -652,13 +692,30 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
 }
 
 fn run_entry(m: &mut Machine, t: &mut Translator, entry: &Cached) -> Result<Step> {
-    if entry.native && !m.reference() {
-        super::cpu::execute(m, t, &entry.code[..entry.ir.bytes_consumed])?;
-        Ok(Step::Translated)
-    } else {
-        interpret(m, entry)?;
-        Ok(Step::System)
+    let bytes = &entry.code[..entry.ir.bytes_consumed];
+    #[cfg(test)]
+    if entry.fence.is_some() && m.profile != super::mmu::Profile::Current {
+        return Err(Error::InvalidOpcode);
     }
+    if entry.xmm {
+        super::simd::check(m)?;
+    }
+    let step = if entry.native && !m.reference() {
+        super::cpu::execute(m, t, bytes)?;
+        Step::Translated
+    } else {
+        if entry.xmm {
+            super::simd::interpret(m, bytes, &entry.ir)?;
+        } else {
+            interpret(m, entry)?;
+        }
+        Step::System
+    };
+    if let Some(kind) = entry.fence {
+        m.first_fence.get_or_insert((entry.pc, kind));
+        m.fences += 1;
+    }
+    Ok(step)
 }
 
 fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: bool) -> Result<()> {

@@ -196,6 +196,8 @@ impl StopContext {
 #[derive(Debug)]
 struct Report {
     fpu: super::fpu::Usage,
+    first_fence: Option<(u64, prisma_ir::FenceKind)>,
+    fences: u64,
     steps: usize,
     path: u64,
     moved: Option<u64>,
@@ -460,7 +462,26 @@ fn trace(
             );
         }
         #[cfg(test)]
-        if m.interpret_only && !m.legacy_features && steps == 1_183_143_221 {
+        if m.interpret_only && m.profile == super::mmu::Profile::Current {
+            match steps {
+                1_241_570_662 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_8134_8231, 0x3653_c091_bdc9_7de2)
+                    );
+                    assert_eq!(m.fetch::<5>(m.rip), Ok([0x3e, 0x4c, 15, 0xab, 0x28]));
+                    assert_eq!(m.fences, 55);
+                    assert_eq!(
+                        m.first_fence,
+                        Some((0xffff_ffff_8100_1d51, prisma_ir::FenceKind::Lfence))
+                    );
+                }
+                1_241_570_663 => assert_eq!(m.rip, 0xffff_ffff_8134_8236),
+                _ => {}
+            }
+        }
+        #[cfg(test)]
+        if m.interpret_only && m.profile == super::mmu::Profile::X87 && steps == 1_183_143_221 {
             assert_eq!(
                 (m.rip, path),
                 (0xffff_ffff_83ae_39d0, 0xc265_059f_444c_e4fe)
@@ -468,7 +489,7 @@ fn trace(
         }
         #[cfg(test)]
         // Exact post-entry traces below use the pre-x87 CPUID profile.
-        if m.interpret_only && m.legacy_features && steps >= 983_936_038 {
+        if m.interpret_only && m.profile == super::mmu::Profile::PreFpu && steps >= 983_936_038 {
             // Inspect only the five bytes at this physical text location.
             // Never modify a guest mapping or read through a host pointer.
             if steps == 983_936_038 {
@@ -732,6 +753,8 @@ fn trace(
         },
         reason,
         fpu: m.fpu_usage,
+        first_fence: m.first_fence,
+        fences: m.fences,
         serial: String::from_utf8_lossy(&m.serial.tx).into_owned(),
         dropped: m.serial.dropped,
     }
@@ -777,6 +800,9 @@ fn run(
     };
     let interrupts = r.context.irq_summary();
     let fpu = r.fpu.summary();
+    let fences = r.first_fence.map_or_else(String::new, |(pc, kind)| {
+        format!("Barreras {} · primera {kind:?} en {pc:#x}\n", r.fences)
+    });
     let mut breakpoint = String::new();
     if let Some((step, pc, handler)) = r.context.breakpoint {
         breakpoint.push_str(&format!("INT3 {pc:#x} → {handler:#x} · paso {step}\n"));
@@ -802,7 +828,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}{interrupts}{fpu}{breakpoint}Sin initrd ni disco. Arranque incompleto.\n\
+         {jump}{interrupts}{fpu}{breakpoint}{fences}Sin initrd ni disco. Arranque incompleto.\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -851,15 +877,21 @@ mod tests {
 
     #[test]
     fn verified_lab_image() {
-        verify_profile(false);
+        verify_profile(crate::mmu::Profile::Current);
     }
 
     #[test]
     fn verified_lab_image_legacy() {
-        verify_profile(true);
+        verify_profile(crate::mmu::Profile::PreFpu);
     }
 
-    fn verify_profile(legacy: bool) {
+    #[test]
+    fn verified_lab_image_x87() {
+        verify_profile(crate::mmu::Profile::X87);
+    }
+
+    fn verify_profile(profile: crate::mmu::Profile) {
+        use crate::mmu::Profile;
         let Ok(path) = std::env::var("PRISMA_LAB_VMLINUZ") else {
             return;
         };
@@ -875,15 +907,15 @@ mod tests {
         );
         assert_eq!(m.ram.read::<1>(PARAMS + 0x1e8).unwrap(), [3]);
         m.interpret_only = true;
-        m.legacy_features = legacy;
+        m.profile = profile;
         let limit = std::env::var("PRISMA_LAB_STEPS")
             .ok()
             .map(|v| v.parse::<usize>().unwrap().clamp(SHORT_RUN, EXTENDED))
             .unwrap_or(SHORT_RUN);
-        let limit = if legacy {
-            limit.min(1_179_599_283)
-        } else {
-            limit
+        let limit = match profile {
+            Profile::PreFpu => limit.min(1_179_599_283),
+            Profile::X87 => limit.min(1_223_262_548),
+            Profile::Current => limit,
         };
         let mut ticks = 0;
         let r = trace(m, limit, |n, _, _, _| {
@@ -891,8 +923,8 @@ mod tests {
             ticks += 1;
             Ok(true)
         });
-        if legacy {
-            println!("LEGACY IR {r:?}");
+        if profile != Profile::Current {
+            println!("LEGACY IR {profile:?} {r:?}");
         } else {
             println!("HOST IR {r:?}");
         }
@@ -908,7 +940,17 @@ mod tests {
         if limit >= 983_936_039 {
             assert!(r.steps >= limit.min(1_179_599_283), "{r:?}");
         }
-        if !legacy && limit >= 1_183_143_221 {
+        if profile == Profile::X87 && limit == 1_223_262_548 {
+            assert_eq!(
+                (r.steps, r.pc, r.path),
+                (limit, 0xffff_ffff_8100_1d51, 0xee72_3391_b760_df3c)
+            );
+            assert_eq!(
+                r.context.breakpoint_return,
+                Some((1_183_143_676, 0xffff_ffff_83ae_39da))
+            );
+        }
+        if profile != Profile::PreFpu && limit >= 1_183_143_221 {
             assert!(r.steps >= 1_183_143_221, "{r:?}");
             assert_eq!(r.fpu.init, Some(0xffff_ffff_812f_1d0f));
             assert_eq!(
@@ -917,16 +959,36 @@ mod tests {
             );
             assert!(r.serial.contains("x86/fpu: x87 FPU will use FXSAVE"));
             assert!(!r.serial.contains("Giving up, no FPU found"));
-            assert_eq!(
-                r.context.first_irq,
-                Some((
-                    0x30,
-                    1_179_598_703,
-                    0xffff_ffff_8129_9437,
-                    0xffff_ffff_8320_3e08
-                ))
-            );
-            assert_eq!(r.context.resumed, Some(1_179_603_260));
+            if profile == Profile::Current {
+                assert_eq!(
+                    r.context.first_irq,
+                    Some((
+                        0x30,
+                        1_179_598_703,
+                        0xffff_ffff_8129_9437,
+                        0xffff_ffff_8320_3e08
+                    ))
+                );
+                assert_eq!(r.context.resumed, Some(1_179_603_260));
+                if limit >= 1_241_570_663 {
+                    assert!(r.steps >= 1_241_570_663, "{r:?}");
+                    assert_eq!(
+                        r.context.breakpoint_return,
+                        Some((1_183_143_682, 0xffff_ffff_83ae_39da))
+                    );
+                }
+            } else {
+                assert_eq!(
+                    r.context.first_irq,
+                    Some((
+                        0x30,
+                        1_179_598_703,
+                        0xffff_ffff_8129_9437,
+                        0xffff_ffff_8320_3e08
+                    ))
+                );
+                assert_eq!(r.context.resumed, Some(1_179_603_260));
+            }
         }
         if limit >= 1_179_599_282 {
             assert!(r.serial.contains("legacy console [ttyS0] enabled"));

@@ -137,6 +137,25 @@ impl Paging {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Profile {
+    PreFpu,
+    X87,
+    #[default]
+    Current,
+}
+#[cfg(test)]
+impl Profile {
+    pub(super) fn mask(self) -> u64 {
+        match self {
+            Self::PreFpu => 0x60,
+            Self::X87 => 0x0100_0061,
+            Self::Current => u64::MAX,
+        }
+    }
+}
+
 pub(super) fn cpuid(frame: &mut CpuStateFrame) {
     let result: [u32; 4] = match frame.gpr[RAX] as u32 {
         0 => [
@@ -145,7 +164,12 @@ pub(super) fn cpuid(frame: &mut CpuStateFrame) {
             u32::from_le_bytes(*b" CPU"),
             u32::from_le_bytes(*b"ma64"),
         ],
-        1 => [0x600, 0, 0, 1 | (1 << 5) | (1 << 6) | (1 << 24)], // x87, MSR, PAE, FXSR
+        1 => [
+            0x600,
+            0,
+            0,
+            1 | (1 << 5) | (1 << 6) | (1 << 24) | (1 << 25) | (1 << 26),
+        ], // x87, MSR, PAE, FXSR, SSE, SSE2
         0x8000_0000 => [0x8000_0008, 0, 0, 0],
         0x8000_0001 => [0, 0, 0, (1 << 11) | (1 << 20) | (1 << 26) | (1 << 29)],
         0x8000_0008 => [48 << 8 | PHYS_BITS, 0, 0, 0],

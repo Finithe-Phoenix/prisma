@@ -206,6 +206,11 @@ impl State {
 pub(super) fn execute(m: &mut Machine, code: &[u8]) -> Result<u64, Error> {
     let cr0 = m.control.paging.read(0);
     let wait = code.first() == Some(&0x9b);
+    let mxcsr =
+        matches!(super::scalar::operands(code),[15,0xae,mr @ 0..=0xbf,..] if mr & 0x30==0x10);
+    if mxcsr {
+        super::simd::check(m)?;
+    }
     let unavailable = if wait {
         cr0 & (MP | TS) == MP | TS
     } else {
@@ -245,7 +250,13 @@ pub(super) fn execute(m: &mut Machine, code: &[u8]) -> Result<u64, Error> {
             let addr = base.wrapping_add(a.offset);
             let state = matches!(a.access, FpuAccess::Save | FpuAccess::Restore);
             let last = addr
-                .checked_add(if state { 511 } else { 1 })
+                .checked_add(if state {
+                    511
+                } else if mxcsr {
+                    3
+                } else {
+                    1
+                })
                 .ok_or(Error::Control(Fault::Protection))?;
             if (state && addr & 15 != 0) || canonical(addr).is_err() || canonical(last).is_err() {
                 return Err(Error::Control(Fault::Protection));
@@ -253,6 +264,14 @@ pub(super) fn execute(m: &mut Machine, code: &[u8]) -> Result<u64, Error> {
             let cpl = m.control.cpl;
             let fx = m.control.paging.read(4) & OSFXSR != 0;
             match a.access {
+                FpuAccess::LoadMxcsr => {
+                    let value = u32::from_le_bytes(m.load(addr, cpl)?);
+                    if value & !MXCSR_MASK != 0 {
+                        return Err(Error::Control(Fault::Protection));
+                    }
+                    m.fpu.mxcsr = value;
+                }
+                FpuAccess::StoreMxcsr => m.store(addr, &m.fpu.mxcsr.to_le_bytes(), cpl)?,
                 FpuAccess::LoadControl => {
                     m.fpu.control = u16::from_le_bytes(m.load(addr, cpl)?);
                     m.fpu.summarize();

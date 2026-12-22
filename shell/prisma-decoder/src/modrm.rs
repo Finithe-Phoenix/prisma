@@ -492,6 +492,8 @@ pub enum FpuAccess {
     LoadControl,
     StoreControl,
     StoreStatus,
+    LoadMxcsr,
+    StoreMxcsr,
     Save,
     Restore,
 }
@@ -534,6 +536,8 @@ pub fn system_fpu_memory64(
     let access = match (op, mr.reg) {
         (15, 0) => FpuAccess::Save,
         (15, 1) => FpuAccess::Restore,
+        (15, 2) => FpuAccess::LoadMxcsr,
+        (15, 3) => FpuAccess::StoreMxcsr,
         (0xd9, 5) => FpuAccess::LoadControl,
         (0xd9, 7) => FpuAccess::StoreControl,
         (0xdd, 7) => FpuAccess::StoreStatus,
@@ -580,7 +584,7 @@ fn fpu_operands_use_the_end_of_the_instruction_and_extended_sib() {
     );
     for bad in [
         &[15, 0xae, 0xc0][..],
-        &[15, 0xae, 0x10],
+        &[15, 0xae, 0x20],
         &[0x66, 15, 0xae, 0],
         &[0xf0, 15, 0xae, 0],
         &[0x67, 0xd9, 0x38],

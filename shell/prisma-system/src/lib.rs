@@ -16,6 +16,7 @@ mod rtc;
 mod scalar;
 mod scenario;
 mod serial;
+mod simd;
 use control::{Control, Fault};
 use prisma_runtime::executor::{execute_block, CpuStateFrame, EXIT_NORMAL};
 use prisma_translator::Translator;

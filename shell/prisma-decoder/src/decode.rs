@@ -2645,7 +2645,7 @@ fn decode_fence(
     {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
-    if modrm.mod_ != 3 || modrm.rm != 0 || !(5..=7).contains(&modrm.reg) {
+    if modrm.mod_ != 3 || !(5..=7).contains(&modrm.reg) {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
     let kind = match modrm.reg {
@@ -10691,10 +10691,12 @@ mod tests {
             assert_eq!(d.stmts, vec![Stmt::new(None, Op::Fence(Fence { kind }))]);
         }
 
-        assert_eq!(
-            decode_one(b"\x0F\xAE\xE9", 0),
-            Err(crate::DecodeError::UnsupportedOpcode(0xAE))
-        );
+        for mr in 0xe8..=0xff {
+            let d = decode_one(&[15, 0xae, mr], 0).unwrap();
+            let kind = [FenceKind::Lfence, FenceKind::Mfence, FenceKind::Sfence]
+                [usize::from((mr - 0xe8) >> 3)];
+            assert_eq!(d.stmts, vec![Stmt::new(None, Op::Fence(Fence { kind }))]);
+        }
         assert_eq!(
             decode_one(b"\x0F\xAE\x20", 0),
             Err(crate::DecodeError::UnsupportedOpcode(0xAE))

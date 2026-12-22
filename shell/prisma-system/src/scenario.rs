@@ -453,3 +453,7 @@ pub(super) fn rewrite() -> Result<(u64, u64)> {
 #[cfg(test)]
 #[path = "scalar_tests.rs"]
 mod scalar_tests;
+
+#[cfg(test)]
+#[path = "simd_tests.rs"]
+mod simd_tests;

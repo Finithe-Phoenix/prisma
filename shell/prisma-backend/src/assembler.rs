@@ -103,7 +103,13 @@ impl Arm64Assembler {
 
     /// Emits the ARM64 barrier corresponding to an x86 fence.
     pub fn fence(&mut self, kind: FenceKind) {
-        self.emit_word(fence(kind));
+        if kind == FenceKind::Lfence {
+            // LFENCE also serializes execution. A load-only DMB is insufficient.
+            self.emit_word(0xd503_3f9f); // DSB SY
+            self.emit_word(0xd503_3fdf); // ISB
+        } else {
+            self.emit_word(fence(kind));
+        }
     }
 
     /// Emits `CLREX`.
@@ -637,7 +643,7 @@ pub fn msr_nzcv(src: u8) -> u32 {
     0xD51B_4200 | u32::from(src)
 }
 
-/// Encodes an ARM64 `DMB` for the supplied x86 fence kind.
+/// Encodes the data ordering component only. Use `Arm64Assembler::fence` for x86 execution.
 #[must_use]
 pub const fn fence(kind: FenceKind) -> u32 {
     match kind {
@@ -1759,7 +1765,14 @@ mod tests {
         assert_eq!(msr_nzcv(0), 0xD51B_4200);
         assert_eq!(msr_nzcv(9), 0xD51B_4209);
         assert_eq!(fence(FenceKind::Mfence), 0xD503_3BBF);
-        assert_eq!(fence(FenceKind::Lfence), 0xD503_39BF);
+        let mut asm = Arm64Assembler::new();
+        asm.fence(FenceKind::Lfence);
+        asm.fence(FenceKind::Mfence);
+        asm.fence(FenceKind::Sfence);
+        assert_eq!(
+            asm.finish(),
+            [0xd503_3f9f, 0xd503_3fdf, 0xd503_3bbf, 0xd503_3abf]
+        );
         assert_eq!(fence(FenceKind::Sfence), 0xD503_3ABF);
         assert_eq!(clrex(), 0xD503_3F5F);
     }
