@@ -4,6 +4,64 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Inicio de la memoria por CPU · APK 0.39-lab
+
+En la Galaxy Tab S9 Ultra SM-X910 abrir **Kernel amd64** y luego
+**Prueba extensa**. El arranque directo del kernel 7.2.11 de Parrot 7.5
+usa una vCPU y 96 MiB de RAM. La ruta de sistema de Prisma ejecutó
+la escritura con GS de 0xffffffff81349764. Linux imprimió las zonas
+DMA y DMA32, la preparación del nodo de memoria y `setup_percpu`
+con una CPU. La prueba se detuvo durante esta fase. Todavía faltan
+la terminal interactiva, initramfs, disco y el arranque desde la ISO.
+
+La salida por COM1 conserva el aviso del fabricante genérico de CPU de
+0.38. Linux informa que falta una RSDP válida y que falló la
+inicialización de tablas ACPI. APIC quedó deshabilitado. El controlador
+de interrupciones y la descripción del hardware siguen pendientes en
+F3-SYS-002. El registro de arranque no certifica relojes funcionales.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 060 773 888 |
+| Avance desde 0.38 | 31 828 456 pasos |
+| Huella de RIP y registros generales | `588d08ab75430ef8` |
+| JIT en la SM-X910 | 459 623 119 instrucciones y 457 847 580 aciertos |
+| Reutilizaciones de IR | 962 051 615 |
+| Última instrucción completada | 0xffffffff83b1edd0 |
+| Operación pendiente | DIV qword [RSP+0x10] en 0xffffffff83b1edd3 |
+| SHA-256 del APK instalado | `183922c2d0a4c4b2fcc3aaad203087a56605744938e9064921c397326cd13b29` |
+| SHA-256 del informe extenso | `41d5ec65edd78ed4ed87b45ae8e8a82c28b02cbbb245b8b374e2c10e8921e7aa` |
+
+El cambio `98a5154d` pasó 137 pruebas de sistema en WSL y 133
+en ARM64 físico. También pasaron 303 pruebas del decodificador, cinco de
+integración, 22 pruebas Android locales, formato, Clippy para ambos
+destinos, ASan y 1 188 pruebas de CTest. Se compararon tres recorridos
+breves, tres extensos y tres controles de CPU por SHA-256 dentro de cada
+grupo. Se verificaron cinco muestras en WSL. El intérprete y la tableta
+coinciden en la suma final del ELF, el paso de entrada,
+el recuento total, la huella, la última dirección y la parada.
+Se cotejaron 3 550 caracteres de COM1, sin bytes omitidos.
+
+Mismo procedimiento de 0.36. Archivos locales con prefijos `sys001ag`,
+`fluidSys001ag` y `sys001iEntryAG`. Desplazar el resultado hacia arriba
+para ver las últimas líneas y el botón **Cerrar**. La captura
+`sys001ag_ex-done.png` muestra la cabecera. `sys001ag_ex-tail.png`
+muestra la última parte y `sys001ag_ex-full.txt` recoge el informe.
+
+### Próxima operación en Rust
+
+El ELF contiene 48 F7 74 24 10 en 0xffffffff83b1edd3. El kernel usa
+el resto en RDX en 0xffffffff83b1edd8. Hay divisiones por RCX en
+0xffffffff83b1ede0 y 0xffffffff83b1edee. El perfil admite por ahora
+divisores en registros y direcciones relativas a RIP. Generalizar la
+lectura de DIV e IDIV a direcciones con ModR/M y SIB en modo largo.
+Revisar `instruction` en [cpu.rs](../../shell/prisma-system/src/cpu.rs),
+`special_op` en [scalar.rs](../../shell/prisma-system/src/scalar.rs)
+y `system_address64` en [modrm.rs](../../shell/prisma-decoder/src/modrm.rs).
+Verificar por separado el cruce de página de la instrucción y del dato,
+la prioridad del fallo de lectura sobre el error de división, el
+desbordamiento y el reintento sin modificar RDX, RAX ni RIP al fallar.
+
 ## Consola serie temprana de Linux · APK 0.38-lab
 
 En la SM-X910, **Kernel amd64** y **Prueba extensa** ejecutan el
@@ -49,7 +107,7 @@ de dígitos desiguales. Tras corregirlos, `sys001afRetrytest.log` y
 `sys001afRetryclippy.log` terminaron con código 0. Captura e informe en
 `sys001af_ex-done.png` y `sys001af_ex-full.txt`.
 
-### Próxima escritura con GS
+### Diagnóstico de GS previo a 0.39
 
 Los bytes 65 C6 05 68 0D C0 02 01 escriben 1 en el byte cuya dirección
 es la suma de GS.base y 0xffffffff83f4a4d4. Comprobar el RIP final
@@ -554,6 +612,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | XCHG de registros | Dos cargas, dos escrituras, AH en intérprete y SPL con REX en JIT | Estado de RAX, RSP y banderas tras intercambio y repetición | `kernel_xchg_swaps_both_halves_of_ax_without_touching_flags_or_rsp` y 0.37 |
 | XCHG de memoria | AtomicXchg y MMU en una vCPU | RIP, GS, #PF de escritura, reintento con y sin LOCK | `xchg_memory_faults_as_write_before_changing_either_operand` y 0.37 |
 | MUL e IMUL de un operando | IR de producto completo, UMulHi y SMulHi | Alias de AH y RDX, CF, OF, fallo de lectura y 48 casos nativos | `differential_pair_products_against_native_x86_64` y 0.38 |
+| MOV inmediato con FS o GS | Decodificación exclusiva de sistema, LoadSegBase y StoreMem | RIP final, cambio de base, último byte del código y reintento de escritura | `kernel_gs_immediate_byte_store_tracks_base_and_refetches_the_immediate` y 0.39 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

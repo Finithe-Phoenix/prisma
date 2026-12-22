@@ -631,3 +631,23 @@ anchos y seis pares de operandos por ancho. Compara RAX, RDX, CF y OF.
 En ARM64 se comprueban además las formas del kernel, los alias de byte
 alto y el reintento de una lectura mediante GS relativa al final de la
 instrucción, con la segunda página de solo lectura.
+
+### MOV inmediato a memoria mediante FS y GS · 0.39
+
+La CPU de sistema usa `system_segment_mov_imm64` para C6 y C7
+con FS o GS y destino en memoria. El decodificador de aplicaciones
+conserva su rechazo de estos prefijos para MOV inmediato. El de sistema
+reutiliza el cálculo de ModR/M, el tamaño y la extensión con signo del
+inmediato. Rechaza registros como destino, LOCK, REP, VEX y direcciones
+de 32 bits. El límite de longitud es de quince bytes.
+
+La dirección relativa a RIP parte del final del inmediato. LoadSegBase
+lee la base vigente en cada ejecución y StoreMem comprueba las páginas
+antes de publicar el dato. La caché valida todos los bytes del código.
+La prueba del kernel emplea dos bases GS y modifica el último byte
+del inmediato. La prueba de FS verifica el fallo en la segunda página
+y el reintento de escrituras de 16, 32 y 64 bits.
+
+La prueba extensa con la imagen autorizada comprueba la huella en el
+paso 1 028 945 432, el RIP tras el MOV y las marcas de versión y
+activación de la consola serie temprana del kernel.
