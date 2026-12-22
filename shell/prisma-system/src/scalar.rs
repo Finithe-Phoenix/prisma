@@ -101,11 +101,18 @@ fn padding(mut code: &[u8]) -> bool {
     matches!(code, [0x90] | [15, 0x1f, ..])
 }
 
+fn data_body(code: &[u8]) -> &[u8] {
+    let body = match code {
+        [0x64 | 0x65, rest @ ..] => rest,
+        _ => code,
+    };
+    body.strip_prefix(&[0x66]).unwrap_or(body)
+}
+
 fn operands(code: &[u8]) -> &[u8] {
-    let body = code.strip_prefix(&[0x66]).unwrap_or(code);
-    match body {
+    match data_body(code) {
         [0x40..=0x4f, rest @ ..] => rest,
-        _ => body,
+        body => body,
     }
 }
 
@@ -114,6 +121,9 @@ fn imul(code: &[u8]) -> bool {
 }
 
 fn supported(code: &[u8]) -> bool {
+    if matches!(code, [0x64 | 0x65, ..]) {
+        return matches!(operands(code), [0x88..=0x8b | 0xc6 | 0xc7, 0..=0xbf, ..]);
+    }
     if padding(code) {
         return true;
     }
@@ -165,10 +175,7 @@ fn supported(code: &[u8]) -> bool {
 // For the admitted byte opcodes the decoder represents ModRM numbers 4..7
 // as RSP..RDI. Without REX those denote AH..BH, never the low byte of RSP..RDI.
 fn byte_aliases(code: &[u8]) -> bool {
-    !matches!(
-        code.strip_prefix(&[0x66]).unwrap_or(code),
-        [0x40..=0x4f, ..]
-    )
+    !matches!(data_body(code), [0x40..=0x4f, ..])
 }
 
 fn byte_index(legacy: bool, reg: usize, size: Size) -> (usize, u32) {
@@ -307,6 +314,12 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
                 gpr[RSP] = gpr[RSP].wrapping_add_signed(x.delta_bytes);
                 continue;
             }
+            // Segment bases can change via WRMSR or SWAPGS between cache hits.
+            Op::LoadSegBase(x) => match x.seg {
+                prisma_ir::SegmentReg::Fs => m.frame.fs_base,
+                prisma_ir::SegmentReg::Gs => m.frame.gs_base,
+                _ => return Err(Error::Unsupported),
+            },
             Op::LoadRflags(_) => arch,
             Op::Compare(x) => u64::from(condition(
                 x.cc,
@@ -420,6 +433,11 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
         }
     }
     let (code, ir) = fetch(m)?;
+    if matches!(code[0], 0x64 | 0x65)
+        && !ir.stmts.iter().any(|s| matches!(s.op, Op::LoadSegBase(_)))
+    {
+        return Err(Error::Unsupported);
+    }
     let native = jit_safe(&code[..ir.bytes_consumed], m.rip);
     let entry = Rc::new(Cached {
         pc: m.rip,

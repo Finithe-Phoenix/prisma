@@ -833,3 +833,70 @@ fn paging_global_control_and_stack_tables_are_privileged() {
     assert_eq!(system(&mut m, &[15, 1, 0x1c, 0x24]), Err(Error::Privilege));
     assert_eq!(m.rip, ENTRY + 14);
 }
+
+#[test]
+fn gs_rip_store_uses_live_base_after_swapgs() {
+    let code = [0x65, 0x48, 0x89, 5, 0xf8, 0x0f, 0, 0];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gs_base = 0x9100;
+    m.frame.fs_base = 0x2000;
+    m.frame.gpr[1] = 0xc000_0102;
+    m.frame.gpr[0] = 0x9200;
+    m.frame.gpr[2] = 0;
+    system(&mut m, &[15, 0x30]).unwrap();
+    m.rip = ENTRY;
+    m.frame.gpr[0] = 0xb0;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.word(0xc100), Ok(0xb0));
+    assert_eq!(m.rip, ENTRY + 8);
+    system(&mut m, &[15, 1, 0xf8]).unwrap();
+    m.rip = ENTRY;
+    m.frame.gpr[0] = 0x42;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.decoded.hits, 1);
+    assert_eq!(m.ram.word(0xc200), Ok(0x42));
+    assert_eq!(m.ram.word(0xc100), Ok(0xb0));
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
+}
+
+#[test]
+fn fs_and_gs_preserve_high_byte_rules_and_wrap_the_linear_address() {
+    let mut m = raw(&[
+        0x64, 0x8a, 0x23, 0x65, 0x40, 0x8a, 0x23, 0x65, 0x66, 0x89, 0x43, 2, 0x64, 0x48, 0x8b, 0x0b,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.fs_base = 0xffff_ffff_ffff_f000;
+    m.frame.gs_base = 0xffff_ffff_ffff_f100;
+    m.frame.gpr[3] = 0xd100;
+    m.frame.gpr[0] = 0x1234;
+    m.frame.gpr[RSP] = 0x9000;
+    m.ram
+        .write(0xc100, &0x0123_4567_89ab_cdefu64.to_le_bytes())
+        .unwrap();
+    m.ram.write(0xc200, &[0x23]).unwrap();
+    for _ in 0..4 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.frame.gpr[0], m.frame.gpr[RSP]), (0xef34, 0x9023));
+    assert_eq!(m.ram.read(0xc202), Ok([0x34, 0xef]));
+    assert_eq!(m.frame.gpr[1], 0x0123_4567_89ab_cdef);
+    assert_eq!(m.rip, ENTRY + 16);
+}
+
+#[test]
+fn segment_store_checks_linear_page_permissions_before_commit() {
+    let mut m = raw(&[0x65, 0x48, 0x89, 3]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gs_base = 0xa000;
+    m.control.cpl = 3;
+    m.frame.gpr[3] = 0xffc;
+    m.frame.gpr[0] = u64::MAX;
+    let before = m.ram.read::<4>(0xaffc).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(7))
+    );
+    assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xb000));
+    assert_eq!(m.ram.read(0xaffc), Ok(before));
+}

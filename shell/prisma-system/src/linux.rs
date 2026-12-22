@@ -354,6 +354,11 @@ fn trace(
         if steps == 983_936_192 && m.interpret_only {
             assert_eq!(path, 0x674a_f2f9_221c_3cb1);
         }
+        #[cfg(test)]
+        if steps == 983_939_500 && m.interpret_only {
+            assert_eq!(path, 0x8960_4ced_f041_91e4);
+            assert_eq!(m.rip, 0xffff_ffff_83ad_f72a);
+        }
         if steps > LIMIT && steps & 1023 == 0 {
             if let Err(e) = output_check.observe(&m, entry - 512, steps) {
                 break e;
@@ -500,7 +505,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_154 {
-            assert!(r.steps >= limit.min(983_936_193), "{r:?}");
+            assert!(r.steps >= limit.min(983_939_501), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
