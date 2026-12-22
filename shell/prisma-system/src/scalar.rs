@@ -154,6 +154,7 @@ fn supported(code: &[u8]) -> bool {
             | 0xc6
             | 0xc7, 0..=0xbf, ..]
             | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
+            [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0,
             [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
             _ => false,
         };

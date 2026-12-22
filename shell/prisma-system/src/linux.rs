@@ -377,17 +377,23 @@ fn trace(
             assert_eq!(path, 0xf033_b3c4_e965_cd86);
         }
         #[cfg(test)]
-        if steps == 533079 && m.interpret_only {
-            // 0x4dc3150 is MOVZX EDI,AH. Version 0.16 read SPL here.
-            assert_eq!(path, 0x418b_7cea_f0b6_eb69);
+        if steps == 328_741 && m.interpret_only {
+            // First corrected RIP-relative CMP in the relocated decompressor.
+            assert_eq!(pc, 0x4dc5265);
+            assert_eq!(m.rip, 0x4dc526c);
+            assert_eq!(path, 0x72e9_4750_db07_3300);
+        }
+        #[cfg(test)]
+        if steps == 533_079 && m.interpret_only {
+            assert_eq!(path, 0x6783_5448_b235_27f8);
         }
         #[cfg(test)]
         if steps == 1_048_576 && m.interpret_only {
-            assert_eq!(path, 0xf84f_b804_f207_f3a3);
+            assert_eq!(path, 0x8455_79d6_ac4c_98b3);
         }
         #[cfg(test)]
         if steps == LIMIT && m.interpret_only {
-            assert_eq!(path, 0xd269_66d8_88f5_4e17);
+            assert_eq!(path, 0x0cce_1455_3bb9_ed85);
             let first = m.ram.region(entry - 512, 1 << 20).unwrap();
             assert_eq!(
                 to_hex(sha256(first)),
@@ -395,58 +401,51 @@ fn trace(
             );
         }
         #[cfg(test)]
-        if steps == 983_936_153 && m.interpret_only {
-            assert_eq!(path, 0x7d58_d2e3_aae4_d8bd);
-            assert_eq!(
-                output_check.entry.as_ref().unwrap().retired_at,
-                Some(983_936_038)
-            );
-        }
-        #[cfg(test)]
-        if steps == 983_936_192 && m.interpret_only {
-            assert_eq!(path, 0x674a_f2f9_221c_3cb1);
-        }
-        #[cfg(test)]
-        if steps == 983_939_500 && m.interpret_only {
-            assert_eq!(path, 0x8960_4ced_f041_91e4);
-            assert_eq!(m.rip, 0xffff_ffff_83ad_f72a);
-        }
-        #[cfg(test)]
-        if steps == 983_940_389 && m.interpret_only {
-            assert_eq!(path, 0xaf32_85f6_593d_6ef0);
-            assert_eq!(m.rip, 0xffff_ffff_83ad_fa9b);
-        }
-        #[cfg(test)]
-        if steps == 983_943_791 && m.interpret_only {
-            assert_eq!(path, 0x80b1_0340_bc8b_4a86);
-            assert_eq!(m.rip, 0xffff_ffff_8133_7bf4);
-        }
-        #[cfg(test)]
-        if steps == 983_947_559 && m.interpret_only {
-            assert_eq!(path, 0x8fa4_32a8_783f_7753);
-            assert_eq!(m.rip, 0xffff_ffff_8218_61ec);
-        }
-        #[cfg(test)]
-        if steps == 983_947_816 && m.interpret_only {
-            assert_eq!(path, 0x5141_47d6_264d_34b8);
-            assert_eq!(m.rip, 0xffff_ffff_814b_15ce);
-        }
-        #[cfg(test)]
-        if steps == 983_949_670 && m.interpret_only {
-            assert_eq!(path, 0x2f81_72bd_b976_3479);
-            assert_eq!(m.rip, 0xffff_ffff_83b0_5bc4);
-        }
-        #[cfg(test)]
-        if steps == 983_950_138 && m.interpret_only {
-            assert_eq!(path, 0x4112_f0e9_d647_0b5f);
-            assert_eq!(m.rip, 0xffff_ffff_81a7_4e21);
-        }
-        #[cfg(test)]
-        if steps == 983_951_098 && m.interpret_only {
-            assert_eq!(path, 0x5834_46b9_ed07_f49a);
-            assert_eq!(pc, 0xffff_ffff_8133_7add);
-            assert_eq!(m.rip, 0xffff_ffff_8133_7ade);
-            assert!(m.control.halted);
+        if m.interpret_only && steps >= 983_936_038 {
+            // Keep diagnostic milestones tied to the verified lab image.
+            match steps {
+                983_936_038 => assert_eq!(
+                    (m.rip, path),
+                    (0x0000_0000_03ad_eec0, 0xdb35_0726_a975_2dbd)
+                ),
+                983_936_039 => assert_eq!(
+                    output_check.entry.as_ref().unwrap().retired_at,
+                    Some(983_936_039)
+                ),
+                983_936_193 => assert_eq!(
+                    (m.rip, path),
+                    (0x0000_0000_03ac_cbc8, 0xa0ce_f826_22bb_72b5)
+                ),
+                983_939_501 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_83ad_f72a, 0xf335_d509_10d5_1801)
+                ),
+                983_940_390 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_83ad_fa9b, 0xc759_6f85_e5f3_efe4)
+                ),
+                983_943_792 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8133_7bf4, 0xa768_9166_add9_1ca5)
+                ),
+                983_947_560 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8218_61ec, 0xedcd_5eae_644a_7eb4)
+                ),
+                983_947_817 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_814b_15ce, 0xd47e_17ee_e486_e290)
+                ),
+                983_949_671 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_83b0_5bc4, 0xf8aa_9b20_d0ca_dba8)
+                ),
+                983_950_018 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8143_0937, 0xe50a_a774_71f4_a05e)
+                ),
+                _ => {}
+            }
         }
         if steps > LIMIT && steps & 1023 == 0 {
             if let Err(e) = output_check.observe(&m, entry - 512, steps) {
@@ -608,8 +607,8 @@ mod tests {
             assert_eq!(r.check.samples, OUTPUT.len(), "{r:?}");
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
-        if limit >= 983_936_154 {
-            assert!(r.steps >= limit.min(983_951_098), "{r:?}");
+        if limit >= 983_936_039 {
+            assert!(r.steps >= limit.min(983_950_019), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);

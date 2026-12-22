@@ -330,7 +330,9 @@ pub fn decode_one_at(
             opcode_guest_pc,
             &mut stmts,
         )?,
-        tables::OneByteOpcode::CmpRmR8 => decode_cmp_rm_r_with_size(
+        tables::OneByteOpcode::CmpRmR8
+        | tables::OneByteOpcode::CmpR8Rm
+        | tables::OneByteOpcode::TestRmR8 => decode_compare_or_test(
             &prefixes,
             bytes,
             cursor,
@@ -338,23 +340,16 @@ pub fn decode_one_at(
             &mut stmts,
             OpSize::I8,
         )?,
-        tables::OneByteOpcode::CmpRmR => {
-            decode_cmp_rm_r(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
-        }
-        tables::OneByteOpcode::CmpR8Rm => {
-            decode_cmp_r_rm_with_size(&prefixes, bytes, cursor, &mut stmts, OpSize::I8)?
-        }
-        tables::OneByteOpcode::CmpRRm => decode_cmp_r_rm_with_size(
+        tables::OneByteOpcode::CmpRmR
+        | tables::OneByteOpcode::CmpRRm
+        | tables::OneByteOpcode::TestRmR => decode_compare_or_test(
             &prefixes,
             bytes,
             cursor,
+            opcode_guest_pc,
             &mut stmts,
             operand_size(&prefixes, true),
         )?,
-        tables::OneByteOpcode::TestRmR8 => {
-            decode_test_rm_r_with_size(&prefixes, bytes, cursor, &mut stmts, OpSize::I8)?
-        }
-        tables::OneByteOpcode::TestRmR => decode_test_rm_r(&prefixes, bytes, cursor, &mut stmts)?,
         tables::OneByteOpcode::LegacyInvalidTrap => {
             decode_one_byte_trap(&prefixes, opcode, TrapKind::Sigill, &mut stmts)?
         }
@@ -7018,18 +7013,7 @@ fn decode_group2(
     Ok(1 + modrm_bytes + extra_bytes)
 }
 
-fn decode_cmp_rm_r(
-    prefixes: &PrefixSet,
-    bytes: &[u8],
-    cursor: usize,
-    opcode_guest_pc: u64,
-    stmts: &mut Vec<Stmt>,
-) -> Result<usize, crate::DecodeError> {
-    let size = operand_size(prefixes, true);
-    decode_cmp_rm_r_with_size(prefixes, bytes, cursor, opcode_guest_pc, stmts, size)
-}
-
-fn decode_cmp_rm_r_with_size(
+fn decode_compare_or_test(
     prefixes: &PrefixSet,
     bytes: &[u8],
     cursor: usize,
@@ -7038,19 +7022,19 @@ fn decode_cmp_rm_r_with_size(
     size: OpSize,
 ) -> Result<usize, crate::DecodeError> {
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
-    let rhs_reg = map_reg(modrm.reg, &prefixes.rex, true);
-    let rhs = alloc_ref(stmts);
+    let reg = map_reg(modrm.reg, &prefixes.rex, true);
+    let reg_operand = alloc_ref(stmts);
     stmts.push(Stmt::new(
-        Some(rhs),
-        Op::LoadReg(LoadReg { reg: rhs_reg, size }),
+        Some(reg_operand),
+        Op::LoadReg(LoadReg { reg, size }),
     ));
 
-    let (lhs, used) = if modrm.mod_ == 3 {
-        let lhs_reg = map_reg(modrm.rm, &prefixes.rex, false);
+    let (rm_operand, used) = if modrm.mod_ == 3 {
+        let rm_reg = map_reg(modrm.rm, &prefixes.rex, false);
         let r = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(r),
-            Op::LoadReg(LoadReg { reg: lhs_reg, size }),
+            Op::LoadReg(LoadReg { reg: rm_reg, size }),
         ));
         (r, 1)
     } else {
@@ -7070,47 +7054,16 @@ fn decode_cmp_rm_r_with_size(
         (r, used)
     };
 
-    push_cmp_flags(stmts, lhs, rhs, size);
-    Ok(1 + used)
-}
-
-fn decode_cmp_r_rm_with_size(
-    prefixes: &PrefixSet,
-    bytes: &[u8],
-    cursor: usize,
-    stmts: &mut Vec<Stmt>,
-    size: OpSize,
-) -> Result<usize, crate::DecodeError> {
-    let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
-    let lhs_reg = map_reg(modrm.reg, &prefixes.rex, true);
-    let lhs = alloc_ref(stmts);
-    stmts.push(Stmt::new(
-        Some(lhs),
-        Op::LoadReg(LoadReg { reg: lhs_reg, size }),
-    ));
-
-    let (rhs, used) = if modrm.mod_ == 3 {
-        let rhs_reg = map_reg(modrm.rm, &prefixes.rex, false);
-        let r = alloc_ref(stmts);
-        stmts.push(Stmt::new(
-            Some(r),
-            Op::LoadReg(LoadReg { reg: rhs_reg, size }),
-        ));
-        (r, 1)
-    } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
-        let r = alloc_ref(stmts);
-        stmts.push(Stmt::new(
-            Some(r),
-            Op::LoadMem(LoadMem {
-                addr: addr_ref,
-                size,
-            }),
-        ));
-        (r, used)
-    };
-
-    push_cmp_flags(stmts, lhs, rhs, size);
+    match bytes[cursor] {
+        0x38 | 0x39 => {
+            push_cmp_flags(stmts, rm_operand, reg_operand, size);
+        }
+        0x3a | 0x3b => {
+            push_cmp_flags(stmts, reg_operand, rm_operand, size);
+        }
+        0x84 | 0x85 => push_alu_flags(stmts, BinOpKind::And, rm_operand, reg_operand, size),
+        other => return Err(crate::DecodeError::UnsupportedOpcode(other)),
+    }
     Ok(1 + used)
 }
 
@@ -7198,56 +7151,6 @@ fn decode_imul_imm(
         }),
     ));
     Ok(1 + modrm_bytes + imm_bytes)
-}
-
-fn decode_test_rm_r(
-    prefixes: &PrefixSet,
-    bytes: &[u8],
-    cursor: usize,
-    stmts: &mut Vec<Stmt>,
-) -> Result<usize, crate::DecodeError> {
-    let size = operand_size(prefixes, true);
-    decode_test_rm_r_with_size(prefixes, bytes, cursor, stmts, size)
-}
-
-fn decode_test_rm_r_with_size(
-    prefixes: &PrefixSet,
-    bytes: &[u8],
-    cursor: usize,
-    stmts: &mut Vec<Stmt>,
-    size: OpSize,
-) -> Result<usize, crate::DecodeError> {
-    let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
-    let rhs_reg = map_reg(modrm.reg, &prefixes.rex, true);
-    let rhs = alloc_ref(stmts);
-    stmts.push(Stmt::new(
-        Some(rhs),
-        Op::LoadReg(LoadReg { reg: rhs_reg, size }),
-    ));
-
-    let (lhs, used) = if modrm.mod_ == 3 {
-        let lhs_reg = map_reg(modrm.rm, &prefixes.rex, false);
-        let r = alloc_ref(stmts);
-        stmts.push(Stmt::new(
-            Some(r),
-            Op::LoadReg(LoadReg { reg: lhs_reg, size }),
-        ));
-        (r, 1)
-    } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
-        let r = alloc_ref(stmts);
-        stmts.push(Stmt::new(
-            Some(r),
-            Op::LoadMem(LoadMem {
-                addr: addr_ref,
-                size,
-            }),
-        ));
-        (r, used)
-    };
-
-    push_alu_flags(stmts, BinOpKind::And, lhs, rhs, size);
-    Ok(1 + used)
 }
 
 fn decode_xchg(
@@ -14098,6 +14001,47 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn compare_and_test_resolve_the_entire_rip_relative_operand() {
+        for (opcode, prefix, size) in [
+            (0x3a, &[][..], OpSize::I8),
+            (0x38, &[][..], OpSize::I8),
+            (0x84, &[][..], OpSize::I8),
+            (0x3b, &[0x66], OpSize::I16),
+            (0x85, &[0x66], OpSize::I16),
+            (0x3b, &[], OpSize::I32),
+            (0x85, &[], OpSize::I32),
+            (0x3b, &[0x48], OpSize::I64),
+            (0x39, &[0x48], OpSize::I64),
+            (0x85, &[0x48], OpSize::I64),
+        ] {
+            for disp in [0x01d9_3968_i32, -100] {
+                let code = [&[0xcc][..], prefix, &[opcode, 0x3d], &disp.to_le_bytes()].concat();
+                let pc = 0xffff_ffff_8147_4069u64;
+                let d = decode_one_at(&code, 1, pc).unwrap();
+                assert_eq!(d.bytes_consumed, code.len() - 1);
+                let expected = pc
+                    .wrapping_add(d.bytes_consumed as u64)
+                    .wrapping_add_signed(i64::from(disp));
+                let load = d
+                    .stmts
+                    .iter()
+                    .find_map(|s| match &s.op {
+                        Op::LoadMem(x) => Some(x),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(load.size, size);
+                assert!(d.stmts.iter().any(|s| s.result == Some(load.addr)
+                    && matches!(s.op,Op::Constant(Constant{value,..}) if value==expected)));
+                assert!(d
+                    .stmts
+                    .iter()
+                    .all(|s| !matches!(s.op, Op::StoreMem(_) | Op::StoreReg(_))));
+            }
+        }
     }
 
     #[test]

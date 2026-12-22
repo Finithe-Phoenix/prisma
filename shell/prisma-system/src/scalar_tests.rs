@@ -1419,3 +1419,103 @@ fn cs_call_checks_fetch_and_stack_before_commit() {
         assert_eq!(m.ram.word(0xc000), before);
     }
 }
+
+#[test]
+fn parrot_cmp_reads_high_half_data_then_branches_on_unsigned_borrow() {
+    const PC: u64 = 0xffff_ffff_8147_4069;
+    const DATA: u64 = 0xffff_ffff_8320_79d8;
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    m.rip = PC;
+    // Only the kernel aliases for code and data share these low RAM frames.
+    for (ptr, entry) in [
+        (0xff8, 0x1003u64),
+        (0x1ff0, 0x6003),
+        (0x6050, 0xb003),
+        (0x60c8, 0xd003),
+        (0xb3a0, 0x2003),
+        (0xd038, 0),
+    ] {
+        m.ram.write(ptr, &entry.to_le_bytes()).unwrap();
+    }
+    m.ram
+        .write(
+            0x2069,
+            &[
+                0x48, 0x3b, 0x3d, 0x68, 0x39, 0xd9, 1, 0x0f, 0x82, 0xe0, 0, 0, 0,
+            ],
+        )
+        .unwrap();
+    m.frame.gpr[7] = 1;
+    m.frame.rflags = 0x242;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.control.cr2, m.rip, m.frame.rflags), (DATA, PC, 0x242));
+    m.ram.write(0xd038, &0xc001u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    for (word, cf, target) in [(2u64, 1, PC + 13 + 0xe0), (1, 0, PC + 13), (0, 0, PC + 13)] {
+        m.ram.write(0xc9d8, &word.to_le_bytes()).unwrap();
+        m.rip = PC;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[7], m.frame.cf), (PC + 7, 1, cf));
+        assert_eq!(m.ram.word(0xc9d8), Ok(word));
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, target);
+    }
+}
+
+#[test]
+fn rip_test_and_cmp_respect_read_only_data_and_operand_order() {
+    let mut t = Translator::for_dispatch();
+    for (op, flags) in [(0x85, 0x246), (0x39, 0x202), (0x3b, 0x297)] {
+        let mut m = raw(&[0x48, op, 5, 0xf9, 0x1f, 0, 0]);
+        m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+        m.ram.write(0x4000, &2u64.to_le_bytes()).unwrap();
+        m.frame.gpr[0] = 1;
+        m.frame.rflags = 0x202;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.frame.rflags, m.frame.cf), (flags, flags & 1));
+        assert_eq!((m.frame.gpr[0], m.ram.word(0x4000)), (1, Ok(2)));
+        assert_eq!(m.ram.word(0xb020).unwrap() & 64, 0);
+    }
+}
+
+#[test]
+fn segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x65, 0xf6, 5, 0xf3, 0x06, 0xb0, 2, 0xf0, 0x74, 0x52];
+    let mut m = raw(&code);
+    m.ram.write(0xc000, &[0x0f, 0x10]).unwrap();
+    m.frame.rflags = 0x203;
+    for (address, pc) in [(0xc000u64, ENTRY + 10 + 0x52), (0xc001, ENTRY + 10)] {
+        m.rip = ENTRY;
+        m.frame.gs_base = address.wrapping_sub(ENTRY + 8 + 0x2b006f3);
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.cf), (ENTRY + 8, 0));
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, pc);
+        assert_eq!(m.ram.read(0xc000), Ok([0xf, 0x10]));
+    }
+    let mut m = raw(&[0x64, 0x48, 0xf7, 3, 0, 0, 0, 0x80]);
+    m.frame.fs_base = 0x3000;
+    m.frame.gpr[3] = 0xffc;
+    m.ram.write(0x3ffc, &(1u64 << 63).to_le_bytes()).unwrap();
+    m.ram.write(0xb020, &[0; 8]).unwrap();
+    m.frame.rflags = 0x243;
+    m.frame.cf = 1;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+        (ENTRY, 0x4000, 0x243, 1)
+    );
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 8, 0x286, 0));
+    assert_eq!(m.ram.word(0x3ffc), Ok(1 << 63));
+}
