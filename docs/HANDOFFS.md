@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Comparación de cadenas y vista de COM1 · 22 de diciembre de 2026
+
+La [prueba de 0.75](HANDOFF/CPU-SM-X910.md) alcanzó PCMPEQD en
+0x4edd5c. La pantalla muestra la salida serie de Linux durante el
+arranque. Falta confirmar el PID, el teclado y la salida de /init.
+
 ## F3-SYS-002 · Relleno de memoria y recepción por COM1 · 22 de diciembre de 2026
 
 La [prueba de 0.74](HANDOFF/CPU-SM-X910.md) superó PSHUFD y llegó a

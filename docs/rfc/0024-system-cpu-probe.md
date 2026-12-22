@@ -1482,3 +1482,28 @@ cola y comprueba el orden de lectura y su reinicio. El receptor y el
 controlador se descartan con la máquina. La prueba inyecta un byte
 en el receptor virtual. Falta conectar el teclado de Android y probar
 una orden con la consola de Linux.
+
+### Comparación de cadenas y salida de COM1 en Android · 0.75
+
+Las formas de memoria de MOVLPD y MOVHPD leen ocho bytes mediante
+la MMU. El IR usa `VecInsertLane` para actualizar la mitad baja o alta
+del XMM. La otra mitad se conserva. Las pruebas verifican el valor
+anterior del registro, el límite de página y la reanudación tras un fallo.
+El filtro de instrucciones escalares admite también los intercambios
+de acumulador con registro de los opcodes 91 a 97.
+
+En el ejecutable fijado de BusyBox, las rutinas de 0x430360 y 0x4317b0
+se ejecutan hasta RET en una máquina de prueba. Se contrastan los
+resultados exactos de 2 688 comparaciones con bytes sin signo, órdenes
+de punteros invertidos y las dieciséis alineaciones relativas. Un
+terminador ocupa el último byte legible. Esta prueba separa la cobertura
+de instrucciones de la ejecución de procesos por el kernel.
+
+La ejecución extensa expone una vista de la salida de COM1. Rust
+procesa hasta los últimos 1 024 bytes cuando cambia la longitud.
+Selecciona cuatro líneas no vacías de hasta 92 caracteres y filtra
+controles. JNI libera la referencia local en cada llamada. El panel
+muestra la última actualización pendiente cada 1,6 segundos como
+máximo. La cancelación sigue consultándose cada 1 048 576 pasos.
+El informe final usa la salida original. Se comprueba la cancelación
+antes de la primera instrucción incluso con la entrada en cero.

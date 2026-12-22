@@ -4,6 +4,63 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Comparación de cadenas de BusyBox y vista en vivo de COM1 · APK 0.75-lab
+
+El kernel de Parrot 7.5 ejecutó BusyBox amd64 en modo usuario con
+la imagen CPIO de diagnóstico. Superó MOVLPD en 0x43037a y avanzó
+13 175 pasos más que en 0.74. La parada actual es PCMPEQD en
+0x4edd5c (`66 0f 76 c0`). COM1 termina en `Run /init as init process`.
+Aún falta una línea producida por el script y confirmar el PID.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 629 030 | `3bc4332773729bb2` | 6 027 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 885 999 | 1 551 500 533 | 2 801 054 806 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+La vista de COM1 actualiza las últimas cuatro líneas durante la prueba.
+La captura `sys001bq_init-com1.png` muestra la inicialización de devtmpfs.
+El kernel indica que carece de acceso a la configuración PCI. El perfil
+actual simula un bus vacío. El control sin raíz conserva el pánico VFS
+esperado. Ninguno de los arranques prueba un escritorio ni un disco.
+
+En las cuatro ejecuciones se cotejaron 144 líneas de 48 muestras de la
+vista en vivo con el informe completo. Las tres pruebas con ramdisk
+alcanzaron 13,40, 13,20 y 13,11 millones de pasos por segundo entre
+la primera y última muestra de progreso (217, 217 y 214 segundos).
+Estas tasas corresponden al arranque, sin entorno gráfico.
+
+El primer ensayo local de cancelación en la dirección cero detectó
+una resta sin verificar al calcular la base del informe. Se conservó
+`sys001bqEntry1.log` con código 101. La prueba corregida y los demás
+controles terminaron con código cero.
+
+### Validación de 0.75
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `7372dd89f9a1732b40fe87d0a093ede5b312dc26a0938bbf2cffb9f4c3d0e460` |
+| Informe con initramfs | `77bbd0ab3d099144f894353f87272119430dc7ad88853e04212a7427a13338d0` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 286 pruebas de sistema en WSL y 270 en ARM64. El grupo ARM64
+excluyó nueve pruebas de imagen. Otras cinco con BusyBox pasaron por
+separado, incluidas 2 688 comparaciones de cadenas. El APK ejecutó
+ambos arranques. Pasaron 152 pruebas del backend y dos de
+integración, 314 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bq*`, `sys001iEntryBQ`,
+`fluidSys001bq`. Capturas `sys001bq_init-tail.png` y `sys001bq_ex-tail.png`.
+
 ## BusyBox rellena memoria y llega a la comparación de cadenas · APK 0.74-lab
 
 El kernel amd64 de Parrot y el BusyBox del initramfs de diagnóstico
