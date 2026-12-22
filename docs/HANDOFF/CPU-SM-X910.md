@@ -4,6 +4,65 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux inicializa devtmpfs y consulta PCI · APK 0.60-lab
+
+La prueba extensa del APK superó SHRD. En COM1 Linux informó
+`smp: Brought up 1 node, 1 CPU` y `devtmpfs: initialized`. Después
+registró los gobernadores térmicos y liberó 48 KiB de alternativas SMP.
+La vCPU llegó a la detección PCI con `OUT DX, AL`. La ejecución se detuvo
+al encontrar un puerto de E/S sin implementar. Faltan la consola
+interactiva, la carga del initramfs y el disco de Parrot.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos | 1 335 452 924 |
+| Huella de RIP y registros generales | `99becd997803de42` |
+| JIT ARM64 | 572 838 027 instrucciones y 572 281 688 aciertos |
+| Reutilizaciones de IR | 1 210 713 593 |
+| IRQ0 | 468, primer retorno verificado en 1 179 603 260 |
+| INT3 y retorno a 0xffffffff83ae39da | Pasos 1 183 143 228 y 1 183 143 682 |
+| Barreras | 466, primera LFENCE en 0xffffffff81001d51 |
+| Última instrucción completada | 0xffffffff83b662d2 · MOV EDX, 0xCFB |
+| RIP pendiente | 0xffffffff83b662d7 · EE · OUT DX, AL |
+| SHA-256 del APK instalado | `4fa48edefee9faf8d559b19e0e7cb429c8657db69c3fde2a6f833ad9f9f8071e` |
+| SHA-256 del informe | `3a114e6ad7d62c84a010677d10ea9020258e5d003db402d58f22ce8a1392a470` |
+
+### Del desplazamiento doble a la detección de PCI
+
+El [intérprete de sistema](../rfc/0024-system-cpu-probe.md) ejecuta
+SHRD y SHLD. La prueba del kernel comprueba la huella, los cinco bytes
+de SHRD en 0xffffffff813ee115 y el avance exacto a 0xffffffff813ee11a.
+El informe de la tableta avanzó 70 489 676 pasos desde la parada anterior.
+
+Para F3-SYS-002, conservar las consultas tempranas por palabra de 0.36.
+El [sondeo directo de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/pci/direct.c)
+coincide con el ELF verificado. En 0xffffffff83b662d0 Linux carga AL con
+1, escribe un byte en 0xCFB y prueba el registro de dirección de 32 bits
+en 0xCF8. Con el bus vacío puede probar el segundo mecanismo en
+0xffffffff83b663b1. Aislar los accesos de byte a 0xCFB, 0xCF8 y 0xCFA
+del registro de dirección de 32 bits. Verificar la restauración de ese
+registro y la respuesta de bus vacío sin exponer puertos de Android.
+ACPI sigue sin una RSDP válida y no hay dispositivos PCI conectados.
+
+### Validación de 0.60
+
+Coincidieron los tres informes extensos de la tableta y se cotejaron las
+tres pruebas cortas y los tres controles de CPU. El intérprete de WSL
+reprodujo los pasos, la huella, los RIP, la FPU, IRQ, INT3, las barreras,
+el puerto y los 8 971 caracteres de COM1. Los perfiles 0.57 y 0.58
+conservaron sus huellas. Se comprobaron la identidad del APK instalado,
+la imagen privada y el marcador del entorno ARM64.
+
+Pasaron 230 pruebas de sistema en WSL, incluidas 5 184 comparaciones de
+desplazamientos dobles con la CPU x86-64. Pasaron 220 pruebas aisladas en
+ARM64. Se excluyeron del binario auxiliar las tres pruebas que requieren
+la imagen privada. El APK usa la imagen privada con el perfil actual.
+Pasaron 150 pruebas del backend y dos de integración, 308 del decodificador
+y cinco de integración, formato, Clippy en ambos destinos, ASan con
+detección de fugas, 22 pruebas locales de Android y 1 188 de CTest.
+Registros locales `sys001bb*`, `sys001iEntryBB` y `fluidSys001bb`.
+Capturas `sys001bb_ex-done.png` y `sys001bb_ex-tail.png`.
+
 ## Linux monta su raíz inicial sobre nullfs · APK 0.59-lab
 
 En **Kernel amd64** y **Prueba extensa** se comprobó el primer LFENCE.
@@ -1567,6 +1626,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | MOVAPS, MOVUPS, MOVDQA, MOVDQU, XORPS, PXOR y PADDD | Registros XMM y MMU | Fallos precisos, alias y cruces de página | `compare_xmm_integer_lanes_against_native_sse2` y `xmm_memory_fault_is_atomic_and_retry_revalidates_the_second_page` |
 | LDMXCSR y STMXCSR | Control de la FPU | Máscara y alineación | `mxcsr_roundtrips_without_16byte_alignment_and_rejects_reserved_bits` |
 | BTS con DS | Actualización de memoria | REX e invalidación del código parcheado | `kernel_lock_to_ds_patch_keeps_the_rex_index_and_invalidates_cached_bytes` y 0.59 |
+| SHLD y SHRD | Intérprete de sistema, registros y MMU | Comparación con x86, límites de página, FS, GS y reintento | `differential_double_shifts_against_native_x86_64` y 0.60 |
 | VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 

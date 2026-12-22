@@ -1101,3 +1101,32 @@ Referencias de [LFENCE](https://www.felixcloutier.com/x86/lfence),
 [SFENCE](https://www.felixcloutier.com/x86/sfence),
 [LDMXCSR](https://www.felixcloutier.com/x86/ldmxcsr) y
 [STMXCSR](https://www.felixcloutier.com/x86/stmxcsr).
+
+### Desplazamientos dobles en la vCPU · 0.60
+
+El traductor de aplicaciones ya decodificaba el inmediato sobre registros
+de 32 y 64 bits. Para el arranque, `system_double_shift64` decodifica
+el destino antes de acceder a las páginas del invitado. Se usan las
+rutinas compartidas de ModR/M, SIB, REX y dirección relativa a RIP.
+La ruta de sistema ejecuta estas instrucciones en el intérprete Rust.
+La ejecución con CL toma el valor antes de escribir el destino, incluso
+si CL forma parte del propio destino. En la forma con inmediato, ese
+byte también cuenta para calcular el siguiente RIP.
+
+Las variantes [SHLD](https://www.felixcloutier.com/x86/shld) y
+[SHRD](https://www.felixcloutier.com/x86/shrd) admiten 16, 32 y 64 bits.
+La cuenta se reduce a cinco bits para palabras y dobles palabras y a
+seis bits para 64 bits. Ante una cuenta efectiva de 17 a 31 en una
+palabra de 16 bits, Prisma detiene la ejecución sin modificar el estado.
+Esa combinación tiene resultado indefinido. Para la cuenta cero se
+conservan las banderas. Toda escritura de 32 bits a un registro limpia
+su mitad alta. OF se actualiza para un bit y se conserva cuando queda
+indefinido. La escritura de memoria comprueba todas las páginas y la
+vCPU solo actualiza las banderas tras completar el acceso.
+
+La prueba diferencial x86-64 recorre los 256 valores de CL, las dos
+direcciones, tres anchos y cuatro pares de operandos, excluyendo los
+casos indefinidos. Compara el destino y las banderas definidas en
+5 184 casos. Las pruebas aisladas incluyen el inmediato del kernel,
+registros extendidos, alias de CL, el límite de captura en página,
+FS y GS con SIB, un fallo de escritura y el reintento correcto.

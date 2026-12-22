@@ -1,5 +1,12 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-001 · SHRD y devtmpfs en la SM-X910 · 22 de diciembre de 2026
+
+En la [prueba de 0.60](HANDOFF/CPU-SM-X910.md), Linux superó SHRD,
+inicializó devtmpfs y activó una CPU. Retomar F3-SYS-002 en el acceso
+de byte a 0xCFB, durante la detección de PCI. F3-SYS-001 conserva
+pendientes de cobertura de instrucciones y excepciones.
+
 ## F3-SYS-001 · Barreras y VFS en la SM-X910 · 22 de diciembre de 2026
 
 La [prueba de 0.59](HANDOFF/CPU-SM-X910.md) ejecutó el LFENCE instalado
