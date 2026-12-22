@@ -2,11 +2,10 @@
 
 ## F3-SYS-001 · SM-X910 · 21 de diciembre de 2026
 
-La [prueba 0.17](HANDOFF/CPU-SM-X910.md) en la tableta verifica el primer
-MiB del ELF a 16 777 216 instrucciones. F3-SYS-001 sigue en curso.
-Continuar en Rust con la descompresión completa y la identificación del
-salto al kernel. Conservar el control del primer MiB y el rechazo de
-imágenes modificadas. No saltar instrucciones para avanzar.
+La [prueba extensa 0.18](HANDOFF/CPU-SM-X910.md) alcanzó la entrada del
+kernel principal en la tableta. Continuar F3-SYS-001 en Rust con PUSHFQ
+en 0x12de460 y verificar CPUID sin ampliar el perfil artificialmente.
+Conservar el control SHA-256 de los 64 253 108 bytes y la entrada al ELF.
 Reproducir con PRISMA_LAB_VMLINUZ y **Kernel amd64**. El perfil ARM64
 es independiente de esta prueba.
 

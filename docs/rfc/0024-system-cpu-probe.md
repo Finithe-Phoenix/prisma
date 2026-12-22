@@ -259,3 +259,47 @@ límite es de entradas, no de bytes. Un fallo en una traducción de
 reemplazo libera el mapeo anterior de esa vía. El código se vuelve a leer
 con los permisos vigentes en cada acceso. Se mantienen las pruebas de
 alias, cambio de modo, colisiones, orden LRU y destrucción.
+
+### Prueba extensa y evidencia de entrada en 0.18
+
+El panel ejecuta una prueba breve de 16 777 216 instrucciones. Al terminar
+por presupuesto se puede iniciar otra desde cero con un máximo de
+4 294 967 295. Cada 1 048 576 instrucciones retiradas, Rust informa al
+hilo de trabajo de Android del contador, RIP, instrucciones vía JIT y
+tamaño de la última muestra. El panel limita la actualización visible y
+deja el hilo principal libre. Detener se atiende entre instrucciones.
+Una REP en curso puede retrasar la cancelación. Al ocultar la actividad
+se cancela el ensayo. El código de la vCPU, la RAM y los mapeos del JIT
+pertenecen a la ejecución en curso y se liberan al salir del bucle.
+
+Con el vmlinuz fijado por SHA-256, la prueba observa los primeros 4, 8,
+16 y 32 MiB del ELF y finalmente sus 64 253 108 bytes. Busca el sufijo de
+ocho bytes de cada intervalo cada 1 024 instrucciones después de la prueba
+breve. El sufijo solo sirve como señal para tomar la muestra. La evidencia
+es el SHA-256 de **todo** el intervalo. La referencia se calcula por
+separado con libzstd y solo se compara automáticamente en pruebas del
+host. El APK muestra la última huella calculada para su contraste externo.
+No se inyectan instrucciones, saltos, datos ni resultados en la vCPU.
+
+Al muestrear el ELF completo se leen la entrada y los encabezados PT_LOAD
+del propio invitado. Para esta imagen sin aleatorización, la entrada
+física se busca dentro de los bytes de archivo de cada segmento. El
+observador guarda los 16 primeros bytes y comprueba que coincidan en
+la dirección física de destino al retirarse la instrucción con ese RIP.
+Depende del mapa identidad inicial. La comparación no se usa para cambiar
+el destino ni para cargar el segmento. No usar esta observación como
+prueba general de arranque con KASLR, mapeos no identidad u otro kernel.
+
+El perfil reconoce las sugerencias PREFETCH admitidas por el decodificador
+y ENDBR64 con CET ausente. Se añaden LGDT y LIDT con desplazamiento de
+ocho bits sobre RSP, LEAVE de 64 bits y cargas de DS, ES y SS desde la
+GDT. El subconjunto comprobado requiere datos planos, escritura habilitada
+y bit de acceso ya establecido. MOV SS mantiene la inhibición de IRQ hasta
+la siguiente instrucción. Quedan fuera los descriptores no planos, la LDT
+y la actualización del bit de acceso en memoria.
+
+La primera copia de un segmento PT_LOAD usa 4 200 148 palabras de
+64 bits. El límite anterior de 4 194 304 impidió esa copia después de
+descomprimir. El nuevo máximo de 8 388 608 elementos limita cada REP
+a 64 MiB o menos. Se valida cada acceso. Un fallo deja RCX, RSI y RDI
+en el elemento pendiente y no adelanta RIP.

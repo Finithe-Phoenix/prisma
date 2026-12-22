@@ -27,6 +27,30 @@ Para compilar se requiere Cargo estable en PATH, el destino
 bajo `$ANDROID_HOME/ndk`. El script genera la biblioteca JNI del workspace
 con el archivo de bloqueo y la empaqueta en el APK de laboratorio.
 
+## Kernel amd64 de laboratorio
+
+Con la sesión de escritorio cerrada, **Kernel amd64** abre un ensayo
+de Prisma Core independiente de PRoot. El botón solo aparece si ya
+existe `no_backup/parrot-7.5-amd64.vmlinuz` en el almacenamiento
+privado del paquete. El APK no incluye el kernel. El cargador en Rust
+verifica el tamaño y la huella del vmlinuz de la ISO 7.5 aprobada antes
+de ejecutarlo. Se usa el protocolo directo de 64 bits y 96 MiB de RAM
+invitada. Se muestra la salida de COM1. El laboratorio sigue sin disco
+ni initramfs.
+
+1. Pulsar **Kernel amd64**. La prueba breve tiene un límite de 16 777 216
+   instrucciones. El informe da el recorrido y el SHA-256 del primer MiB.
+2. Pulsar **Prueba extensa** en el resultado para reiniciar el ensayo desde
+   el comienzo con un límite superior. Se muestran las instrucciones
+   ejecutadas, el uso del JIT, RIP, el tiempo y la última muestra de
+   memoria. El tamaño de muestra es un punto de control, no un porcentaje.
+3. Mantener el panel visible. **Detener** solicita el cierre al motor.
+   El informe de cancelación aparece tras salir del bucle. **Cerrar**
+   vuelve al panel de Linux. Si la actividad deja de estar visible se
+   cancela el ensayo. La prueba no guarda estado del invitado.
+4. Comparar el informe con la [evidencia por versión](../../../docs/HANDOFF/CPU-SM-X910.md).
+   Solo la huella completa del intervalo permite validar sus bytes.
+
 ## Instalación y uso
 
 Instalar la compilación firmada del paquete `dev.prismaemu.linux`. Al abrir

@@ -4,9 +4,141 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Entrada en el kernel principal · APK 0.18-lab
+
+En la SM-X910, pulsar **Kernel amd64** y, al terminar la prueba breve,
+**Prueba extensa**. Cada arranque comienza desde el vmlinuz verificado.
+El APK `dev.prismaemu.linux` 0.18-lab usa la CPU de Prisma en Rust,
+una vCPU, RAM de 96 MiB y un puerto COM1 virtual. El perfil ARM64 que se
+ve detrás del diálogo no participa en el ensayo. No se ha montado la ISO.
+
+| Control | Resultado de la ejecución extensa en ARM64 |
+| --- | --- |
+| Primer salto al descompresor reubicado | 0x4da4bc0 |
+| Muestra de 64 253 108 bytes | Paso 983 902 208 |
+| Primera instrucción completada en la entrada del ELF | 0x3adeec0 en el paso 983 936 038 |
+| Pasos retirados al detenerse | 983 936 153 |
+| JIT ARM64 | 427 376 504 instrucciones y 425 741 549 reutilizaciones |
+| Reutilizaciones de IR | 893 544 438 |
+| Huella de registros generales y RIP | `7d58d2e3aae4d8bd` |
+| Última instrucción completada | CALL en 0x3adeeee |
+| Próxima instrucción | PUSHFQ en 0x12de460, byte 9c |
+| Serie | Mensaje temprano de nokaslr, sin bytes omitidos |
+
+El invitado produjo íntegramente la salida de Zstandard sin recibir el
+contenido de referencia. El flujo contiene el ELF y datos de reubicación.
+La siguiente tabla recoge las huellas de prefijos desde la dirección física
+0x1000000, comparadas por el ensayo extendido de WSL con libzstd. La
+tableta presenta en pantalla la última muestra completa. El instante de
+muestreo no identifica la instrucción exacta que escribió el último byte.
+
+| Bytes | Paso de muestreo | SHA-256 |
+| --- | --- | --- |
+| 4 194 304 | 16 778 240 | `4d7e8b12fdb16ccc0a2e5712ea49be2dccfa3777cd015cc1490f64145aae0324` |
+| 8 388 608 | 106 724 352 | `00489b228bd39b52fb9251b85c2b2e94528a55e8524d9592eb23d30a28277d1a` |
+| 16 777 216 | 275 145 728 | `5ff6e0cbdcc9fac03ab7ffd731b908e755b3ee1cc85a105f7b64a99e5cb6a630` |
+| 33 554 432 | 616 512 512 | `add5a4a780356b0daacbab142cde9f54977742276007c50e5b407f4cd78ed785` |
+| 64 253 108 | 983 902 208 | `4fbc0697232f48926dc155fcb5edc6692fd23afc8ec3f6f5b214d17be5eaeb4d` |
+
+El encabezado indica tres entradas de programa. El segundo PT_LOAD comienza
+en el desplazamiento 0x2400000 y se carga en 0x3200000. La entrada declarada
+0x3adeec0 corresponde al desplazamiento 0x2cdeec0. El observador verificó
+los primeros 16 bytes del destino al completar la primera instrucción,
+`MOV R15, RSI`. El programa invitado eligió y alcanzó esa dirección.
+El límite anterior de REP bloqueaba la copia del primer segmento. El
+[registro de diseño](../rfc/0024-system-cpu-probe.md) explica el cambio.
+
+### Cobertura de modo sistema y siguiente diagnóstico
+
+| Instrucciones | Ruta en Prisma | Comprobación |
+| --- | --- | --- |
+| PREFETCHT0 con memoria | El decodificador valida ModRM y desplazamiento. El IR de la sugerencia no altera el estado | Direcciones ausentes sin lectura y codificaciones inválidas rechazadas |
+| REP MOVSQ y STOS | Intérprete de cadenas con MMU por elemento | Cruce de página, solapamiento y límite por instrucción |
+| MOVZX EDI,AH | IR con selección de byte alto en el intérprete | AH frente a SPL, extensión de los otros tres registros |
+| ENDBR64 | CPU con CET ausente | Entrada a la rutina en 0x3accb50 |
+| LGDT, LIDT sobre RSP, MOV DS, SS y ES | CPU y descriptores del invitado | Privilegios, presencia, tipo y sombra de interrupciones de SS |
+| LEAVE | Carga mediante MMU antes de actualizar RBP y RSP | Fallo sobre el segundo tramo de la lectura |
+| PUSHFQ | Pendiente | Reproducible tras entrar en el kernel, antes de la comprobación de CPUID |
+
+Reanudar en `shell/prisma-system/src/cpu.rs` con PUSHFQ de 64 bits.
+Probar ida y vuelta con POPFQ, bits reservados, RF y VM en la imagen
+apilada, y escritura fallida sin cambiar RSP ni RIP. El desensamblado de
+la imagen muestra una máscara 0x07008161 sobre CPUID.1:EDX en 0x12de4e9.
+El perfil actual solo publica 0x60 en ese campo. Verificar la semántica
+de cada capacidad antes de exponerla en el perfil de sistema. No se ha
+observado aún el resultado de esa rutina en el arranque de la tableta.
+
+### Reproducir la comprobación de 0.18
+
+Para el host usar la ruta de la sección de 0.16 y el mismo vmlinuz de la
+tabla de 0.15. Ejecutar desde el repositorio nativo de WSL.
+
+```bash
+test -s "$PRISMA_LAB_VMLINUZ" || exit 1
+scripts/prisma-local-run.sh sys-elf env PRISMA_LAB_STEPS=4294967295 \
+  cargo +stable test --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib -- --nocapture
+```
+
+Buscar las cinco líneas `ELF verified` y el informe `HOST IR`. Comparar
+RIP, huella, contador, muestra, dirección de entrada y paso. El intérprete
+del host informa cero operaciones JIT por diseño. La prueba corta sin
+PRISMA_LAB_STEPS no certifica el recorrido extenso.
+
+### Validaciones de 0.18
+
+Tres ciclos físicos extensos produjeron informes idénticos. Se verificaron
+también tres pruebas breves y tres de CPU, con iguales resultados dentro
+de cada grupo. El panel seguía mostrando progreso a los 131–133 segundos
+en las tres pruebas extensas. Son tiempos de muestreo de la interfaz.
+El rendimiento interactivo sigue sin medirse. Tras los controles no se
+observó el hilo de kernel en ejecución. El heap nativo notificó 18 007 KiB
+asignados y 114 620 KiB libres en su reserva. La PSS de todo el proceso era
+248 656 KiB en esa muestra. El archivo testigo del perfil ARM64 y el
+vmlinuz privado conservaron sus huellas.
+
+El resultado en el host fue de 983 936 153 pasos con la misma huella
+de RIP y registros generales, el mismo instante de muestreo del resultado
+completo y la misma entrada al kernel. Esa ejecución usó exclusivamente
+el intérprete de pruebas de Prisma. La comparación de recorridos utiliza
+el mismo decodificador. La descompresión con libzstd es una segunda fuente
+independiente para los datos.
+
+Se comprobó **Detener** en otra ejecución a 47 185 920 instrucciones,
+con la muestra de 4 MiB correcta. Se cerró el resultado y se volvió a
+arrancar desde el comienzo. El informe de cancelación no se contó como
+ejecución completa. El botón **CPU x86-64** conserva su prueba independiente.
+La ruta de Android usa una ventana de progreso y JNI. La CPU y las
+mediciones se implementan en Rust.
+
+```text
+APK 0.18    1b8c44df1d4bd67c4b3e5512354d8455b74e492e6d2f0a71b398260d459578f5
+Informe     672a05462ba5b26f360b0b4d82e8872a71347e003f1a326d774903b3d5c87c45
+```
+
+Los artefactos locales están en
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+Los prefijos son `sys001l_first` para la cancelación y `sys001l_ex`
+para las pruebas extensas. Los registros de WSL se guardan en
+`~/prisma-logs/F3-WN-019-20261221/`. El primer encuentro con PREFETCHT0
+está en `sys001iElfL`. El límite de REP se documenta en `sys001iPrefL`.
+Ambos ensayos devolvieron 0 al cumplir los controles anteriores. Sus
+informes constatan dos paradas por causas distintas. La verificación
+actual se encuentra en `sys001iEntryL`.
+
+La compilación final `fluidSys001lB` pasó la verificación de firma y la
+comparación del archivo instalado. Pasaron formato y Clippy de Rust en
+el host, Clippy para Android ARM64, 296 + 5 pruebas del decodificador,
+71 de sistema, 367 de biblioteca con ASan y detección de fugas, 22 de
+integración Python y 1 181 del núcleo C++ sin los casos de señales.
+CTest completo pasó 1 188 de 1 188 casos. Se conservan los registros
+en `~/prisma-logs/F3-WN-019-20261221/` con prefijos `sys001l` y
+`fluidSys001lB`. El APK es de laboratorio y requiere que el archivo
+vmlinuz se encuentre ya en el directorio privado.
+
 ## Primer MiB del ELF comprobado · APK 0.17-lab
 
-La versión instalada es `dev.prismaemu.linux` 0.17-lab. **Kernel amd64**
+En este corte se usó `dev.prismaemu.linux` 0.17-lab. **Kernel amd64**
 ejecuta código de la imagen verificada de Parrot 7.5 en el motor Rust.
 Tres ciclos físicos retiraron 16 777 216 instrucciones cada uno. Pararon
 al alcanzar el presupuesto, con la próxima instrucción en 0x4dbde99. El
