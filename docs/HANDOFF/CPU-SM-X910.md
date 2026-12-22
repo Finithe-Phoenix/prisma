@@ -4,6 +4,84 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## systemd amd64 · paso 3.7 en curso
+
+El [perfil de systemd](../../shell/prisma-system/src/linux/systemd_lab.rs)
+usa 160 MiB de RAM invitada, una vCPU y el mismo kernel verificado. El
+[manifiesto](../../shell/prisma-system/src/linux/systemd-amd64.tsv) fija
+22 ELF de la ISO de Parrot 7.5 amd64, de 20 420 600 bytes en conjunto.
+Incluye systemd y systemd-shutdown 257.13-1~deb13u1, el cargador y las
+dependencias directas y transitivas encontradas con readelf. Se verificó
+la extracción por segunda vez con comparación de bytes. El sistema de
+archivos es un ramdisk de diagnóstico con BusyBox de Ubuntu y unidades
+de prueba. La sesión omite el disco para aislar el arranque de servicios.
+
+El [extractor](../../tools/android/parrot/tests/extract-systemd-lab.sh)
+lee el SquashFS con unsquashfs desde el byte 18 188 288 de la ISO
+verificada. Las dos extensiones ISO9660 de filesystem.squashfs son
+contiguas. Usa un hilo y comprueba el tamaño y SHA-256 de cada archivo.
+La tableta comprueba de nuevo las huellas antes de ejecutar código.
+
+```bash
+work=$(mktemp -d)
+bash tools/android/parrot/tests/extract-systemd-lab.sh "$iso" "$work/systemd"
+scripts/prisma-local-run.sh systemd-boot cargo +stable build --locked --offline \
+  --manifest-path shell/Cargo.toml -p prisma-system --release \
+  --target aarch64-linux-android --example systemd_boot
+```
+
+Transferir los 22 archivos, vmlinuz, busybox y systemd_boot a una carpeta
+temporal nueva de modo 0700 en la tableta. Dar permiso de ejecución solo
+al programa ARM64. En ese directorio ejecutar `./systemd_boot .`.
+En WSL usar PRISMA_LAB_SYSTEMD para la ruta de los 22 archivos,
+PRISMA_LAB_VMLINUZ y PRISMA_LAB_BUSYBOX para verificar el montaje del
+ramdisk y el mapa E820 en la prueba local.
+
+En la SM-X910 el primer arranque alcanzó `PRISMA_SYSTEMD_EXEC pid=1`.
+Es el mensaje del shell antes de exec. A los 239,04 s Prisma se detuvo
+con Unsupported en 0x7f226a27feab, paso 3 256 297 563, huella
+81642c2b7ad23ba2. Los bytes 0f 31 80 25 corresponden a RDTSC y el
+inicio de AND en ld-linux-x86-64.so.2, desplazamiento 0x1deab.
+El primer binario ARM64 dio
+`cba44bb4e6d1008e04fbb4a0d3faf435d1143e0f547e517f88b3583fb38f2d3d`.
+
+Con RDTSC y la comprobación de CR4.TSD de `7457c114`, la orden de
+apagado se solicita al terminar el servicio de comprobación. La unidad
+de arranque permanece activa hasta ejecutar su ExecStop. El último
+servicio exige shutdown.target, ejecuta sync y solicita el apagado.
+El segundo programa ARM64 tuvo SHA-256
+`dfcb0902ca6d3b9fcb5b65787bebc38beaf3824382a26151b99a08b56da5b8e8`.
+
+Este segundo intento superó la lectura del contador. El cargador
+se detuvo en 0x7ff91bf522e1 al llegar a MOVHLPS xmm6,xmm3, bytes
+0f 12 f3 en el desplazamiento 0x82e1. Tras 238,97 s se habían ejecutado
+3 253 734 338 pasos, huella 8e0bbedd4c98012b. Cada arranque puede
+cambiar la ubicación de las bibliotecas del usuario. La identificación
+usa el desplazamiento dentro de la página y los bytes de los segmentos
+ejecutables de los ELF verificados.
+
+El tercer intento empleó el [decodificador](../../shell/prisma-decoder/src/decode.rs)
+con MOVHLPS entre registros y MOVLPS desde memoria.
+SHA-256 del programa ARM64
+`e932b5d04ca7013793dc7865c6155003cf01049a8eefe3e57f9de6e5eb3030e0`.
+
+MOVHLPS se ejecutó en la SM-X910. Al cabo de 242,55 s la consola
+anunció `/lib/x86_64-linux-gnu/libc.so.6: CPU ISA level is lower than required`.
+Al salir PID 1 con 127, Linux terminó en GuestPanic con código
+0x00007f00, paso 3 259 677 142 y huella 13579efa80f397d2.
+readelf identifica x86-64-baseline en la libc verificada. La
+[comprobación de glibc](https://codebrowser.dev/glibc/glibc/sysdeps/x86/get-isa-level.h.html)
+incluye CMOV, CX8 y MMX que este perfil de Prisma aún no anuncia.
+Hay que validar cada capacidad antes de ofrecerla. Conservar el perfil
+anterior como control y repetir el arranque en hardware.
+
+Pasaron 316 pruebas de biblioteca y cinco de integración del decodificador,
+325 del motor de sistema y 1 181 del core con 7 674 aserciones sin
+signal_handler. Se repitieron las 641 pruebas de biblioteca Rust con
+ASan y detección de fugas. La SM-X910 pasó 304 pruebas de biblioteca
+ARM64, con 13 casos verified_lab_image filtrados. El ensayo del cargador
+se ejecutó aparte. El APK instalado sigue en 0.80-lab.
+
 ## Disco del invitado · paso 3.6
 
 Se verificó el [controlador Rust](../../shell/prisma-system/src/virtio.rs)

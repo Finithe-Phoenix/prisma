@@ -270,7 +270,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.4 | Verificado en 0.78 con órdenes y respuestas de BusyBox amd64 por COM1 |
 | 3.5 | Verificado en 0.80 con fork, SIGTERM, SIGKILL, wait4, memoria compartida y copia en escritura |
 | 3.6 | Verificado en la SM-X910. Linux montó ext4 por VirtIO, escribió y desmontó. Un segundo arranque recuperó ambos archivos. |
-| 3.7 | systemd inicializa servicios y permite un apagado ordenado |
+| 3.7 | En curso. El cargador de Parrot pide x86-64-baseline. Falta demostrar el inicio de servicios y el apagado ordenado. |
 | 3.8 | Debian amd64 mínimo ejecuta programas y gestiona archivos |
 | 3.9 | Kernel e initramfs oficiales de Parrot arrancan directamente |
 | 3.10 | Firmware UEFI compatible y cargador de la ISO arrancan desde el medio original |

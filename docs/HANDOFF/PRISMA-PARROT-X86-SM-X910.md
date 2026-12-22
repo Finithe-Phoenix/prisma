@@ -5,8 +5,9 @@
 El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
 Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
 SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
-Reanudar el paso 3.7 con systemd amd64 desde la [prueba del disco](CPU-SM-X910.md)
-y la [interfaz de bloques](../rfc/0024-system-cpu-probe.md). Conservar
+Reanudar el paso 3.7 desde la [prueba de systemd](CPU-SM-X910.md).
+En 3.7 el cargador dinámico exige x86-64-baseline. Validar CMOV, CX8\ny MMX antes de anunciar las capacidades en el perfil de servicios.
+Conservar la [interfaz de bloques](../rfc/0024-system-cpu-probe.md),
 el perfil de diagnóstico con el bus vacío y la traza verificada.
 
 ## Última prueba del APK · F3-SYS-002

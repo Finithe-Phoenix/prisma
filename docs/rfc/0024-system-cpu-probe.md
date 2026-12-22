@@ -1737,3 +1737,35 @@ colas empaquetadas ni acceso concurrente a RAM. No se admite reiniciar
 una cola con trabajo pendiente. El cierre propaga errores de flush.
 La [evidencia física](../HANDOFF/CPU-SM-X910.md) distingue la reapertura
 con un proceso nuevo del apagado del sistema y del arranque Live.
+
+### Reloj de usuario y arranque de servicios amd64 · paso 3.7
+
+El cargador ELF dinámico de Parrot lee RDTSC durante el arranque.
+La [vCPU](../../shell/prisma-system/src/cpu.rs) toma el contador virtual
+del i8254 a 100 MHz justo antes del retiro. Devuelve las mitades de 32
+bits en EDX y EAX con extensión por cero. Conserva los indicadores
+aritméticos. Con CR4.TSD activo y CPL distinto de cero se genera #GP(0)
+antes de modificar registros. Las lecturas de la máquina invitada son
+independientes del reloj de pared de Android. Se conserva el CPUID
+anterior hasta implementar el perfil completo de reloj TSC.
+
+El perfil de servicios amplía a 160 MiB la RAM visible por E820 y el
+mapeo de identidad con páginas de 2 MiB. El cargador usa la longitud
+real de RAM y el límite inclusivo de initrd_addr_max para situar el
+ramdisk por encima de la zona del descompresor. Los perfiles anteriores
+mantienen 96 MiB. La [prueba](../HANDOFF/CPU-SM-X910.md) exige que dos
+servicios cooperen mediante /run y que el proceso 1 sea systemd. Tras
+la parada de la unidad inicial se pide sync y apagado. Se comprueban
+la secuencia de COM1 sin pérdidas y la detención de la CPU por Linux.
+
+### Movimiento de mitades XMM en ld-linux
+
+Para 0F 12 sin prefijo el ModR/M determina el origen. Si es un registro,
+MOVHLPS usa VecUnpack con las mitades altas de la fuente y del destino,
+en ese orden. Se leen ambas antes de escribir para que funcione también
+cuando coinciden los índices. Si es memoria, MOVLPS lee ocho bytes e
+inserta la mitad baja. La forma 66 0F 12 sigue requiriendo memoria.
+Se conservan los controles de prefijos y permisos, la entrega de fallos
+de página antes de escribir y la selección de registros altos con REX.
+El [ensayo de sistema](../../shell/prisma-system/src/simd_tests.rs)
+incluye los bytes de ld-linux, alias de registros y límites de página.
