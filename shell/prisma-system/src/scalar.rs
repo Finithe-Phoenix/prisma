@@ -50,6 +50,10 @@ fn binary(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
         B::Or => a | b,
         B::Xor => a ^ b,
         B::Mul => a.wrapping_mul(b),
+        B::UMulHi if size == Size::I64 => ((u128::from(a) * u128::from(b)) >> 64) as u64,
+        B::SMulHi if size == Size::I64 => {
+            ((i128::from(a as i64) * i128::from(b as i64)) >> 64) as u64
+        }
         B::Shl => a << n,
         B::Shr => (a & size.mask()) >> n,
         B::Sar => (signed(a, size) >> n) as u64,
@@ -123,6 +127,13 @@ fn imul(code: &[u8]) -> bool {
     matches!(operands(code), [0x69 | 0x6b, ..] | [15, 0xaf, ..])
 }
 
+fn pair_mul_signed(code: &[u8]) -> Option<bool> {
+    match operands(code) {
+        [0xf6 | 0xf7, mr, ..] if matches!((mr >> 3) & 7, 4 | 5) => Some(mr & 8 != 0),
+        _ => None,
+    }
+}
+
 fn inc_dec_memory(code: &[u8]) -> bool {
     matches!(operands(code), [0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
 }
@@ -164,7 +175,7 @@ fn supported(code: &[u8]) -> bool {
             | 0xc6
             | 0xc7, 0..=0xbf, ..]
             | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
-            [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0,
+            [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
             [0xff, ..] => inc_dec_memory(code),
             [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
             _ => false,
@@ -209,7 +220,9 @@ fn supported(code: &[u8]) -> bool {
         | 0xeb, ..] => true,
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
-        [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
+        [0xf6 | 0xf7, m, ..] => {
+            matches!((m >> 3) & 7, 0 | 2 | 3) || pair_mul_signed(code).is_some()
+        }
         [15, 0x90..=0x9f | 0xb0 | 0xb1, 0..=0xbf, ..] => true,
         [15, 0x1f
         | 0x40..=0x4f
@@ -243,7 +256,7 @@ fn byte_index(legacy: bool, reg: usize, size: Size) -> (usize, u32) {
 }
 
 pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
-    if !supported(code) || imul(code) {
+    if !supported(code) || imul(code) || pair_mul_signed(code).is_some() {
         return false;
     }
     let Ok(d) = decode_one_at(code, 0, pc) else {
@@ -492,6 +505,21 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
             *values.get_mut(id as usize).ok_or(Error::Unsupported)? = Some(value);
         }
     }
+    if let Some((size, is_signed)) = entry.pair_product {
+        // The IR already committed both halves locally. For IMUL, overflow
+        // means the high half differs from the sign extension of the low half.
+        let high = if size == Size::I8 {
+            gpr[0] >> 8
+        } else {
+            gpr[2]
+        } & size.mask();
+        let expected = if is_signed && signed(gpr[0], size) < 0 {
+            size.mask()
+        } else {
+            0
+        };
+        arch = (arch & !(CF | OF)) | if high != expected { CF | OF } else { 0 };
+    }
     canonical(pc)?;
     if let Some(Write(addr, v, size)) = store {
         m.store(
@@ -516,6 +544,7 @@ struct Cached {
     ir: Decoded,
     native: bool,
     read_for_write: bool,
+    pair_product: Option<(Size, bool)>,
 }
 
 #[derive(Default)]
@@ -544,7 +573,17 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
     // Cache the access kind, never the address, value or permissions.
     let read_for_write =
         inc_dec_memory(bytes) || bit_update_memory(bytes) || alu_update_memory(bytes);
+    // Take the width from the decoded accumulator read, including 66 and REX.W.
+    let pair_product = if let Some(is_signed) = pair_mul_signed(bytes) {
+        match ir.stmts.first().map(|s| &s.op) {
+            Some(Op::LoadReg(x)) if x.reg == prisma_ir::Gpr::Rax => Some((x.size, is_signed)),
+            _ => return Err(Error::Unsupported),
+        }
+    } else {
+        None
+    };
     let entry = Rc::new(Cached {
+        pair_product,
         pc: m.rip,
         code,
         ir,

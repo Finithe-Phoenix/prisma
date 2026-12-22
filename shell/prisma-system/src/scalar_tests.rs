@@ -2361,3 +2361,203 @@ fn xchg_rip_relative_uses_end_of_instruction_and_live_gs() {
     assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
     assert_eq!(m.rip, ENTRY);
 }
+
+#[test]
+fn kernel_mul_rdx_consumes_the_old_high_register_and_publishes_both_halves() {
+    let code = [0x48, 0xf7, 0xe2, 0x48, 0x89, 0xd6];
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&code);
+    assert!(!crate::scalar::jit_safe(&code[..3], ENTRY));
+    for (a, d, low, high, overflow) in [
+        (u64::MAX, 2, u64::MAX - 1, 1, true),
+        (u64::MAX, u64::MAX, 1, u64::MAX - 1, true),
+        (1, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0, false),
+        (0, 7, 0, 0, false),
+    ] {
+        m.rip = ENTRY;
+        m.frame.gpr[0] = a;
+        m.frame.gpr[2] = d;
+        m.frame.rflags = if overflow { 0x2d6 } else { 0xad7 };
+        m.frame.cf = u64::from(!overflow);
+        m.step(&mut t).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.gpr[0], m.frame.gpr[2], m.frame.gpr[6]),
+            (low, high, high)
+        );
+        assert_eq!(
+            (m.frame.rflags, m.frame.cf, m.rip),
+            (
+                if overflow { 0xad7 } else { 0x2d6 },
+                u64::from(overflow),
+                ENTRY + 6
+            )
+        );
+    }
+}
+
+#[test]
+fn pair_multiply_byte_aliases_and_signed_high_half() {
+    let mut t = Translator::for_dispatch();
+    for (code, acc, rhs, low, high, overflow) in [
+        (
+            &[0xf6, 0xe4][..],
+            0xabcd_ef00_0000_ff80,
+            2,
+            0xabcd_ef00_0000_7f80,
+            2,
+            true,
+        ),
+        (
+            &[0xf6, 0xec][..],
+            0xabcd_ef00_0000_ff7f,
+            2,
+            0xabcd_ef00_0000_ff81,
+            2,
+            false,
+        ),
+        (
+            &[0x66, 0xf7, 0xea][..],
+            0x1111_8000,
+            0x2222_ffff,
+            0x1111_8000,
+            0x2222_0000,
+            true,
+        ),
+        (
+            &[0xf7, 0xea][..],
+            u64::MAX,
+            2,
+            0xffff_fffe,
+            0xffff_ffff,
+            false,
+        ),
+        (
+            &[0x48, 0xf7, 0xea][..],
+            u64::MAX,
+            2,
+            u64::MAX - 1,
+            u64::MAX,
+            false,
+        ),
+        (&[0x48, 0xf7, 0xea][..], 1 << 63, u64::MAX, 1 << 63, 0, true),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[0] = acc;
+        m.frame.gpr[2] = rhs;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.frame.gpr[0], m.frame.gpr[2]), (low, high));
+        assert_eq!(
+            (m.frame.rflags & 0x801, m.frame.cf),
+            (if overflow { 0x801 } else { 0 }, u64::from(overflow))
+        );
+    }
+}
+
+#[test]
+fn mul_read_fault_preserves_registers_and_flags_before_retry() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x65, 0x48, 0xf7, 0x25, 0xf8, 0xff, 0xff, 0xff]);
+    m.frame.gs_base = 0x3ffc - ENTRY;
+    m.frame.gpr[0] = u64::MAX;
+    m.frame.gpr[2] = 42;
+    m.frame.rflags = 0x246;
+    m.frame.cf = 0;
+    m.ram.write(0x3ffc, &2u64.to_le_bytes()).unwrap();
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!(
+        (
+            m.rip,
+            m.control.cr2,
+            m.frame.gpr[0],
+            m.frame.gpr[2],
+            m.frame.rflags,
+            m.frame.cf
+        ),
+        (ENTRY, 0x4000, u64::MAX, 42, 0x246, 0)
+    );
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (
+            m.rip,
+            m.frame.gpr[0],
+            m.frame.gpr[2],
+            m.frame.rflags,
+            m.frame.cf
+        ),
+        (ENTRY + 8, u64::MAX - 1, 1, 0xa47, 1)
+    );
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(miri)))]
+#[test]
+fn differential_pair_products_against_native_x86_64() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [
+        (&[][..], 8),
+        (&[0x66][..], 16),
+        (&[][..], 32),
+        (&[0x48][..], 64),
+    ] {
+        for signed in [false, true] {
+            let code = [
+                prefix,
+                &[
+                    if width == 8 { 0xf6 } else { 0xf7 },
+                    if signed { 0xea } else { 0xe2 },
+                ],
+            ]
+            .concat();
+            let mut m = raw(&code);
+            for (a, b) in [
+                (0, 2),
+                (1, u64::MAX),
+                (u64::MAX, 2),
+                (1u64 << (width - 1), u64::MAX),
+                (0xe14d_9bc3_89ab_1562, 0xb37a_1067_77ab_ac91),
+                (u64::MAX, u64::MAX),
+            ] {
+                m.rip = ENTRY;
+                m.frame.gpr[0] = a;
+                m.frame.gpr[2] = b;
+                m.step(&mut t).unwrap();
+                let (low, high, flags): (u64, u64, u64);
+                macro_rules! reference {
+                    ($op:literal) => {{
+                        // SAFETY: only explicit register operands and arithmetic flags
+                        // change. PUSHFQ and POP balance the stack.
+                        unsafe {core::arch::asm!($op,"pushfq","pop {status}",
+                            inout("rax") a=>low,inout("rdx") b=>high,status=lateout(reg) flags);}
+                    }};
+                }
+                match (width, signed) {
+                    (8, false) => reference!("mul dl"),
+                    (8, true) => reference!("imul dl"),
+                    (16, false) => reference!("mul dx"),
+                    (16, true) => reference!("imul dx"),
+                    (32, false) => reference!("mul edx"),
+                    (32, true) => reference!("imul edx"),
+                    (64, false) => reference!("mul rdx"),
+                    (64, true) => reference!("imul rdx"),
+                    _ => unreachable!(),
+                }
+                assert_eq!(
+                    (
+                        m.frame.gpr[0],
+                        m.frame.gpr[2],
+                        m.frame.rflags & 0x801,
+                        m.frame.cf
+                    ),
+                    (low, high, flags & 0x801, flags & 1),
+                    "{code:x?} {a:x} {b:x}"
+                );
+            }
+        }
+    }
+}
