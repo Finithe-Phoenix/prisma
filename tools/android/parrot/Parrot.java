@@ -23,7 +23,7 @@ final class Parrot {
             "-b", "/dev", "-b", shared.getPath()+":/dev/shm", "-b", "/proc", "-b", "/sys", "-w", "/root",
             "/usr/bin/env", "-i", "HOME=/root", "USER=root", "LOGNAME=root",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-            "TERM=dumb", "LANG=C.UTF-8", "TMPDIR=/tmp", "SHELL=/bin/bash",
+            "TERM=dumb", "LANG=C.UTF-8", "TZ="+java.util.TimeZone.getDefault().getID(), "TMPDIR=/tmp", "SHELL=/bin/bash",
             "PS1=parrot:\\w$ ", "DISPLAY=:41", "XAUTHORITY=/tmp/prisma-ui/auth"
         ));
         args.addAll(Arrays.asList(command));

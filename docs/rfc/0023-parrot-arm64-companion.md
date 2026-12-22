@@ -46,6 +46,22 @@ Use only trusted programs and keep this debug build local.
 - A virtual machine would isolate the kernel. The current SM-X910 has no
   confirmed accelerated path for third-party apps.
 
+## Adaptive display and application shortcuts
+
+The Android launcher routes a finite list of app IDs to the existing
+desktop task. Android controls shortcut pinning. X11 owns the individual
+guest windows. The optional NetSurf GTK browser provides a lightweight
+alternative for simple pages while Firefox ESR tab stability remains open.
+
+The x11-xserver-utils package supplies xrandr. Xvfb reserves a square XWD
+surface using the longer physical axis, capped at 4096 pixels. RandR
+changes the visible rectangle in place, including on keyboard resize.
+GLES uses the backing stride and uploads the visible rectangle.
+At 2960 pixels each square allocation is about 33.4 MiB. Fixed resolutions
+remain available for smaller memory budgets. wmctrl implements window
+maximization through the window manager protocol. These dependencies come
+from the guest package manager and require no Android system privileges.
+
 ## Operational limits
 
 Package retrieval and profile transfer require a development machine at setup.

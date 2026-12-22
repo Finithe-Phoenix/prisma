@@ -22,18 +22,30 @@ Con DNS privado activo, el prototipo mantiene el entorno en modo local.
 
 ## Pantalla y aplicaciones de Parrot
 
-El inicio ofrece el escritorio, Bash y accesos a Archivos, Terminal, Geany
-y Writer. En una instalación nueva, abrir primero el escritorio para instalar
+El inicio ofrece el escritorio, Bash y accesos a Archivos, Terminal,
+NetSurf, Geany, Calc y Writer. En una instalación nueva, abrir primero el escritorio para instalar
 XFCE. En una terminal en reposo, pulsar **Instalar o actualizar aplicaciones**
 para obtener el tema Echo, sus iconos, los fondos de Parrot,
-LibreOffice Writer, Calc e Impress, Geany, Git, Atril, Ristretto, Engrampa y
+LibreOffice Writer, Calc e Impress, Geany, NetSurf, Git, Atril, Ristretto y
 utilidades de XFCE. La instalación usa los repositorios configurados del
 perfil y necesita espacio adicional. Esperar la confirmación de la terminal.
 Los paquetes de escritorio se guardan en el perfil privado de la aplicación.
 
-- **Fluido** usa 1280 × 800. Activar **Alta resolución** para usar
-  1920 × 1200 en el siguiente inicio. La segunda opción mueve 2,25 veces
-  más datos por cuadro. El selector aparece en la vista ancha.
+- **Automática** usa los píxeles del área disponible en la tableta.
+  Al girar la pantalla o abrir el teclado se conserva el servidor X.
+  El límite por eje es de 4096 píxeles. Se necesita xrandr. Un perfil
+  anterior que carece de esa utilidad usa 1920 × 1200 hasta actualizar
+  las aplicaciones. Los modos **Alta** y **Fluido** mantienen dimensiones
+  fijas de 1920 × 1200 y 1280 × 800. Elegir el modo antes de abrir la sesión.
+- Mantener pulsado el botón de una aplicación en la vista ancha solicita
+  a Android fijar un acceso en Inicio. Se necesita confirmación en Android.
+  El lanzador de Android decide cuántos accesos rápidos mostrar.
+- La pantalla permanece encendida mientras se ve la aplicación.
+  Al cambiar a otra aplicación rige la política de suspensión de Android.
+  Prisma Linux y Parrot OS tienen entradas distintas en Recientes.
+  Las aplicaciones Linux comparten un único escritorio y una sesión X11.
+  **Inicio** en los controles vuelve al panel de Prisma. **Ajustar**
+  maximiza o restaura la ventana activa cuando está instalado wmctrl.
 - La pestaña del borde derecho muestra los controles y el teclado.
   Arrastrar con un dedo mueve una ventana. Deslizar dos dedos desplaza
   el contenido. Una pulsación larga abre el menú contextual.

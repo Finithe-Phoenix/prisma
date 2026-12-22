@@ -16,7 +16,20 @@ import javax.microedition.khronos.opengles.GL10;
 import static android.opengl.GLES30.*;
 
 final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
-    final int W,H;
+    final int stride,rows,initialW,initialH;
+    private final boolean automatic;
+    private int W,H;
+    private final Runnable resize=()->resizeGuest();
+
+    static android.graphics.Point displaySize(Context context) {
+        android.graphics.Point size=new android.graphics.Point();
+        context.getSystemService(WindowManager.class).getDefaultDisplay().getRealSize(size);
+        return size;
+    }
+
+    private void resizeGuest() {
+        if(!closed && automatic) input.accept("size "+W+" "+H);
+    }
     private final Consumer<String> input;
     private final Object lock=new Object();
     private final RectF box=new RectF();
@@ -37,10 +50,16 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     Screen(Context context,Consumer<String> input) {
         super(context);
-        boolean hd=context.getSharedPreferences("display",0).getBoolean("hd",false);
-        W=hd?1920:1280;
-        H=hd?1200:800;
-        pixels=ByteBuffer.allocateDirect(W*H*4);
+        int mode=context.getSharedPreferences("display",0).getInt("mode",0);
+        android.graphics.Point size=displaySize(context);
+        automatic=mode==0 && new File(context.getFilesDir(),"parrot/usr/bin/xrandr").isFile();
+        // Keep a single Xvfb backing store through rotation and IME resizes.
+        int edge=Math.min(4096,Math.max(size.x,size.y));
+        stride=automatic?edge:(mode==2?1280:1920);
+        rows=automatic?edge:(mode==2?800:1200);
+        initialW=W=automatic?Math.min(edge,size.x):stride;
+        initialH=H=automatic?Math.min(edge,size.y):rows;
+        pixels=ByteBuffer.allocateDirect(stride*rows*4);
         this.input=input;
         setContentDescription("Escritorio de Parrot");
         setEGLContextClientVersion(3);
@@ -84,6 +103,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     void close() {
         closed=true;
+        removeCallbacks(resize);
         post(()->Choreographer.getInstance().removeFrameCallback(tick));
         synchronized(lock) { source=null; }
     }
@@ -100,8 +120,8 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
             "out vec2 uv; void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"+
             "uv=vec2(p.x,1.-p.y);gl_Position=vec4(2.*p-1.,0.,1.);}");
         int fragment=shader(GL_FRAGMENT_SHADER,
-            "precision highp float; in vec2 uv; uniform sampler2D frame; out vec4 color;"+
-            "void main(){color=vec4(texture(frame,uv).bgr,1.);}");
+            "precision highp float; in vec2 uv; uniform sampler2D frame; uniform vec2 extent; out vec4 color;"+
+            "void main(){color=vec4(texture(frame,uv*extent).bgr,1.);}");
         program=glCreateProgram();
         glAttachShader(program,vertex);
         glAttachShader(program,fragment);
@@ -118,7 +138,8 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         glGenTextures(1,ids,0);
         texture=ids[0];
         glBindTexture(GL_TEXTURE_2D,texture);
-        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,W,H);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,stride,rows);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,stride);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
@@ -126,7 +147,14 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         loaded=false;
     }
 
+    private int viewWidth,viewHeight;
+
     @Override public void onSurfaceChanged(GL10 unused,int width,int height) {
+        viewWidth=automatic?Math.min(width,stride):initialW;
+        viewHeight=automatic?Math.min(height,rows):initialH;
+        glUniform2f(glGetUniformLocation(program,"extent"),
+            viewWidth/(float)stride,viewHeight/(float)rows);
+        int W=viewWidth,H=viewHeight;
         float scale=Math.min(width/(float)W,height/(float)H);
         int w=Math.round(W*scale),h=Math.round(H*scale);
         glViewport((width-w)/2,(height-h)/2,w,h);
@@ -134,6 +162,13 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
         super.onSizeChanged(w,h,oldW,oldH);
+        if(w<=0 || h<=0) return;
+        if(automatic) {
+            W=Math.min(w,stride);
+            H=Math.min(h,rows);
+            removeCallbacks(resize);
+            postDelayed(resize,160);
+        }
         float scale=Math.min(w/(float)W,h/(float)H);
         box.set(0,0,W*scale,H*scale);
         box.offset((w-box.width())/2,(h-box.height())/2);
@@ -144,6 +179,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         synchronized(lock) {
             if(source==null || failure!=null || closed) return;
             pixels.clear();
+            pixels.limit(viewHeight*stride*4);
             try {
                 while(pixels.hasRemaining()) {
                     if(source.read(pixels,offset+pixels.position())<=0)
@@ -157,7 +193,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
         for(int i=0;i<pixels.limit();i+=4092) hash=31*hash+pixels.getInt(i);
         if(hash!=fingerprint) motionUntil=SystemClock.uptimeMillis()+300;
         fingerprint=hash;
-        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,viewWidth,viewHeight,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
         glDrawArrays(GL_TRIANGLES,0,3);
         if(!loaded) {
             loaded=true;
@@ -166,7 +202,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     void render(File file,Process process) throws IOException,InterruptedException {
-        int size=W*H*4;
+        int size=stride*rows*4;
         long until=SystemClock.uptimeMillis()+30000;
         while(!closed && process.isAlive() && file.length()<size+100) {
             if(SystemClock.uptimeMillis()>until) throw new IOException("Xvfb no respondió");
@@ -178,8 +214,8 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
             fd.readFully(header);
             ByteBuffer xwd=ByteBuffer.wrap(header);
             long start=xwd.getInt(0)+12L*xwd.getInt(76);
-            if(xwd.getInt(4)!=7 || xwd.getInt(16)!=W || xwd.getInt(20)!=H ||
-               xwd.getInt(44)!=32 || xwd.getInt(48)!=W*4 ||
+            if(xwd.getInt(4)!=7 || xwd.getInt(16)!=stride || xwd.getInt(20)!=rows ||
+               xwd.getInt(44)!=32 || xwd.getInt(48)!=stride*4 ||
                start<100 || start>65536 || fd.length()<start+size)
                 throw new IOException("Formato de pantalla XWD incompatible");
             synchronized(lock) {

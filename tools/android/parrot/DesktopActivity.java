@@ -18,6 +18,23 @@ public final class DesktopActivity extends Activity {
     private Screen screen;
     private TextView status;
 
+    static boolean active() {return inUse.get();}
+
+    @Override protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        if(screen==null || closing) return;
+        Launch launch=Launch.from(intent);
+        if(launch!=Launch.DESKTOP) send(launch.id);
+        controls(false);
+        screen.requestFocus();
+    }
+
+    private void dashboard() {
+        controls(false);
+        startActivity(new android.content.Intent(this,LinuxActivity.class)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     private Studio ui;
     private LinearLayout row;
     private HorizontalScrollView bar;
@@ -50,7 +67,7 @@ public final class DesktopActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if(bar.getVisibility()==View.VISIBLE) confirmClose(); else controls(true);
+        controls(bar.getVisibility()!=View.VISIBLE);
     }
 
     private void immersive() {
@@ -63,6 +80,8 @@ public final class DesktopActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if(!inUse.compareAndSet(false,true)) {finish();return;}
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ui=new Studio(this);
         FrameLayout page=new FrameLayout(this);
         page.setBackgroundColor(Studio.NIGHT);
@@ -82,17 +101,22 @@ public final class DesktopActivity extends Activity {
         ui.space(row,12);
         status=ui.label(row,"Parrot",15,Studio.MINT,true);
         ui.space(row,6);
+        action("Inicio",this::dashboard);
         action("Teclado",()->{
             controls(false);
             screen.requestFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(screen,0);
         });
+        if(new File(getFilesDir(),"parrot/usr/bin/wmctrl").isFile())
+            action("Ajustar",()->{send("fit");controls(false);});
         action("Archivos",()->{send("files");controls(false);});
         action("Compartido",()->{send("shared");controls(false);});
         action("Editor",()->{send("editor");controls(false);});
         action("Terminal",()->{send("term");controls(false);});
         if(new File(getFilesDir(),"parrot/usr/bin/xfce4-appfinder").isFile())
             action("Aplicaciones",()->{send("apps");controls(false);});
+        if(new File(getFilesDir(),"parrot/usr/bin/netsurf-gtk").isFile())
+            action("Web",()->{send("web");controls(false);});
         action("Intro",()->send("key Return"));
         action("Esc",()->send("key Escape"));
         action("Cambiar",()->send("key alt+Tab"));
@@ -177,9 +201,10 @@ public final class DesktopActivity extends Activity {
             if(!new File(root,"usr/bin/Xvfb").isFile()) throw new IOException("Instala XFCE y Xvfb");
             if(buffer.exists()&&!buffer.delete()) throw new IOException("Pantalla en uso");
             String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"));
-            String launch=getIntent().getStringExtra("app");
-            if(launch==null || !launch.matches("files|term|writer|code")) launch="";
-            Process p=Parrot.start(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.W));
+            String launch=Launch.from(getIntent()).id;
+            Process p=Parrot.start(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.stride),
+                Integer.toString(screen.rows),Integer.toString(screen.initialW),
+                Integer.toString(screen.initialH));
             child=p;
             writer=new Thread(()->{
                 try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8))) {

@@ -27,18 +27,34 @@ public final class LinuxActivity extends Activity {
     private Button toggle;
     private final StringBuilder transcript = new StringBuilder();
     private Studio ui;
+    private Button open;
+    private Button resolution;
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshDesktop();
+    }
+
+    private void refreshDesktop() {
+        boolean active=DesktopActivity.active();
+        if(open!=null)open.setText(active?"Volver al escritorio   →":"Abrir escritorio   →");
+        if(resolution!=null)resolution.setEnabled(!active);
+    }
+
 
     private Button button(LinearLayout row,String label,Runnable action) {
         if(row.getChildCount()>0) ui.space(row,8);
         return ui.button(row,label,false,action);
     }
 
-    private void app(LinearLayout row,String title,String command) {
-        Button b=button(row,title,()->desktop(command));
+    private void app(LinearLayout row,Launch app) {
+        Button b=button(row,app.title,()->desktop(app));
+        b.setOnLongClickListener(v->{app.pin(this);return true;});
         ui.stretch(b);
     }
 
     private void layout() {
+        open=null;resolution=null;
         ui=new Studio(this);
         int width=getResources().getConfiguration().screenWidthDp;
         boolean wide=width>=850;
@@ -78,19 +94,22 @@ public final class LinuxActivity extends Activity {
             ui.label(info,"Escritorio XFCE  ·  Perfil persistente",15,Studio.MUTED,false);
             ui.space(info,12);
             android.content.SharedPreferences prefs=getSharedPreferences("display",0);
-            Switch resolution=new Switch(this);
-            resolution.setChecked(prefs.getBoolean("hd",false));
-            resolution.setTextColor(Studio.WHITE);
-            resolution.setTextSize(15);
-            resolution.setMinHeight(ui.dp(48));
-            resolution.setText(resolution.isChecked()?"Alta resolución  ·  1920 × 1200":"Fluido  ·  1280 × 800");
-            resolution.setOnCheckedChangeListener((v,checked)->{
-                prefs.edit().putBoolean("hd",checked).apply();
-                v.setText(checked?"Alta resolución  ·  1920 × 1200":"Fluido  ·  1280 × 800");
-            });
+            android.graphics.Point size=Screen.displaySize(this);
+            String[] names={"Automática  ·  "+size.x+" × "+size.y,
+                "Alta  ·  1920 × 1200","Fluido  ·  1280 × 800"};
+            resolution=ui.button(null,names[prefs.getInt("mode",0)],false,()->
+                new android.app.AlertDialog.Builder(this).setTitle("Resolución del escritorio")
+                    .setSingleChoiceItems(names,prefs.getInt("mode",0),(d,index)->{
+                        prefs.edit().putInt("mode",index).apply();
+                        resolution.setText(names[index]+"   ▾");
+                        d.dismiss();
+                    }).show());
+            resolution.setText(names[prefs.getInt("mode",0)]+"   ▾");
+            resolution.setTextColor(Studio.MINT);
             info.addView(resolution,-1,-2);
             ui.space(info,20);
-            ui.button(info,"Abrir escritorio   →",true,()->desktop("")).setLayoutParams(
+            open=ui.button(info,"Abrir escritorio   →",true,()->desktop(Launch.DESKTOP));
+            open.setLayoutParams(
                 new LinearLayout.LayoutParams(-1,ui.dp(55)));
             ui.space(info,24);
             ui.label(info,"Accesos directos",17,Studio.WHITE,true);
@@ -99,10 +118,14 @@ public final class LinuxActivity extends Activity {
             info.addView(first);
             ui.space(info,8);
             info.addView(second);
-            app(first,"Archivos","files");
-            app(first,"Terminal","term");
-            app(second,"Geany","code");
-            app(second,"Writer","writer");
+            app(first,Launch.FILES);
+            app(first,Launch.TERM);
+            app(first,Launch.WEB);
+            app(second,Launch.CODE);
+            app(second,Launch.WRITER);
+            app(second,Launch.CALC);
+            ui.space(info,10);
+            ui.label(info,"Mantén pulsado para añadir a Inicio.",13,Studio.MUTED,false);
             ui.space(info,10);
             ui.button(info,"Instalar o actualizar aplicaciones",false,this::suite)
                 .setLayoutParams(new LinearLayout.LayoutParams(-1,ui.dp(48)));
@@ -113,7 +136,7 @@ public final class LinuxActivity extends Activity {
             ui.stretch(ui.label(slim,"Parrot OS",18,Studio.WHITE,true));
             ui.button(slim,"Apps",false,this::suite);
             ui.space(slim,6);
-            ui.button(slim,"Abrir escritorio",true,()->desktop(""));
+            ui.button(slim,"Escritorio",true,()->desktop(Launch.DESKTOP));
         }
         ui.space(body,wide?24:10);
         LinearLayout console=ui.group(true,wide?20:10);
@@ -176,6 +199,7 @@ public final class LinuxActivity extends Activity {
         ui.button(entry,"Enviar",true,this::submit);
         console.addView(entry);
         setContentView(page);
+        refreshDesktop();
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
@@ -195,45 +219,39 @@ public final class LinuxActivity extends Activity {
     private void suite() {
         new android.app.AlertDialog.Builder(this)
             .setTitle("Aplicaciones de Parrot")
-            .setMessage("Echo, LibreOffice, Geany, PDF y utilidades XFCE. Reserva 3 GB. Usa una terminal en reposo y deja abierta la app.")
+            .setMessage("Echo, NetSurf, LibreOffice, Geany, PDF y utilidades XFCE. Reserva 3 GB. Usa una terminal en reposo y deja abierta la app.")
             .setPositiveButton("Instalar",(d,w)->send(
                 "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install "+
-                "xfce4-appfinder xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-screenshooter xfce4-places-plugin xfce4-notifyd ristretto thunar-archive-plugin engrampa atril fonts-cantarell parrot-wallpapers echo-themes-xfce libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-es git geany curl unzip zip && echo 'Aplicaciones instaladas.'"))
+                "netsurf-gtk wmctrl x11-xserver-utils xfce4-appfinder xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-screenshooter xfce4-places-plugin xfce4-notifyd ristretto thunar-archive-plugin engrampa atril fonts-cantarell parrot-wallpapers echo-themes-xfce libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-gtk3 libreoffice-l10n-es git geany curl unzip zip && echo 'Aplicaciones instaladas.'"))
             .setNegativeButton("Cancelar",null).show();
     }
 
     @Override public void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         layout();
-        android.content.pm.ShortcutManager manager=getSystemService(android.content.pm.ShortcutManager.class);
-        if(getSystemService(android.os.UserManager.class).isUserUnlocked() && manager.getDynamicShortcuts().isEmpty()) {
-            android.content.pm.ShortcutInfo desktop=new android.content.pm.ShortcutInfo.Builder(this,"xfce")
-                .setShortLabel("Escritorio XFCE")
-                .setIcon(android.graphics.drawable.Icon.createWithResource(this,getApplicationInfo().icon))
-                .setIntent(new android.content.Intent(this,DesktopActivity.class).setAction(android.content.Intent.ACTION_VIEW))
-                .build();
-            manager.setDynamicShortcuts(java.util.Collections.singletonList(desktop));
-        }
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Launch.publish(this);
         start();
     }
-    private void desktop(String app) {
+    private void desktop(Launch app) {
         File base=new File(getFilesDir(),"parrot/usr/bin");
         boolean ready=true;
         for(String command:new String[]{"Xvfb","xfdesktop","xfwm4","xfce4-panel","xdotool","python3","thunar","mousepad"})
             ready &= new File(base,command).isFile();
-        if((app.equals("writer") && !new File(base,"libreoffice").isFile()) ||
-           (app.equals("code") && !new File(base,"geany").isFile())) {
+        if(ready && (((app==Launch.WRITER || app==Launch.CALC) && !new File(base,"libreoffice").isFile()) ||
+           (app==Launch.WEB && !new File(base,"netsurf-gtk").isFile()) ||
+           (app==Launch.CODE && !new File(base,"geany").isFile()))) {
             suite();
         } else if(ready) {
-            startActivity(new android.content.Intent(this,DesktopActivity.class).putExtra("app",app));
+            startActivity(app.intent(this));
         } else if(child!=null) {
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Preparar escritorio XFCE")
                 .setMessage("Se descargarán paquetes de Parrot. Reserva 2 GB y mantén abierta la terminal sin otra orden en curso.")
                 .setPositiveButton("Instalar",(dialog,which)->send(
                     "export DEBIAN_FRONTEND=noninteractive; dpkg --configure -a && apt-get update && "+
-                    "apt-get -y --no-remove --no-install-recommends install python3 xfce4-appfinder xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
-                    "&& localedef -i es_MX -f UTF-8 es_MX.UTF-8 && echo 'XFCE listo. Pulsa Escritorio XFCE.'"))
+                    "apt-get -y --no-remove --no-install-recommends install python3 wmctrl x11-xserver-utils xfce4-appfinder xvfb xauth xdotool x11-utils xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-session thunar xfce4-terminal dbus-x11 fonts-dejavu-core mousepad locales "+
+                    "&& localedef --no-archive -i es_MX -f UTF-8 es_MX.UTF-8 && echo 'XFCE listo. Pulsa Escritorio XFCE.'"))
                 .setNegativeButton("Cancelar",null).show();
         } else Toast.makeText(this,"Espera a que se abra Bash",Toast.LENGTH_SHORT).show();
     }

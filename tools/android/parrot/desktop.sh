@@ -32,9 +32,17 @@ OFFICE
 fi
 touch "$XAUTHORITY"
 xauth add "$DISPLAY" . "$(mcookie)"
-geometry=1280x800x24
+width=${2:-1280}
+height=${3:-800}
+geometry="${width}x${height}x24"
 dpi=96
-if [ "${2:-}" = 1920 ]; then geometry=1920x1200x24; dpi=144; fi
+export PRISMA_EDGE=0
+if [ "$width" = "$height" ]; then
+    export PRISMA_EDGE="$width"
+    if [ "$width" -ge 2400 ]; then export GDK_SCALE=2; fi
+elif [ "$width" = 1920 ]; then
+    dpi=144
+fi
 Xvfb "$DISPLAY" -screen 0 "$geometry" -dpi "$dpi" -nolisten tcp -auth "$XAUTHORITY" \
   -noreset -fbdir "$XDG_RUNTIME_DIR" -extension MIT-SHM &
 server=$!
@@ -54,6 +62,9 @@ export PRISMA_INPUT="$(cat <<'PYTHON'
 ##BRIDGE##
 PYTHON
 )"
+if [ "$PRISMA_EDGE" != 0 ]; then
+    python3 -c "$PRISMA_INPUT" --resize "$4" "$5"
+fi
 dbus-run-session -- bash -c '
 set -eu
 setprop() { xfconf-query -c "$1" -p "$2" -n -t "$3" -s "$4"; }
@@ -83,6 +94,14 @@ if [ ! -e "$XDG_CONFIG_HOME/.finder" ]; then
         xfconf-query -c xfce4-panel -p /plugins/plugin-16/items -n -a -t string -s "$shortcut" || true
     fi
     touch "$XDG_CONFIG_HOME/.finder"
+fi
+if [ -e "$XDG_CONFIG_HOME/.echo" ]; then
+    decoration=Echo
+    if [ "${GDK_SCALE:-1}" = 2 ]; then decoration=Echo-hdpi; fi
+    current=$(xfconf-query -c xfwm4 -p /general/theme || true)
+    case "$current" in
+        Echo|Echo-hdpi) setprop xfwm4 /general/theme string "$decoration" ;;
+    esac
 fi
 xfwm4 --compositor=off &
 xfsettingsd --no-daemon &
