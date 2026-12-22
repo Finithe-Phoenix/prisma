@@ -297,6 +297,9 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
         code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
         let bytes = &code[..=i];
         let decoded = match operands(bytes) {
+            [0xc6 | 0xc7, ..] if matches!(bytes[0], 0x64 | 0x65) => {
+                prisma_decoder::system_segment_mov_imm64(bytes, m.rip)
+            }
             // In long mode CS has a zero base. Keep the prefix in the
             // return address and the validated instruction cache length.
             [0x2e, 0xe8, ..] if bytes[0] == 0x2e => decode_one_at(bytes, 1, m.rip.wrapping_add(1))

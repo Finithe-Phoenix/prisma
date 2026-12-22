@@ -2561,3 +2561,58 @@ fn differential_pair_products_against_native_x86_64() {
         }
     }
 }
+
+#[test]
+fn kernel_gs_immediate_byte_store_tracks_base_and_refetches_the_immediate() {
+    let code = [0x65, 0xc6, 0x05, 0x68, 0x0d, 0xc0, 0x02, 1];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
+    m.frame.rflags = 0x257;
+    m.frame.cf = 1;
+    for (addr, byte) in [(0xc000u64, 1), (0xd000, 1), (0xd000, 0xe3)] {
+        m.rip = ENTRY;
+        m.frame.gs_base = addr.wrapping_sub(ENTRY + 8 + 0x02c0_0d68);
+        m.ram.write(ENTRY + 7, &[byte]).unwrap();
+        m.ram.write(addr - 1, &[0x5a; 3]).unwrap();
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!(m.ram.read::<3>(addr - 1), Ok([0x5a, byte, 0x5a]));
+        assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 8, 0x257, 1));
+    }
+    assert_eq!(m.ram.read::<1>(0xc000), Ok([1]));
+}
+
+#[test]
+fn fs_immediate_store_checks_the_second_page_before_commit() {
+    let mut t = Translator::for_dispatch();
+    for (code, width, expected) in [
+        (&[0x64, 0x66, 0xc7, 3, 0x23, 0x81][..], 2, 0x8123u64),
+        (&[0x64, 0xc7, 3, 1, 2, 3, 0x80][..], 4, 0x8003_0201),
+        (
+            &[0x64, 0x48, 0xc7, 3, 1, 2, 3, 0x80][..],
+            8,
+            0xffff_ffff_8003_0201,
+        ),
+    ] {
+        let mut m = raw(code);
+        m.frame.fs_base = 0x3000;
+        m.frame.gpr[3] = 0xfff;
+        m.ram.write(0x3fff, &[0xaa; 8]).unwrap();
+        m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(3))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.ram.read::<8>(0x3fff)),
+            (ENTRY, 0x4000, Ok([0xaa; 8]))
+        );
+        m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        let mut bytes = [0xaa; 8];
+        bytes[..width].copy_from_slice(&expected.to_le_bytes()[..width]);
+        assert_eq!(m.ram.read::<8>(0x3fff), Ok(bytes));
+        assert_eq!(m.rip, ENTRY + code.len() as u64);
+    }
+}

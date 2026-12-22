@@ -510,6 +510,11 @@ fn trace(
                 ),
                 1_016_594_687 => assert_eq!(m.rip, 0xffff_ffff_8142_de23),
                 1_016_594_694 => assert_eq!(m.rip, 0xffff_ffff_8142_de45),
+                1_028_945_432 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8134_9764, 0xc0a7_aa0d_f43b_9a68)
+                ),
+                1_028_945_433 => assert_eq!(m.rip, 0xffff_ffff_8134_976c),
                 _ => {}
             }
         }
@@ -674,10 +679,14 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_016_594_694), "{r:?}");
+            assert!(r.steps >= limit.min(1_028_945_433), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
+        if limit >= 1_028_945_432 {
+            assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
+            assert!(r.serial.contains("legacy bootconsole [earlyser0] enabled"));
+        }
         assert!(r.serial.contains("KASLR disabled"));
         assert_eq!(r.jit, 0);
         image[0x5200] ^= 1;

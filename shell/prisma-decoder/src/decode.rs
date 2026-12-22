@@ -365,14 +365,19 @@ pub fn decode_one_at(
         tables::OneByteOpcode::ImulRmImm8 => {
             decode_imul_imm(&prefixes, 0x6B, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
-        tables::OneByteOpcode::MovRmImm => decode_mov_rm_imm(
-            &prefixes,
-            opcode,
-            bytes,
-            cursor,
-            opcode_guest_pc,
-            &mut stmts,
-        )?,
+        tables::OneByteOpcode::MovRmImm => {
+            if prefixes.segment.is_some() {
+                return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+            }
+            decode_mov_rm_imm(
+                &prefixes,
+                opcode,
+                bytes,
+                cursor,
+                opcode_guest_pc,
+                &mut stmts,
+            )?
+        }
         tables::OneByteOpcode::CallRel32 => {
             if prefixes.rex.present || prefixes.lock || prefixes.segment.is_some() {
                 return Err(crate::DecodeError::UnsupportedOpcode(opcode));
@@ -5031,6 +5036,30 @@ fn decode_mov_r8_i8(
     Ok(2)
 }
 
+/// Decode an FS/GS immediate store for the system MMU only.
+pub fn system_segment_mov_imm64(bytes: &[u8], pc: u64) -> Result<Decoded, crate::DecodeError> {
+    let (prefixes, cursor) = crate::prefixes::parse_prefixes(bytes, 0);
+    let opcode = *bytes.get(cursor).ok_or(crate::DecodeError::Truncated)?;
+    if !matches!(opcode, 0xc6 | 0xc7)
+        || !matches!(prefixes.segment, Some(SegmentReg::Fs | SegmentReg::Gs))
+        || prefixes.addr_override
+        || prefixes.vex.is_some()
+        || prefixes.lock
+    {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let mut stmts = Vec::new();
+    let opcode_pc = pc.wrapping_add(cursor as u64);
+    let len = decode_mov_rm_imm(&prefixes, opcode, bytes, cursor, opcode_pc, &mut stmts)?;
+    if cursor + len > 15 {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    Ok(Decoded {
+        stmts,
+        bytes_consumed: cursor + len,
+    })
+}
+
 fn decode_mov_rm_imm(
     prefixes: &PrefixSet,
     opcode: u8,
@@ -5039,7 +5068,7 @@ fn decode_mov_rm_imm(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep.is_some() || prefixes.segment.is_some() {
+    if prefixes.rep.is_some() {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
 
@@ -5073,7 +5102,7 @@ fn decode_mov_rm_imm(
     ));
 
     if modrm.mod_ == 3 {
-        if prefixes.lock {
+        if prefixes.lock || prefixes.segment.is_some() {
             return Err(crate::DecodeError::UnsupportedOpcode(opcode));
         }
         let reg = map_reg(modrm.rm, &prefixes.rex, false);
@@ -11235,6 +11264,45 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn system_segment_store_uses_full_guest_pc_and_keeps_process_restrictions() {
+        let code = [0x65, 0xc6, 5, 0x68, 0x0d, 0xc0, 2, 1];
+        let pc = 0xffff_ffff_8134_9764;
+        assert!(decode_one_at(&code, 0, pc).is_err());
+        for i in 0..code.len() {
+            assert_eq!(
+                system_segment_mov_imm64(&code[..i], pc),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let d = system_segment_mov_imm64(&code, pc).unwrap();
+        assert_eq!(d.bytes_consumed, 8);
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::Constant(Constant {
+                value: 0xffff_ffff_83f4_a4d4,
+                ..
+            })
+        )));
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::LoadSegBase(LoadSegBase {
+                seg: SegmentReg::Gs
+            })
+        )));
+        for invalid in [
+            &[0xc6, 0, 1][..],
+            &[0x2e, 0xc6, 0, 1],
+            &[0x65, 0xc6, 0xc0, 1],
+            &[0x65, 0xc6, 8, 1],
+            &[0x65, 0xf0, 0xc6, 0, 1],
+            &[0x65, 0xf3, 0xc6, 0, 1],
+            &[0x65, 0x67, 0xc6, 0, 1],
+        ] {
+            assert!(system_segment_mov_imm64(invalid, pc).is_err());
+        }
     }
 
     #[test]
