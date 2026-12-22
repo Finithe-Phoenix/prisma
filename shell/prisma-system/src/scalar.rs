@@ -125,6 +125,14 @@ fn inc_dec_memory(code: &[u8]) -> bool {
     matches!(operands(code), [0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
 }
 
+fn alu_update_memory(code: &[u8]) -> bool {
+    match operands(code) {
+        [0x00 | 0x01 | 0x08 | 0x09 | 0x20 | 0x21 | 0x28 | 0x29 | 0x30 | 0x31, 0..=0xbf, ..] => true,
+        [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6),
+        _ => false,
+    }
+}
+
 fn bit_update_memory(code: &[u8]) -> bool {
     match operands(code) {
         [15, 0xab | 0xb3 | 0xbb, 0..=0xbf, ..] => true,
@@ -136,6 +144,7 @@ fn bit_update_memory(code: &[u8]) -> bool {
 fn supported(code: &[u8]) -> bool {
     if matches!(code, [0xf0, ..] | [0x66, 0xf0, ..]) {
         return inc_dec_memory(code)
+            || alu_update_memory(code)
             || bit_update_memory(code)
             || matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
     }
@@ -305,7 +314,9 @@ fn read(m: &mut Machine, addr: u64, size: Size) -> Result<u64> {
 
 struct Write(u64, u64, Size);
 
-fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
+fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
+    let d = &entry.ir;
+    let code = &entry.code[..d.bytes_consumed];
     let legacy = byte_aliases(code);
     let mut gpr = m.frame.gpr;
     let mut arch = m.frame.rflags;
@@ -373,9 +384,7 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
             }
             // The single vCPU owns RAM until the staged store commits. Even
             // the initial read of a memory update must report a write fault.
-            Op::LoadMem(x)
-                if store.is_none() && (inc_dec_memory(code) || bit_update_memory(code)) =>
-            {
+            Op::LoadMem(x) if store.is_none() && entry.read_for_write => {
                 m.read_for_write(get(x.addr)?, x.size.bit_width() as usize / 8)?
             }
             Op::LoadMem(x) if store.is_none() => read(m, get(x.addr)?, x.size)?,
@@ -488,6 +497,7 @@ struct Cached {
     code: [u8; 15],
     ir: Decoded,
     native: bool,
+    read_for_write: bool,
 }
 
 #[derive(Default)]
@@ -511,12 +521,17 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
     {
         return Err(Error::Unsupported);
     }
-    let native = jit_safe(&code[..ir.bytes_consumed], m.rip);
+    let bytes = &code[..ir.bytes_consumed];
+    let native = jit_safe(bytes, m.rip);
+    // Cache the access kind, never the address, value or permissions.
+    let read_for_write =
+        inc_dec_memory(bytes) || bit_update_memory(bytes) || alu_update_memory(bytes);
     let entry = Rc::new(Cached {
         pc: m.rip,
         code,
         ir,
         native,
+        read_for_write,
     });
     *m.decoded.slots.select(pc, |e| e.pc == pc) = Some(Rc::clone(&entry));
     Ok(entry)
@@ -528,7 +543,7 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
         super::cpu::execute(m, t, &entry.code[..entry.ir.bytes_consumed])?;
         Ok(Step::Translated)
     } else {
-        interpret(m, &entry.ir, &entry.code)?;
+        interpret(m, &entry)?;
         Ok(Step::System)
     }
 }
