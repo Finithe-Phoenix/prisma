@@ -725,3 +725,21 @@ kernel y protege los datos adyacentes. Otra prueba restaura una GDT
 guardada y comprueba que LTR marca ocupado el descriptor de la tarea
 en esa tabla. El caso de CPL 3 incluye el fallo de la segunda página,
 la conservación de la primera y el reintento tras cambiar el mapa.
+
+### CSTAR y lecturas condicionales con segmentos · 0.44
+
+En 0.43 la ejecución llegó a WRMSR con ECX igual a 0xc0000083.
+El [índice de MSR de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/msr-index.h)
+identifica este registro como CSTAR. La vCPU conserva su valor separado
+de LSTAR. La ruta de SYSCALL de 64 bits sigue consultando LSTAR. Queda
+pendiente ejecutar llamadas desde modo de compatibilidad. Las escrituras
+de direcciones no canónicas en los MSR de destino y base generan #GP(0)
+antes de modificar el registro, según la especificación de
+[WRMSR de AMD](https://www.scs.stanford.edu/~zyedidia/docs/x86/amd-manual-v3.pdf#page=543).
+
+La ruta de diagnóstico del kernel llegó a un CMOVE relativo a GS.
+La forma de memoria de [CMOVcc](https://www.felixcloutier.com/x86/cmovcc)
+lee el operando aunque la condición sea falsa. El IR emite la carga antes
+de la selección. Se validaron 16 condiciones por 32 combinaciones de
+banderas con FS y SIB. Para GS se ejercitó la instrucción del kernel con
+fallo de página, reintento y ambos resultados de ZF.

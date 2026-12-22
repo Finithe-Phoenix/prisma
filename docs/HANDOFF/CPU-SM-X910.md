@@ -4,6 +4,53 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Escritura de CSTAR durante el arranque · APK 0.44-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La escritura
+en 0xc0000083 terminó sin #GP(0). En WSL se comprobaron la dirección
+de WRMSR, el registro, el valor 0xffffffff81002170 y el paso siguiente
+en 0xffffffff81338021. Desapareció la traza de error de COM1. La CPU
+llegó a LLDT SI. Se conserva la entrada directa de 96 MiB sin initramfs
+ni disco. Falta la consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 578 217 |
+| Pasos desde la escritura de CSTAR | 2 403 |
+| Huella de RIP y registros generales | `03754ee939af26f6` |
+| JIT en la SM-X910 | 459 836 604 instrucciones y 458 040 520 aciertos |
+| Reutilizaciones de IR | 962 800 547 |
+| Última instrucción completada | 0xffffffff813380ab |
+| Operación pendiente | LLDT SI en 0xffffffff813380ad |
+| SHA-256 del APK instalado | `299fbcc575c7b334269fcafe77a5def5895747acc3ed26354ce8b2a645f710d6` |
+| SHA-256 del informe extenso | `d13f61d399b32c2510f6604e6234719513e970d530a817db9d788092ab322637` |
+
+El cambio `8677a875` pasó 154 pruebas de sistema en WSL y 150 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 055 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001al`, `fluidSys001al` y `sys001iEntryAL`. Capturas en
+`sys001al_ex-done.png` y `sys001al_ex-tail.png`, informe de la pantalla en
+`sys001al_ex-full.txt`.
+
+El total bajó respecto de 0.43 al evitar la ruta de diagnóstico. El
+CMOVE de esa ruta se probó por separado con GS y fallo de página.
+El intérprete registró otro #GP(0) en WRMSR, 0xffffffff81337dcf, en
+el paso 1 061 577 283. Linux lo manejó y llegó a LLDT. Investigar el
+índice de ese MSR antes de cambiar el perfil de CPU.
+
+### Siguiente operación en Rust
+
+En el ELF, TEST ESI,ESI seguido de JNE conduce a 0F 00 D6 con SI
+igual a cero. Invalidar la LDT de la vCPU y comprobar el paso a
+0xffffffff813380b0. Conservar la protección por privilegio.
+
 ## Registro de la GDT en la pila · APK 0.43-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
@@ -41,7 +88,7 @@ Se conserva el procedimiento de 0.36. Los registros usan los prefijos
 `sys001ak_ex-done.png` y `sys001ak_ex-tail.png`, informe de la pantalla en
 `sys001ak_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.44
 
 Investigar primero WRMSR a CSTAR y después el CMOVE que aparece al
 informar del error. El ELF contiene 65 48 0F 44 1D 87 CA C4 02 en
@@ -494,7 +541,7 @@ punto de parada queda 11 244 pasos después del anterior.
 | SHA-256 del APK instalado | `daef37d98dd7278173c44eeef3223261ecdb2a47852dc89cffd893f6a418c39e` |
 | SHA-256 del informe extenso | `facdbe11fbabca8dbe4bbc5fbe8c6b3082e9222fb9c41ad72f0634a454fe6636` |
 
-La prueba `setcc_memory_all_conditions_and_flag_combinations`
+La prueba `setcc_and_fs_cmov_memory_all_conditions_and_flag_combinations`
 verifica 512 casos con base e índice extendidos, desplazamiento
 negativo, conservación de los registros, banderas y bytes vecinos.
 `kernel_sete_writes_adjacent_bytes_using_live_flags` comprueba los
@@ -787,6 +834,8 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | ADC y SBB | IR escalar y accesos paginados | Acarreo, préstamo, escritura y fallos de página | `carry_memory_write_fault_retries_without_consuming_input_cf` y 0.41 |
 | MOVSXD con FS y GS | IR escalar y MMU | Base dinámica, extensión de signo y #PF de lectura | `kernel_movsxd_reads_live_per_cpu_dword_on_every_hit` y 0.42 |
 | SGDT y SIDT | CPU de sistema y MMU | Registros de la vCPU, CPL 3, #PF y restauración con LGDT | `saved_gdt_restores_the_table_used_by_ltr` y 0.43 |
+| WRMSR y RDMSR de CSTAR | vCPU de sistema | #GP, separación de LSTAR y CPL | `guest_wrmsr_cstar_delivers_gp_without_losing_the_previous_target` y 0.44 |
+| CMOVcc de memoria con FS y GS | IR escalar y MMU | 512 combinaciones y #PF con ZF a cero | `kernel_gs_cmove_checks_the_source_even_when_zf_is_clear` en la suite física |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

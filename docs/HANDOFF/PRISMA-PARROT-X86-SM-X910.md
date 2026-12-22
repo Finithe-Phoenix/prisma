@@ -2,11 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.43-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.44-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 061 610 895 pasos en CMOVE relativo a GS, 0xffffffff812e4588.
-Corregir primero el fallo de WRMSR a CSTAR que Linux reportó por COM1.
+parada tras 1 061 578 217 pasos en LLDT SI, 0xffffffff813380ad.
+Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
 El kernel principal imprime su versión y mensajes de arranque por COM1.
 El perfil admite la consulta de configuración de un bus PCI vacío.
