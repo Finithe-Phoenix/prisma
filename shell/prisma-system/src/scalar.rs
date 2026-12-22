@@ -179,7 +179,7 @@ fn supported(code: &[u8]) -> bool {
             | 0x84..=0x8b
             | 0xc6
             | 0xc7, 0..=0xbf, ..]
-            | [15, 0x40..=0x4f | 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
+            | [15, 0x40..=0x4f | 0xb0 | 0xb1 | 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
             [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
             [0xff, ..] => inc_dec_memory(code),
             [0x80 | 0x81 | 0x83, 0..=0xbf, ..] => true,
@@ -593,15 +593,22 @@ pub(super) struct DecodeCache {
     pub(super) hits: u64,
 }
 
-fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
+pub(super) fn cached_step(m: &mut Machine, t: &mut Translator) -> Result<Option<Step>> {
+    let pc = m.rip;
+    let Some(entry) = m.decoded.slots.find(pc, |e| e.pc == pc).cloned() else {
+        return Ok(None);
+    };
+    if !m.matches_instruction(pc, &entry.code[..entry.ir.bytes_consumed])? {
+        return Ok(None);
+    }
+    m.decoded.hits = m.decoded.hits.saturating_add(1);
+    run_entry(m, t, &entry).map(Some)
+}
+
+// Called after a miss, once the system decoder has classified this opcode.
+pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
     use std::rc::Rc;
     let pc = m.rip;
-    if let Some(entry) = m.decoded.slots.select(pc, |e| e.pc == pc).clone() {
-        if m.matches_instruction(pc, &entry.code[..entry.ir.bytes_consumed])? {
-            m.decoded.hits = m.decoded.hits.saturating_add(1);
-            return Ok(entry);
-        }
-    }
     let (code, ir) = fetch(m)?;
     if matches!(code[0], 0x64 | 0x65)
         && !ir.stmts.iter().any(|s| matches!(s.op, Op::LoadSegBase(_)))
@@ -630,17 +637,18 @@ fn lookup(m: &mut Machine) -> Result<std::rc::Rc<Cached>> {
         native,
         read_for_write,
     });
-    *m.decoded.slots.select(pc, |e| e.pc == pc) = Some(Rc::clone(&entry));
-    Ok(entry)
+    if m.control.paging.mode == super::mmu::Mode::Long64 {
+        *m.decoded.slots.select(pc, |e| e.pc == pc) = Some(Rc::clone(&entry));
+    }
+    run_entry(m, t, &entry)
 }
 
-pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
-    let entry = lookup(m)?;
+fn run_entry(m: &mut Machine, t: &mut Translator, entry: &Cached) -> Result<Step> {
     if entry.native && !m.reference() {
         super::cpu::execute(m, t, &entry.code[..entry.ir.bytes_consumed])?;
         Ok(Step::Translated)
     } else {
-        interpret(m, &entry)?;
+        interpret(m, entry)?;
         Ok(Step::System)
     }
 }

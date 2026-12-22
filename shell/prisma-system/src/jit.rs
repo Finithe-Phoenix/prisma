@@ -26,6 +26,18 @@ impl<T, const N: usize> Default for Slots<T, N> {
 }
 
 impl<T, const N: usize> Slots<T, N> {
+    // A system opcode that misses the scalar cache must never evict an entry.
+    pub(super) fn find(&mut self, pc: u64, matches: impl Fn(&T) -> bool) -> Option<&T> {
+        let set = self.0.get_mut(pc as usize % N)?;
+        let index = set
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(&matches))?;
+        if index != 0 {
+            set[..=index].rotate_right(1);
+        }
+        set[0].as_ref()
+    }
+
     pub(super) fn select(&mut self, pc: u64, matches: impl Fn(&T) -> bool) -> &mut Option<T> {
         if self.0.is_empty() {
             self.0.resize_with(N, || std::array::from_fn(|_| None));
@@ -122,7 +134,10 @@ mod tests {
         for pc in 0..4 {
             *slots.select(pc, |&key| key == pc) = Some(pc);
         }
-        assert_eq!(*slots.select(0, |&key| key == 0), Some(0));
+        let before = slots.0[0];
+        assert_eq!(slots.find(4, |&key| key == 4), None);
+        assert_eq!(slots.0[0], before);
+        assert_eq!(slots.find(0, |&key| key == 0), Some(&0));
         let miss = slots.select(4, |&key| key == 4);
         assert!(miss.is_none());
         *miss = Some(4);

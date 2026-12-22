@@ -392,6 +392,13 @@ impl Machine {
     }
 
     fn retire(&mut self, translator: &mut Translator) -> Result<Step> {
+        // Only the long-mode scalar fallback caches decoded instructions.
+        // A hit rechecks execute permission and every byte before dispatch.
+        if self.control.paging.mode == Mode::Long64 {
+            if let Some(step) = super::scalar::cached_step(self, translator)? {
+                return Ok(step);
+            }
+        }
         let code = instruction(self)?;
         // 32-bit MOV r32,imm32 has identical effects in our zero-extended bootstrap.
         if self.control.paging.mode != Mode::Long64 && !matches!(code[0], 0xb8..=0xba) {

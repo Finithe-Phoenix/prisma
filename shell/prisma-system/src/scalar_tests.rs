@@ -3572,3 +3572,115 @@ fn differential_memory_shifts_against_native_x86_64() {
         }
     }
 }
+
+#[test]
+fn kernel_gs_compare_exchange_reloads_the_per_cpu_base_before_jne() {
+    let code = [0x65, 15, 0xb0, 0x0f, 0x75, 0xd8];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[7] = 0x1000;
+    m.frame.gpr[1] = 0x737d;
+    m.frame.gpr[0] = 0x5629;
+    for (base, expected, next, flags) in [
+        (0xb000, 42, ENTRY - 34, 0x297),
+        (0xc000, 0x7d, ENTRY + 6, 0x246),
+    ] {
+        let addr = base + 0x1000;
+        m.ram.write(addr, &[42, 99]).unwrap();
+        m.rip = ENTRY;
+        m.frame.gs_base = base;
+        m.frame.rflags = 0x202;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, ENTRY + 4);
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.rflags, m.frame.cf),
+            (next, 0x562a, flags, flags & 1)
+        );
+        assert_eq!(m.ram.read(addr), Ok([expected, 99]));
+        assert_eq!(m.frame.gpr[1], 0x737d);
+    }
+    assert_eq!(m.ram.read(0xc000), Ok([42, 99]));
+    assert!(m.decoded.hits >= 1);
+    assert!(!crate::scalar::jit_safe(&code[..4], ENTRY));
+}
+
+#[test]
+fn fs_compare_exchange_writes_through_the_mmu_even_on_mismatch() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [
+        (&[][..], 1),
+        (&[0x66][..], 2),
+        (&[][..], 4),
+        (&[0x48][..], 8),
+    ] {
+        let disp = (0x3000 - ENTRY - 8 - prefix.len() as u64) as u32;
+        let code = [
+            &[0x64][..],
+            prefix,
+            &[15, 0xb0 + u8::from(width > 1), 0x0d],
+            &disp.to_le_bytes(),
+        ]
+        .concat();
+        let mut m = raw(&code);
+        m.frame.fs_base = 0x9000;
+        m.frame.gpr[1] = u64::MAX;
+        m.frame.rflags = 0x247;
+        m.frame.cf = 1;
+        m.ram.write(0xb060, &0xc001u64.to_le_bytes()).unwrap();
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(3))
+        );
+        assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xc000));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        m.ram.write(0xb060, &0xc003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.word(0xc000), Ok(41));
+        assert_eq!(m.frame.gpr[0], 41);
+        m.rip = ENTRY;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.word(0xc000), Ok(u64::MAX >> (64 - 8 * width)));
+        assert_eq!(m.rip, ENTRY + code.len() as u64);
+    }
+}
+
+#[test]
+fn redispatch_checks_live_permissions_and_shorter_privileged_replacements() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    m.frame.gpr[6] = 0xc000;
+    m.ram.write(0x2fff, &[0x8b, 0x06]).unwrap();
+    m.rip = 0x2fff;
+    m.step(&mut t).unwrap();
+    m.rip = 0x2fff;
+    m.ram.write(0xb018, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    assert_eq!(
+        crate::scalar::cached_step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.rip, m.control.cr2, m.decoded.hits), (0x2fff, 0x3000, 0));
+    m.control.cr2 = 0;
+    m.ram.write(0x2fff, &[0xfa]).unwrap();
+    m.frame.rflags |= 0x200;
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags & 0x200, m.decoded.hits),
+        (0x3000, 0, 0, 0)
+    );
+}
+
+#[test]
+fn dispatch_does_not_reuse_long_mode_ir_in_protected_mode() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x8b, 0x06]);
+    m.frame.gpr[6] = 0xc000;
+    m.step(&mut t).unwrap();
+    m.rip = ENTRY;
+    m.control.paging = crate::mmu::Paging::protected();
+    assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+    assert_eq!((m.rip, m.decoded.hits), (ENTRY, 0));
+}
