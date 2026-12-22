@@ -3399,3 +3399,176 @@ fn xadd_rip_relative_high_bytes_and_register_aliases() {
     assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
     assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY + 6, 0x40a));
 }
+
+#[test]
+fn kernel_sar_word_uses_signed_memory_and_only_updates_its_two_bytes() {
+    let code = [0x66, 0xd1, 0x7b, 0x1c];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[3] = 0xc000;
+    for (input, expected, flags) in [(0x8003u16, 0xc001u16, 0x81), (2, 1, 0), (1, 0, 0x45)] {
+        m.rip = ENTRY;
+        m.frame.rflags = 0xad7;
+        m.frame.cf = 1;
+        let [lo, hi] = input.to_le_bytes();
+        m.ram.write(0xc01b, &[0x55, lo, hi, 0xaa]).unwrap();
+        m.step(&mut t).unwrap();
+        let [lo, hi] = expected.to_le_bytes();
+        assert_eq!(m.ram.read(0xc01b), Ok([0x55, lo, hi, 0xaa]));
+        assert_eq!(m.rip, ENTRY + 4);
+        assert_eq!(
+            (m.frame.rflags & 0xac7, m.frame.cf),
+            (flags | 0x202, flags & 1)
+        );
+    }
+}
+
+#[test]
+fn shift_retry_after_unmapped_or_read_only_page_is_precise() {
+    let code = [0x66, 0xd1, 0x7b, 0x1c];
+    let mut t = Translator::for_dispatch();
+    for (pte, fault) in [(0u64, 2), (0xc001, 3)] {
+        let mut m = raw(&code);
+        m.frame.gpr[3] = 0xdfff - 0x1c;
+        m.frame.rflags = 0xa47;
+        m.frame.cf = 1;
+        m.ram.write(0xb070, &pte.to_le_bytes()).unwrap();
+        m.ram.write(0xdfff, &[2]).unwrap();
+        m.ram.write(0xc000, &[0x80]).unwrap();
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        assert_eq!(system(&mut m, &code), Err(Error::PageFault(fault)));
+        assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xe000));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        assert_eq!(m.ram.read(0xdfff), Ok([2]));
+        assert_eq!(m.ram.read(0xc000), Ok([0x80]));
+        m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.load::<2>(0xdfff, 0), Ok([1, 0xc0]));
+        assert_eq!((m.rip, m.frame.cf), (ENTRY + 4, 0));
+    }
+}
+
+#[test]
+fn shifts_fetch_exactly_through_immediate_and_use_next_rip_or_segment_and_sib() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x48, 0xc1, 0x3d, 0x00, 0xe0, 0xff, 0xff, 0x42];
+    let mut m = raw(&[]);
+    m.rip = 0xe000 - code.len() as u64;
+    m.ram.write(m.rip, &code).unwrap();
+    m.ram.write(0xc000, &(-8i64).to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.ram.word(0xc000)), (0xe000, Ok((-2i64) as u64)));
+    for seg in [0x64, 0x65] {
+        let mut m = raw(&[seg, 0xd2, 0x64, 0x53, 0xfe]);
+        if seg == 0x64 {
+            m.frame.fs_base = 0xb000;
+        } else {
+            m.frame.gs_base = 0xb000;
+        }
+        m.frame.gpr[1] = 0x22;
+        m.frame.gpr[2] = 3;
+        m.frame.gpr[3] = 0xffc;
+        m.ram.write(0xc000, &[0x23]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.ram.read(0xc000)), (ENTRY + 5, Ok([0x8c])));
+    }
+}
+
+#[test]
+fn memory_shift_decoder_rejects_truncation_and_unsupported_forms() {
+    use prisma_decoder::{system_shift_memory64, DecodeError};
+    let code = [0x65, 0x48, 0xc1, 0xbc, 0xc3, 0x10, 0, 0, 0, 5];
+    for i in 0..code.len() {
+        assert!(matches!(
+            system_shift_memory64(&code[..i], ENTRY, &[0; 16]),
+            Err(DecodeError::Truncated)
+        ));
+    }
+    let op = system_shift_memory64(&code, ENTRY, &[0; 16]).unwrap();
+    assert_eq!((op.offset, op.count, op.bytes_consumed), (16, 5, 10));
+    for invalid in [
+        &[0xf0, 0xd1, 0x23][..],
+        &[0xd1, 0xf8],
+        &[0xd1, 0x13],
+        &[0xd1, 0x1b],
+        &[0xd1, 0x33],
+        &[0x67, 0xd1, 0x23],
+    ] {
+        assert!(system_shift_memory64(invalid, ENTRY, &[0; 16]).is_err());
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(miri)))]
+#[test]
+fn differential_memory_shifts_against_native_x86_64() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [
+        (&[][..], 8),
+        (&[0x66][..], 16),
+        (&[][..], 32),
+        (&[0x48][..], 64),
+    ] {
+        for kind in [0, 1, 4, 5, 7] {
+            let code = [prefix, &[0xd2 + u8::from(width != 8), (kind << 3) | 3]].concat();
+            let mut m = raw(&code);
+            m.frame.gpr[3] = 0xc000;
+            for old in [
+                0u64,
+                1,
+                u64::MAX,
+                0x5a5a_a5a5_ffff_8083,
+                1u64 << (width - 1),
+            ] {
+                for count in [0u8, 1, 2, width - 1, width, 32, 63, 64, 255] {
+                    m.rip = ENTRY;
+                    m.frame.gpr[1] = count.into();
+                    m.frame.rflags = 0x247;
+                    m.frame.cf = 1;
+                    m.ram.write(0xc000, &old.to_le_bytes()).unwrap();
+                    m.step(&mut t).unwrap();
+                    let mut expected = old;
+                    macro_rules! native {
+                        ($op:literal,$size:literal) => {{
+                            let flags:u64;
+                            // The pointer is to a private u64 and every operand fits it.
+                            unsafe { core::arch::asm!(
+                                "cmp ecx, ecx","stc",
+                                concat!($op," ",$size," ptr [{address}], cl"),
+                                "pushfq","pop {out}",
+                                address=in(reg) &mut expected, in("ecx") u32::from(count),out=lateout(reg) flags
+                            ); }
+                            flags
+                        }};
+                        ($op:literal) => {
+                            match width {
+                                8=>native!($op,"byte"),16=>native!($op,"word"),
+                                32=>native!($op,"dword"),_=>native!($op,"qword"),
+                            }
+                        };
+                    }
+                    let flags = match kind {
+                        0 => native!("rol"),
+                        1 => native!("ror"),
+                        4 => native!("shl"),
+                        5 => native!("shr"),
+                        _ => native!("sar"),
+                    };
+                    let n = count & if width == 64 { 63 } else { 31 };
+                    let mut mask = 0x8c5;
+                    if n > 1 {
+                        mask &= !0x800;
+                    }
+                    if matches!(kind, 4 | 5) && n >= width {
+                        mask &= !1;
+                    }
+                    assert_eq!(
+                        (m.ram.word(0xc000), m.frame.rflags & mask, m.frame.cf & mask),
+                        (Ok(expected), flags & mask, flags & mask & 1),
+                        "{code:x?} {old:x} {count}"
+                    );
+                }
+            }
+        }
+    }
+}

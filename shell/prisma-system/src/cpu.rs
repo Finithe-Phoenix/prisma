@@ -255,9 +255,18 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [0x40..=0x4f, rest @ ..] if long => (1, rest),
             other => (0, other),
         };
-        if long && matches!(bytes[0],0x64..=0x66 | 0xf6 | 0xf7 | 0x40..=0x4f) {
+        if long
+            && matches!(bytes[0],0x64..=0x66 | 0xc0 | 0xc1 | 0xd0..=0xd3 | 0xf6 | 0xf7 | 0x40..=0x4f)
+        {
             match super::scalar::operands(&bytes[..n]) {
-                [] | [0xf6 | 0xf7] if n < bytes.len() => continue,
+                [] | [0xf6 | 0xf7 | 0xc0 | 0xc1 | 0xd0..=0xd3] if n < bytes.len() => continue,
+                [0xc0 | 0xc1 | 0xd0..=0xd3, 0..=0xbf, ..] => {
+                    match prisma_decoder::system_shift_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
+                        Ok(_) => return Ok(bytes),
+                        Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                        Err(_) => return Err(Error::Unsupported),
+                    }
+                }
                 [0xf6 | 0xf7, mr, ..] if mr & 0x30 == 0x30 => {
                     match prisma_decoder::system_division64(&bytes[..n], m.rip, &m.frame.gpr) {
                         Ok(_) => return Ok(bytes),

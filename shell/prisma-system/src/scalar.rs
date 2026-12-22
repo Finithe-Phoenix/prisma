@@ -647,20 +647,26 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
 
 fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: bool) -> Result<()> {
     let bits = size.bit_width();
-    let n = u32::from(count) & if bits == 64 { 63 } else { 31 };
     let offset = if high { 8 } else { 0 };
     let a = (m.frame.gpr[reg] >> offset) & size.mask();
-    if n == 0 {
-        if size == Size::I32 {
-            m.frame.gpr[reg] = a;
-        }
-        return Ok(());
-    }
     let keep = if bits < 32 {
         m.frame.gpr[reg] & !(size.mask() << offset)
     } else {
         0
     };
+    let (r, flags) = shifted(a, kind, count, size, m.frame.rflags)?;
+    m.frame.gpr[reg] = keep | (r << offset);
+    m.frame.rflags = flags;
+    m.frame.cf = flags & CF;
+    Ok(())
+}
+
+fn shifted(a: u64, kind: u8, count: u8, size: Size, prior: u64) -> Result<(u64, u64)> {
+    let bits = size.bit_width();
+    let n = u32::from(count) & if bits == 64 { 63 } else { 31 };
+    if n == 0 {
+        return Ok((a, prior));
+    }
     if kind <= 1 {
         let left = if kind == 0 {
             n % bits
@@ -670,18 +676,16 @@ fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: boo
         let r = ((a << left) | (a >> ((bits - left) % bits))) & size.mask();
         let msb = r >> (bits - 1);
         let carry = if kind == 0 { r & 1 } else { msb };
-        m.frame.gpr[reg] = keep | (r << offset);
-        m.frame.cf = carry;
-        m.frame.rflags = (m.frame.rflags & !CF) | carry;
+        let mut flags = (prior & !CF) | carry;
         if n == 1 {
             let other = if kind == 0 {
                 carry
             } else {
                 (r >> (bits - 2)) & 1
             };
-            m.frame.rflags = (m.frame.rflags & !OF) | ((msb ^ other) << 11);
+            flags = (flags & !OF) | ((msb ^ other) << 11);
         }
-        return Ok(());
+        return Ok((r, flags));
     }
     let op = match kind {
         4 => B::Shl,
@@ -705,10 +709,30 @@ fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8, size: Size, high: boo
     } else {
         0
     };
-    m.frame.gpr[reg] = keep | (r << offset);
-    m.frame.cf = carry;
-    m.frame.rflags = (m.frame.rflags & !FLAGS) | status(r, size) | carry | (overflow << 11);
-    Ok(())
+    Ok((
+        r,
+        (prior & !FLAGS) | status(r, size) | carry | (overflow << 11),
+    ))
+}
+
+fn shift_memory(m: &mut Machine, code: &[u8]) -> Result<u64> {
+    use prisma_ir::SegmentReg;
+    let d = prisma_decoder::system_shift_memory64(code, m.rip, &m.frame.gpr)
+        .map_err(|_| Error::Unsupported)?;
+    let base = match d.segment {
+        None => 0,
+        Some(SegmentReg::Fs) => m.frame.fs_base,
+        Some(SegmentReg::Gs) => m.frame.gs_base,
+        _ => return Err(Error::Unsupported),
+    };
+    let addr = base.wrapping_add(d.offset);
+    let width = d.size.bit_width() as usize / 8;
+    let a = m.read_for_write(addr, width)?;
+    let (r, flags) = shifted(a, d.kind, d.count, d.size, m.frame.rflags)?;
+    m.store(addr, &r.to_le_bytes()[..width], m.control.cpl)?;
+    m.frame.rflags = flags;
+    m.frame.cf = flags & CF;
+    Ok(d.bytes_consumed as u64)
 }
 // Retire a string instruction element by element. A fault leaves RSI, RDI
 // and RCX pointing at the first uncommitted element for the retry.
@@ -856,6 +880,9 @@ fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
 
 // Long-mode operations outside the general IR interpreter.
 pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    if matches!(operands(code), [0xc0 | 0xc1 | 0xd0..=0xd3, 0..=0xbf, ..]) {
+        return shift_memory(m, code).map(Some);
+    }
     if matches!(operands(code),[0xf6|0xf7,mr,..] if mr&0x30==0x30) {
         return divide(m, code).map(Some);
     }

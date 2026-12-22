@@ -376,6 +376,65 @@ pub fn system_division64(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryShift {
+    pub offset: u64,
+    pub segment: Option<SegmentReg>,
+    pub size: OpSize,
+    pub kind: u8,
+    pub count: u8,
+    pub bytes_consumed: usize,
+}
+
+/// Group 2 memory operands for a single system instruction.
+pub fn system_shift_memory64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<MemoryShift, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    let op = *bytes.get(start).ok_or(DecodeError::Truncated)?;
+    if !matches!(op, 0xc0 | 0xc1 | 0xd0..=0xd3)
+        || p.addr_override
+        || p.lock
+        || p.rep.is_some()
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let (mr, next) = parse_modrm(bytes, start + 1)?;
+    if mr.mod_ == 3 || !matches!(mr.reg, 0 | 1 | 4 | 5 | 7) {
+        return Err(DecodeError::InvalidModRm(start + 1));
+    }
+    let size = if op & 1 == 0 {
+        OpSize::I8
+    } else {
+        crate::prefixes::operand_size(&p, true)
+    };
+    // The trailing count is part of the next RIP used by a relative address.
+    let imm = usize::from(matches!(op, 0xc0 | 0xc1));
+    let (offset, end) =
+        system_address64(bytes, pc.wrapping_add(imm as u64), registers, &p, mr, next)?;
+    let count = match op {
+        0xc0 | 0xc1 => *bytes.get(end).ok_or(DecodeError::Truncated)?,
+        0xd0 | 0xd1 => 1,
+        _ => registers[1] as u8,
+    };
+    if end + imm > 15 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    Ok(MemoryShift {
+        offset,
+        segment: p.segment,
+        size,
+        kind: mr.reg,
+        count,
+        bytes_consumed: end + imm,
+    })
+}
+
 fn system_address64(
     bytes: &[u8],
     pc: u64,
