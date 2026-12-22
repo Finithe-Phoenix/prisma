@@ -4,6 +4,50 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Registro de la GDT en la pila · APK 0.43-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
+Prisma completó SGDT en 0xffffffff81337faf. Linux informó por COM1
+de un error al escribir el MSR 0xc0000083 en 0xffffffff8133801f.
+La referencia registró #GP(0) en el paso 1 061 575 814. Linux
+intentó escribir 0xffffffff81002170. Se detuvo al iniciar la traza
+de llamadas, durante un CMOVE relativo a GS. La prueba usa el vmlinuz
+extraído con 96 MiB de RAM y sin initramfs ni disco. Falta la consola
+interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 610 895 |
+| Avance desde 0.42 | 36 104 pasos |
+| Huella de RIP y registros generales | `ab013e017b597acf` |
+| JIT en la SM-X910 | 459 850 509 instrucciones y 458 051 905 aciertos |
+| Reutilizaciones de IR | 962 827 225 |
+| Última instrucción completada | 0xffffffff812e4585 |
+| Operación pendiente | CMOVE RBX,qword GS:[RIP+0x2c4ca87] en 0xffffffff812e4588 |
+| SHA-256 del APK instalado | `79a5dfa055558073fc5547e478554537c4f8e76890aa6893b6bae048de9306cf` |
+| SHA-256 del informe extenso | `bdd44703ea9442fecb50b91be34fbd7f601d11c8c0c19a6d33acd6ca7f64c1a5` |
+
+El cambio `42aa4f01` pasó 151 pruebas de sistema en WSL y 147 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 238 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001ak`, `fluidSys001ak` y `sys001iEntryAK`. Capturas en
+`sys001ak_ex-done.png` y `sys001ak_ex-tail.png`, informe de la pantalla en
+`sys001ak_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+Investigar primero WRMSR a CSTAR y después el CMOVE que aparece al
+informar del error. El ELF contiene 65 48 0F 44 1D 87 CA C4 02 en
+0xffffffff812e4588. Volver a comprobar SGDT en el recorrido correcto.
+Si se resuelve la escritura, el flujo puede evitar la ruta de error.
+
 ## Lectura por CPU con extensión de signo · APK 0.42-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
@@ -39,7 +83,7 @@ Se conserva el procedimiento de 0.36. Los registros usan los prefijos
 `sys001aj_ex-done.png` y `sys001aj_ex-tail.png`, informe de la pantalla en
 `sys001aj_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.43
 
 El ELF contiene 0F 01 44 24 06. Guardar el límite de la GDT y su
 base en diez bytes desde RSP+6. La operación siguiente se encuentra
@@ -742,6 +786,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | DIV e IDIV de 8 a 64 bits | Decodificación de sistema y lectura por MMU | Pila, SIB, FS, GS, #PF, #DE, alias de AH y reintento | `kernel_stack_divisor_is_read_again_after_rsp_changes` y 0.40 |
 | ADC y SBB | IR escalar y accesos paginados | Acarreo, préstamo, escritura y fallos de página | `carry_memory_write_fault_retries_without_consuming_input_cf` y 0.41 |
 | MOVSXD con FS y GS | IR escalar y MMU | Base dinámica, extensión de signo y #PF de lectura | `kernel_movsxd_reads_live_per_cpu_dword_on_every_hit` y 0.42 |
+| SGDT y SIDT | CPU de sistema y MMU | Registros de la vCPU, CPL 3, #PF y restauración con LGDT | `saved_gdt_restores_the_table_used_by_ltr` y 0.43 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

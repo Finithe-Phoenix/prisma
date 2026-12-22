@@ -709,3 +709,19 @@ con asignación bajo demanda y descarte contabilizado al saturarse. La
 prueba del límite verifica el final de la captura, el recuento de exceso
 y el estado inicial de una segunda máquina. La validación del kernel
 sigue exigiendo cero descartes.
+
+### Almacenamiento de las tablas de descriptores · 0.43
+
+[SGDT](https://www.felixcloutier.com/x86/sgdt) y
+[SIDT](https://www.felixcloutier.com/x86/sidt) en modo largo guardan dos
+bytes de límite y ocho de base en la memoria de la vCPU. Se usa el mismo
+cálculo de dirección de LGDT y LIDT. Se comprueban las páginas con el
+privilegio del llamante antes de guardar los datos. Los valores proceden
+de los registros del invitado. El perfil actual no admite activar
+CR4.UMIP. Las cargas de tablas siguen requiriendo CPL 0.
+
+La prueba de pila cubre el desplazamiento de seis bytes usado por el
+kernel y protege los datos adyacentes. Otra prueba restaura una GDT
+guardada y comprueba que LTR marca ocupado el descriptor de la tarea
+en esa tabla. El caso de CPL 3 incluye el fallo de la segunda página,
+la conservación de la primera y el reintento tras cambiar el mapa.

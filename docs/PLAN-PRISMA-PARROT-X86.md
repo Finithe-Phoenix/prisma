@@ -2,13 +2,13 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.42](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.43](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
-Anunció las cachés de directorios e inodos y se detuvo en SGDT
-en 0xffffffff81337faf. Faltan la terminal
+Guardó la GDT y reportó un error de WRMSR a CSTAR. Se detuvo en CMOVE
+en 0xffffffff812e4588. Faltan la terminal
 interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -130,6 +130,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   con LOCK con el host x86-64.
 - [x] Verificar MOVSXD segmentado con base dinámica y un acceso entre dos
   páginas, con recuperación después de un fallo de lectura.
+- [x] Guardar GDTR e IDTR con la MMU y probar la restauración de la GDT
+  antes de ejecutar LTR.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.
