@@ -2,13 +2,14 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.52](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.53](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
 Linux anunció SLUB, el aislamiento de tablas de páginas, ftrace y RCU.
-Se detuvo al escribir al puerto 0xA1 del 8259A. Faltan la terminal
+Superó la consulta de máscaras del 8259A y se detuvo en el puerto 0x70
+del reloj CMOS. Faltan la terminal
 interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -181,8 +182,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   con la versión, el mapa E820, NX y los diagnósticos de CPU y ACPI.
 - [x] Implementar el canal 0 del i8254 en modo 2 con estado por máquina.
   Probar el comando 0xC2 y las tres lecturas de Linux antes de conectar IRQ0.
-- [ ] Modelar el par de controladores 8259A, las máscaras de interrupción
-  y su inicialización. Conectar IRQ0 y comprobar su entrega y reconocimiento.
+- [x] Modelar el par de controladores 8259A en prioridad fija, sus máscaras
+  y su inicialización. Conectar IRQ0 y comprobar su entrega y reconocimiento
+  mediante un manejador de prueba en WSL y en la SM-X910.
+- [ ] Integrar el reloj CMOS y verificar IRQ0 dentro del kernel invitado.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

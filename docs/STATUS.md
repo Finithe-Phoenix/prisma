@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.52 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.53 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -23,8 +23,10 @@ directorios e inodos. Linux configuró CSTAR, invalidó la LDT y escribió DR7.
 Tras LOCK XADD, Linux informó de 24 478 páginas y de la política DMA32.
 Tras BSWAP, Linux anunció SLUB y el aislamiento de tablas de páginas.
 El i8254 en modo 2 respondió a Linux, que inició ftrace y RCU.
-La vCPU se detuvo tras 1 177 457 178 pasos en OUT 0xA1,AL en
-0xffffffff812e7278. Faltan el controlador 8259A y la entrega de IRQ0.
+Linux consultó el 8259A y anunció 32 IRQ. El manejador de prueba recibió
+IRQ0 dos veces. Su entrega al kernel aún no está verificada.
+La vCPU se detuvo tras 1 177 743 043 pasos en OUT 0x70,AL en
+0xffffffff812efd8b. Falta el reloj CMOS.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

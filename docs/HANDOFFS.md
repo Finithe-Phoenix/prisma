@@ -2,9 +2,14 @@
 
 ## F3-SYS-002 · SM-X910 · 22 de diciembre de 2026
 
+La [prueba extensa 0.53](HANDOFF/CPU-SM-X910.md) superó la consulta
+de las máscaras del 8259A. Linux anunció 32 IRQ y escribió al puerto
+0x70. Seguir con el reloj CMOS. Verificar por separado cuándo recibe
+el kernel la primera IRQ0. La prueba del manejador propio ya pasa.
+
 La [prueba extensa 0.52](HANDOFF/CPU-SM-X910.md) superó las lecturas
 del temporizador con un reloj virtual determinista. Linux inició ftrace
-y RCU. Se detuvo en OUT 0xA1,AL. Continuar con el 8259A en Rust.
+y RCU. Se detuvo en OUT 0xA1,AL. Este acceso se cubrió en 0.53.
 Conservar las verificaciones de la CPU, el ELF y la consola del kernel.
 
 ## F3-SYS-001 · SM-X910 · 22 de diciembre de 2026

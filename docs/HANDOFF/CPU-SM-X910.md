@@ -4,6 +4,41 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Parrot consulta los controladores de interrupciones · APK 0.53-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+El kernel de Parrot 7.5 ejecutó OUT 0xA1, OUT 0x21 e IN 0x21 y
+confirmó la máscara 0xFB. Anunció 32 IRQ, 16 preasignadas, e inició
+la configuración de SRCU. Se detuvo 285 865 pasos después del punto de
+0.52, al seleccionar un registro CMOS. El ELF muestra OUT 0x70,AL e
+IN AL,0x71. Faltan el reloj CMOS, initramfs, disco, terminal y escritorio.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 177 743 043 |
+| Huella de RIP y registros generales | `a79eca0451ad8f99` |
+| JIT en la SM-X910 | 511 950 455 instrucciones y 511 771 344 aciertos |
+| Reutilizaciones de IR | 1 066 176 072 |
+| Última instrucción completada | 0xffffffff812efd89 |
+| Acceso pendiente | OUT 0x70,AL en 0xffffffff812efd8b |
+| SHA-256 del APK instalado | `5ce22127fd6a391acce52a334b55923ae7587bf89866d3cf93496d4d36e0e38d` |
+| SHA-256 del informe extenso | `be60531a367d6a79c12e10068a402241cffc9f30eba8f1f0bd560d545ff1c2e5` |
+
+El [manejador de prueba](../../shell/prisma-system/src/scenario_tests.rs)
+recibió IRQ0 dos veces en WSL y en ARM64, emitió el fin de interrupción y
+volvió con IRETQ. También se probaron máscaras, prioridad, cascada y el
+bloqueo temporal tras STI. Falta observar la entrega dentro de Linux.
+
+Pasaron 185 pruebas de sistema en WSL, 180 en la tableta, 305 del
+decodificador, cinco de integración, 22 de Android locales y 1 188 de
+CTest. Formato, Clippy en host y ARM64 y ASan de Rust pasaron.
+La imagen privada se probó desde la aplicación. Tres ejecuciones por
+grupo del control de CPU, recorrido corto y recorrido extenso con
+informes idénticos en cada grupo. Coincidieron con WSL los pasos,
+huella, ELF, parada y COM1 del recorrido extenso.
+Ver `sys001au*`, `fluidSys001au`, `sys001iEntryAU` y las capturas
+`sys001au_ex-done.png` y `sys001au_ex-tail.png`.
+
 ## Parrot lee el temporizador e inicia RCU · APK 0.52-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.

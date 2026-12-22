@@ -894,3 +894,26 @@ el ensayo. Faltan IRQ0, otros modos, otros canales y avance en HLT.
 Referencia de programación, [Intel 8254](https://www.cs.umb.edu/cs341/Intel8254/I8254PIT.pdf#page=8),
 lectura de estado y cuenta y modo 2. La frecuencia nominal se aproxima
 según el [capítulo 11 del chipset Intel](https://cdrdv2-public.intel.com/334658/7th-gen-core-family-mobile-u-y-processor-lines-i-o-datasheet-vol-1.pdf#page=88).
+
+### IRQ0 y controlador 8259A · 0.53
+
+Cada máquina conserva las máscaras y los registros de solicitud y servicio
+de dos controladores en cascada por IRQ2. Al inicio ambas máscaras son 0xFF.
+Se admite inicialización por flanco en modo 8086, prioridad fija, lectura
+de IRR e ISR, fin de interrupción específico, no específico y automático.
+La entrada física conectada es IRQ0. La cascada se prueba en aislamiento.
+No se admiten rotación, sondeo ni modo de nivel. Las órdenes no admitidas
+detienen la ejecución. El puerto POST 0x80 solo guarda el último byte
+escrito en la máquina local. No modela demoras de un bus físico.
+
+El temporizador calcula el ciclo de su siguiente flanco ascendente.
+La vCPU comprueba la fecha antes de retirar otra instrucción. La máscara
+del controlador, IF y la inhibición tras STI y MOV SS gobiernan la entrega.
+Si HLT admite un despertar, se avanza al próximo flanco virtual sin esperar
+al reloj del anfitrión. Un flanco pendiente se entrega antes de avanzar.
+La prueba de CPU usa un divisor de 3 y verifica los ciclos 336 y 587,
+el vector 32, la pila, el fin de interrupción, IRETQ y el retorno exacto.
+Esta prueba aislada no acredita que Linux ya haya habilitado IRQ0.
+
+Referencias de programación, [Intel 8259A](https://www.scs.stanford.edu/26sp-cs212/pintos/specs/8259A.pdf#page=17)
+y [retardos de E/S de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/io_delay.c).
