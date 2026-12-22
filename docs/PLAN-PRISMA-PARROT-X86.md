@@ -1,8 +1,8 @@
 # Prisma Core en la Galaxy Tab S9 Ultra · ParrotOS x86-64
 
-**Decisión del 21 de diciembre de 2026 · Plan aprobado para documentar.**
-La implementación queda en espera del arranque explícito de Danny. La primera
-tarea será `F3-SYS-000`. Ninguna etapa de sistema completo está certificada.
+**En ejecución desde el 21 de diciembre de 2026.**
+La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
+El arranque del kernel por Prisma sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -69,16 +69,16 @@ Los fallos de corrección preceden a cualquier optimización.
 
 ### 0. Integridad y punto de partida · F3-SYS-000
 
-- [ ] Inventariar versiones de Windows, WSL y dispositivo, cambios locales,
+- [x] Inventariar versiones de Windows, WSL y dispositivo, cambios locales,
   arquitectura, RAM física y disponible, espacio, modos de pantalla y procesos.
   Verificar respaldo y restauración en copia antes de cambiar datos.
-- [ ] Revisar los accesos Internet, variables de entorno, asociaciones MIME,
+- [x] Revisar los accesos Internet, variables de entorno, asociaciones MIME,
   preferencias KDE y XFCE, terminal, enlaces y accesos persistentes. Migrar
   solo configuraciones que Prisma introdujo y conservar las del usuario.
-- [ ] Retirar las redirecciones a Android del flujo Linux y aislar el borrador
+- [x] Retirar las redirecciones a Android del flujo Linux y aislar el borrador
   QEMU. Evitar su empaquetado. No desinstalar aplicaciones personales ni borrar
   imágenes o perfiles como parte de una migración automática.
-- [ ] Mostrar en la interfaz el motor y la arquitectura observados. Probar
+- [x] Mostrar en la interfaz el motor y la arquitectura observados. Probar
   la ruta feliz y el caso donde falta o falla el navegador Linux.
 
 **Salida.** Desde cada entrada, el navegador se ejecuta dentro de Linux o

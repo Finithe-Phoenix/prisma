@@ -1,9 +1,7 @@
 # Prisma Linux · ARM64
 
-> **Referencia ARM64 de laboratorio.** Conservar sus datos. La apertura de
-> Internet en Android descrita abajo queda pendiente de retirar en
-> `F3-SYS-000`. No utilizarla para validar Firefox dentro de Linux.
-> El experimento QEMU queda fuera del producto.
+> **Referencia ARM64 de laboratorio.** Conservar sus datos. Firefox ESR
+> se ejecuta en Linux. El experimento QEMU queda fuera del producto.
 >
 > [Plan maestro](../../../docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](../../../docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](../../../docs/BACKLOG.md#sistema-x86-64-en-android)
 
@@ -28,15 +26,15 @@ nuevo el botón. Se requiere Internet para esa descarga. Si la instalación
 se interrumpe, comprobar `dpkg --audit` y revisar el error antes de reintentar.
 El escritorio y Bash actualizan los servidores DNS cuando Android cambia
 de red. Si se usa DNS privado, el entorno Linux queda sin servidores DNS
-directos. **Internet** sigue usando la conexión de Android.
+directos. Comprobar la conectividad de Linux antes de navegar.
 
 ## Internet y perfiles
 
-**Internet** abre Google mediante Android. En la barra puedes escribir
-un dominio o una dirección HTTPS. Usa **Volver** para regresar y **Recargar**
-para reintentar. Desde una terminal gráfica, la orden `prisma-web` abre
-la misma vista. Firefox ESR dentro de Linux puede perder pestañas y
-agotar el límite de procesos de Android. Mantén guardados tus documentos.
+**Firefox ESR** abre el navegador de Parrot. Los accesos anteriores y
+`prisma-web` en la terminal gráfica conservan el mismo identificador local.
+Un fallo al lanzar Firefox produce un aviso en Linux. Si falta el binario,
+instalar las aplicaciones de Parrot desde la consola en reposo. En la SM-X910
+se verificó el proceso en Plasma y XFCE, pero las pestañas siguen fallando.
 
 Tras instalar XFCE, cierra el escritorio para cambiar de perfil. En el
 selector **XFCE** elige **KDE Plasma**. Si faltan paquetes, acepta la
@@ -52,10 +50,10 @@ procesos, elige **XFCE · ligero** y **Software** antes de abrir la sesión.
 ## Pantalla y aplicaciones de Parrot
 
 El inicio ofrece el escritorio, Bash y accesos a Archivos, Terminal,
-Internet, Geany, Calc y Writer. En una instalación nueva, abrir primero el escritorio para instalar
+Firefox ESR, Geany, Calc y Writer. En una instalación nueva, abrir primero el escritorio para instalar
 XFCE. En una terminal en reposo, pulsar **Instalar o actualizar aplicaciones**
 para obtener el tema Echo, sus iconos, los fondos de Parrot,
-LibreOffice Writer, Calc e Impress, Geany, NetSurf, Git, Atril, Ristretto y
+LibreOffice Writer, Calc e Impress, Geany, Firefox ESR, NetSurf, Git, Atril, Ristretto y
 utilidades de XFCE. La instalación usa los repositorios configurados del
 perfil y necesita espacio adicional. Esperar la confirmación de la terminal.
 Los paquetes de escritorio se guardan en el perfil privado de la aplicación.

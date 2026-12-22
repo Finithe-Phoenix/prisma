@@ -1,20 +1,46 @@
 # Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
 
-**Corte del 21 de diciembre de 2026.** Se detuvieron el experimento de
-emulación y el mantenimiento de actividad de la tableta. Danny pidió dejar
-el plan documentado y sincronizado antes de iniciar el desarrollo. Esperar
-su señal. No arrancar, instalar, borrar, despertar la tableta ni iniciar
-trabajos en segundo plano por leer esta guía.
+## Inicio autorizado · F3-SYS-000
+
+El 21 de diciembre de 2026 Danny dio el arranque. En `32df7e12` se retiraron
+la actividad WebView y el lector de solicitudes en Android. El identificador
+`prisma-web` se conserva para los enlaces, accesos fijados y asociaciones
+existentes. Ahora ejecuta exclusivamente Firefox ESR de Linux. Los cambios
+del laboratorio archivado quedaron separados en WSL.
+
+- SM-X910, Android 17 ARM64, 11 454 080 KiB de RAM total, 3 870 876 KiB
+  disponibles al inicio, 108 GiB libres en datos, 2960 × 1848 a 120 Hz.
+- Se respaldaron el APK 0.5 y el directorio personal. Se restauraron en una
+  copia 1 573 archivos regulares y se compararon sus bytes. El archivo testigo
+  conservó su SHA-256 tras actualizar. La prueba no restaura un disco completo.
+- APK 0.7 de la fase 0 verificado en el dispositivo. SHA-256
+  `d12749417e43d21a076ac0eb238009743da86f1c1c5ea3bfe711d029948c9f8b`.
+  El control muestra ARM64, PRoot y Software. Se mantuvo la instalación.
+- En Plasma, arranque directo y reactivación desde los controles. En XFCE,
+  acceso del panel y botón del APK. Se observó `Navigator.firefox-esr` con
+  UID de Prisma, sin cambio de actividad Android. KDE y XFCE resuelven HTTPS
+  a `prisma-web.desktop`. El lanzador rechazó una entrada inválida con
+  xmessage y código 1. La revisión automática impidió inyectar una URL de
+  prueba por ADB. No se acreditó navegación web.
+- **Fallo abierto** en ambos escritorios. Firefox ESR ARM64 muestra una
+  pestaña fallida. El navegador Android queda fuera de la ruta. La prueba
+  de Firefox amd64 corresponderá a F3-SYS-007.
+- CTest 1 188 casos. Suite compacta 1 181 casos y 7 674 comprobaciones.
+  22 pruebas Python y verificación del APK. Resultados locales en
+  `~/prisma-logs/F3-WN-019-20261221/` con prefijos
+  `sys000` y `fluidSys000`. Códigos finales 0.
+
+## Lectura de continuidad
 
 1. Leer [AGENTS.md](../../AGENTS.md), el [plan maestro](../PLAN-PRISMA-PARROT-X86.md)
    y la [cola del sistema x86-64](../BACKLOG.md#sistema-x86-64-en-android).
-2. Reanudar en `codex/real-execution`. La primera tarea pendiente es
-   `F3-SYS-000`. No hay una tarea de implementación nueva reclamada.
+2. Reanudar en `codex/real-execution`. Consultar el estado de
+   `F3-SYS-001` antes de tocar el motor.
 3. Mantener en pausa Wine, Windows, DeX y otros entornos. El registro
    `F3-WN-019` se cerró en `f8261441` con [evidencia en la tableta](PRUEBA-SM-X910.md).
    Los documentos antiguos de migración aportan contexto histórico.
 
-## Último estado conocido
+## Historial anterior a F3-SYS-000
 
 | Pieza | Evidencia y límite |
 | --- | --- |
@@ -54,7 +80,7 @@ Comprobar si los archivos están presentes antes de recuperar un parche.
 Usar un directorio nuevo para cualquier restauración. Nunca aplicar el mismo
 parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
 
-## Primer ciclo tras la autorización
+## Procedimiento del primer ciclo y de regresión
 
 1. Comparar el SHA de GitHub, Windows y WSL, inspeccionar `git status -sb`
    y `git diff --stat` en ambas copias y revisar los archivos sin seguimiento.

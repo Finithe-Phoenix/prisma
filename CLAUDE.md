@@ -9,8 +9,8 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
 - Objetivo de Danny en la SM-X910. Arrancar ParrotOS amd64 desde la ISO
   oficial con Prisma Core como motor de CPU de una sola máquina invitada.
   Primer hito interactivo, terminal y kernel Linux x86-64 ejecutados por Prisma.
-- **Esperar la señal de arranque de Danny.** Al recibirla, comprobar el estado
-  de Windows, WSL y GitHub y empezar por `F3-SYS-000`. Leer antes el respaldo
+- **Plan iniciado por Danny.** Comprobar el estado de Windows, WSL y GitHub
+  y seguir la primera tarea pendiente del backlog. Leer antes el respaldo
   descrito en la guía. No desplegar el borrador del laboratorio.
 - Mantener ARM64 como referencia con sus datos intactos. No anidar sistemas
   ni usar QEMU como motor del producto. Solo sirve de comparación en pruebas.

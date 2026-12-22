@@ -1,7 +1,7 @@
 # Proyecto **Prisma** — Plan de Ejecución (v2, modo épico)
 
 > **Prioridad del 21 de diciembre de 2026.** Arrancar la ISO amd64 de ParrotOS
-> en la SM-X910 con Prisma Core. Esperar la señal de Danny para `F3-SYS-000`.
+> en la SM-X910 con Prisma Core. Consultar el backlog de sistema.
 > Windows, Wine y DeX en pausa. Las prioridades anteriores quedan como historial.
 >
 > [Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)

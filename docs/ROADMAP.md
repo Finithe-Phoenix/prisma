@@ -7,7 +7,7 @@
 La primera entrega interactiva será una terminal BusyBox x86-64 sobre un
 kernel traducido por Prisma Core en la SM-X910. Después se validarán el
 arranque desde la ISO oficial, la instalación persistente y la fluidez del
-escritorio con Firefox ESR dentro de Linux. Esperar la señal de Danny.
+escritorio con Firefox ESR dentro de Linux.
 Las marcas de las fases antiguas no certifican estos resultados.
 
 ## Plan histórico de fases

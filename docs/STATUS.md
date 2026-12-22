@@ -9,7 +9,7 @@ llegó a Live. El arranque del kernel amd64 mediante Prisma Core sigue
 pendiente. Firefox ESR en Linux falló incluso con contenido local y la
 navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
-Esperar la señal de Danny para iniciar `F3-SYS-000`.
+Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
 ## Inventario anterior
 
