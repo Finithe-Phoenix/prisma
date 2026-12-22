@@ -2,9 +2,26 @@
 
 Guía para futuras sesiones de AI trabajando en este repositorio.
 
-## Snapshot operativo actual
+## Prioridad operativa del 21 de diciembre de 2026
 
-Ultima actualizacion: 2026-11-23 America/Mexico_City.
+[Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)
+
+- Objetivo de Danny en la SM-X910. Arrancar ParrotOS amd64 desde la ISO
+  oficial con Prisma Core como motor de CPU de una sola máquina invitada.
+  Primer hito interactivo, terminal y kernel Linux x86-64 ejecutados por Prisma.
+- **Esperar la señal de arranque de Danny.** Al recibirla, comprobar el estado
+  de Windows, WSL y GitHub y empezar por `F3-SYS-000`. Leer antes el respaldo
+  descrito en la guía. No desplegar el borrador del laboratorio.
+- Mantener ARM64 como referencia con sus datos intactos. No anidar sistemas
+  ni usar QEMU como motor del producto. Solo sirve de comparación en pruebas.
+  No redirigir aplicaciones Linux a Android ni WebView. Un error de Firefox
+  debe permanecer visible dentro del entorno. Validar el ejecutable real.
+- Mantener en pausa Wine, Windows y DeX. El backlog ya cerró `F3-WN-019`
+  en `f8261441`. Esta prioridad sustituye las órdenes antiguas de retomarlo.
+  `F3-LX-005` queda aplazado. Las mediciones de ARM64 no certifican el invitado x86.
+- Registrar motor, arquitectura, evidencia, límites y estado de cada tarea.
+  Separar desarrollo, verificación local, instalación y prueba física.
+  Esta sección y las reglas de recursos prevalecen sobre los planes históricos.
 
 ### Override operativo temporal: migracion y trabajo local serial
 
@@ -12,12 +29,8 @@ Este bloque sustituye cualquier instruccion historica incompatible mas abajo
 hasta que Danny confirme que el nuevo equipo de alta memoria esta listo.
 `AGENTS.md` es la fuente autoritativa de estas reglas; este bloque la refleja.
 
-- Rama autoritativa: `codex/real-execution`. Sincronizada el 2026-11-23 en
-  `a4038191`; el estado local previo quedo en las ramas `backup/*`.
-- Handoff completo: [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md).
-- **Plan vigente y continuidad entre sesiones:**
-  [docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md](docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md).
-  Leerlo primero y retomar desde la primera tarea pendiente.
+- Rama autoritativa `codex/real-execution`. Consultar el SHA actual con Git.
+  Las fechas y los resultados de los informes de migración son históricos.
 - **Ejecutor de trabajo pesado: Codex.** Claude planifica, acota cada tarea,
   revisa diffs y resultados; Codex ejecuta builds, reconstrucciones de Wine y
   ciclos largos via `codex exec -p prisma` (perfil sin aprobaciones y con
@@ -32,18 +45,8 @@ hasta que Danny confirme que el nuevo equipo de alta memoria esta listo.
   paralelismo interno ajustado a CPU y RAM. Unico limite: no iniciar trabajo
   pesado con commit superior a 85%. Nunca cerrar aplicaciones del usuario;
   liberar solo procesos Prisma con ownership probado.
-- Claim activo: `F3-WN-019`. El objetivo inmediato es ejecutar el Oh My Posh
-  oficial 30.6.3 por Wine ARM64EC y Prisma con stdout/stderr exactos, codigo 0,
-  20 exports y tres ciclos sin fugas.
-- Causa aislada: tras `ThreadInit`, `RtlUserThreadStart` despacha el
-  `BaseThreadInitThunk` ARM64 nativo, pero ese thunk ejecuta el entrypoint x64
-  con `blr x1` directo. Asi se omite `__os_arm64x_dispatch_icall`,
-  `BeginSimulation` no entra y el proceso termina con execute-access nulo y
-  codigo 5. El patch versionado ahora despacha el entrypoint directamente y el
-  Dockerfile audita el thunk compilado. Falta reconstruir Wine y ejecutar los
-  tres ciclos. Los commits posteriores (hasta `a4038191`) persiguen una
-  corrupcion del allocator/page-cache con trazas de diagnostico que deben
-  retirarse antes de cerrar el claim.
+- Preservar el despacho ARM64EC por `__os_arm64x_dispatch_icall`, el control
+  de desensamblado y las 20 exportaciones del proveedor durante la pausa.
 - No restaurar dumps crudos ni instrumentacion masiva. Usar marcadores
   simbolicos acotados, commits atomicos y limpieza determinista.
 - Caches, builds, instaladores, keystore y logs locales no forman parte del

@@ -1,5 +1,11 @@
 # Proyecto **Prisma** — Plan de Ejecución (v2, modo épico)
 
+> **Prioridad del 21 de diciembre de 2026.** Arrancar la ISO amd64 de ParrotOS
+> en la SM-X910 con Prisma Core. Esperar la señal de Danny para `F3-SYS-000`.
+> Windows, Wine y DeX en pausa. Las prioridades anteriores quedan como historial.
+>
+> [Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)
+
 > **Salto generacional** en emulación Windows sobre Android ARM64. No forkeamos Winlator. Construimos el DBT que la gente cite en 2030.
 
 **Código nombre:** Prisma (por la descomposición de una ISA en otra, y como guiño al Prism de Microsoft que vamos a superar en nuestro segmento).

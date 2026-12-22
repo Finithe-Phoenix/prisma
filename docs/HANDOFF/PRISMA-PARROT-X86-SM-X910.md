@@ -1,0 +1,100 @@
+# Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
+
+**Corte del 21 de diciembre de 2026.** Se detuvieron el experimento de
+emulación y el mantenimiento de actividad de la tableta. Danny pidió dejar
+el plan documentado y sincronizado antes de iniciar el desarrollo. Esperar
+su señal. No arrancar, instalar, borrar, despertar la tableta ni iniciar
+trabajos en segundo plano por leer esta guía.
+
+1. Leer [AGENTS.md](../../AGENTS.md), el [plan maestro](../PLAN-PRISMA-PARROT-X86.md)
+   y la [cola del sistema x86-64](../BACKLOG.md#sistema-x86-64-en-android).
+2. Reanudar en `codex/real-execution`. La primera tarea pendiente es
+   `F3-SYS-000`. No hay una tarea de implementación nueva reclamada.
+3. Mantener en pausa Wine, Windows, DeX y otros entornos. El registro
+   `F3-WN-019` se cerró en `f8261441` con [evidencia en la tableta](PRUEBA-SM-X910.md).
+   Los documentos antiguos de migración aportan contexto histórico.
+
+## Último estado conocido
+
+| Pieza | Evidencia y límite |
+| --- | --- |
+| Rama | Windows estaba en `ec2815c5`. WSL añadió la reserva `b196bbaf` para `F3-LX-005`. Esta guía sustituye esa prioridad y conserva el historial. |
+| APK | Último APK verificado en la tableta, `dev.prismaemu.linux` 0.5. El borrador posterior de laboratorio no se instaló. Revalidar antes de actuar. |
+| Parrot ARM64 | Parrot 7.5 con PRoot, kernel de Android y Xvfb. Plasma y XFCE disponibles. Revisar [Plasma e Internet](PARROT-SM-X910-PLASMA.md) y [resolución adaptativa](PARROT-SM-X910-ADAPTATIVO.md). |
+| Escritorio | La ISO 7.5 usa Plasma. La captura solicitada corresponde a la estética clásica de MATE. El fondo `/usr/share/backgrounds/debri.jpg` existía en ARM64. El monitor del borrador necesita validación física. |
+| Firefox ESR ARM64 | La versión `153.9.0esr-1~deb13u1` terminó con señal 11 incluso con archivo local y perfiles temporales. Apareció `[GFX1]: no fonts`. La causa sigue sin aislar. No atribuirla únicamente a DNS ni debilitar el sandbox. |
+| Navegación Android | La vista Android y Firefox Android se probaron como rutas externas. Danny rechazó esa sustitución. No cuentan para Firefox Linux. |
+| GPU | Dos cargas aisladas informaron `virgl (Adreno (TM) 740)` en ARM64. Los resultados fuera de pantalla no miden la fluidez del escritorio. La prueba de arrastre midió eventos de entrada, no cuadros presentados. |
+| ISO x86 | Una prueba con QEMU bajo el entorno ARM64 alcanzó el escritorio Live en unos 28 minutos. Se detuvo sin validar Firefox. La red estaba aislada. No hay evidencia de arranque del kernel x86 con Prisma Core. |
+| Datos | No se ha dado por borrada la copia local de la ISO ni los archivos de laboratorio en la tableta. Verificar espacio y propietario antes de proponer limpieza. Conservar el medio original y los perfiles. |
+
+La imagen revisada fue `Parrot-security-7.5_amd64.iso`. Se verificó su
+huella con la lista firmada de Parrot. Verificarla de nuevo si cambia la
+copia utilizada. Mantener fuera de Git la ISO, los discos, perfiles, claves,
+APK, capturas y registros privados.
+
+```text
+SHA-256  37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97
+Firma    B711822346552E4D92DA02DF7A8286AF0E81EE4A
+```
+
+## Punto de recuperación
+
+El [respaldo separado](https://github.com/Finithe-Phoenix/prisma/tree/7d34d742adda478ac7f21760ec278fede31eaeb3/docs/archive/2026-12-21)
+está en `codex/archive-prisma-20261221`. Contiene dos parches recuperables
+sobre `b196bbaf` y su procedimiento de verificación. Los 17 archivos del
+laboratorio incluyen optimizaciones de pantalla, monitor, pruebas y las rutas
+descartadas de QEMU y Firefox Android. Los otros dos archivos contienen una
+prueba previa de banderas y notas del traductor. Conservar la autoría y revisar
+su estado antes de retomar. No instalar el borrador ni fusionar el respaldo.
+
+La copia WSL contenía estos cambios sin confirmar. La sincronización de
+commits no implica que los directorios de trabajo locales estén limpios.
+Comprobar si los archivos están presentes antes de recuperar un parche.
+Usar un directorio nuevo para cualquier restauración. Nunca aplicar el mismo
+parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
+
+## Primer ciclo tras la autorización
+
+1. Comparar el SHA de GitHub, Windows y WSL, inspeccionar `git status -sb`
+   y `git diff --stat` en ambas copias y revisar los archivos sin seguimiento.
+   Si hay divergencia, preservarla. Trabajar desde una copia limpia de la
+   rama activa en el sistema de archivos nativo de Ubuntu 22.04 WSL2.
+2. Confirmar la reserva de `F3-SYS-000` en el backlog antes de modificar
+   código. Usar una tarea pesada a la vez, sin Actions, sin compilación en
+   Windows o `/mnt/c` y sin iniciar trabajo pesado con memoria comprometida
+   superior al 85 %. Conservar el primer fallo, comando, versión y código de salida.
+3. Inventariar el dispositivo y respaldar los datos antes de modificar la
+   instalación. Verificar que el paquete de prueba no contiene la máquina
+   QEMU del borrador. Separar la ruta de diagnóstico del traductor.
+4. Revisar [desktop.sh](../../tools/android/parrot/desktop.sh),
+   [Launch.java](../../tools/android/parrot/Launch.java),
+   [DesktopActivity.java](../../tools/android/parrot/DesktopActivity.java) y
+   [WebActivity.java](../../tools/android/parrot/WebActivity.java). Probar el
+   menú, enlaces, terminal, asociaciones persistentes y accesos del lanzador.
+   Comprobar error local si Firefox falla. Una salida a Android invalida el caso.
+5. Preparar después la matriz de `F3-SYS-001`. El
+   [decodificador actual](../../core/src/decoder/x86_decoder.cpp) rechaza HLT
+   en modo usuario. Definir y probar el modo privilegiado por separado.
+   Contrastar con el [traductor Rust](../../shell/prisma-translator/) y las
+   pruebas del core. Elegir la ruta del motor mediante resultados del APK.
+6. Antes de cerrar cada tarea, verificar cambios, pruebas y liberación de
+   recursos. Actualizar el backlog con SHA y el informe correspondiente.
+   Conservar los errores pendientes. Una nueva publicación requiere una
+   solicitud de Danny. No avanzar a otra prioridad por un resultado parcial.
+
+## Registro mínimo para el próximo informe
+
+| Campo | Valor que debe registrar quien ejecuta |
+| --- | --- |
+| Identificación | Fecha, tarea, commit, versión del APK y hash del medio |
+| Plataforma | Modelo, Android, RAM, pantalla, frecuencia, perfil térmico |
+| Ruta | Motor, arquitectura, modo de arranque, renderizador y procesos |
+| Prueba | Procedimiento reproducible, resultado esperado y resultado observado |
+| Medición | Duración, muestras, percentiles, referencia y limitaciones |
+| Evidencia | Código de salida, ubicación local de registros depurados y primer error |
+| Cierre | Datos intactos, recursos liberados, comprobación tras reinicio y siguiente paso |
+
+El primer resultado interactivo que se busca es una terminal BusyBox
+x86-64 sobre kernel x86-64 ejecutado por Prisma en la tableta. El arranque
+desde la ISO oficial y la fluidez del escritorio son hitos posteriores.

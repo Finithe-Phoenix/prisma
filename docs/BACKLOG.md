@@ -4,10 +4,9 @@
 > single source of truth for "what's left". `TodoWrite` is for
 > active-session tracking; this file is the multi-year map.
 >
-> **Guía de ataque:** para los próximos meses decompuestos en paquetes de trabajo
-> agent-ready (frontera de archivos, criterios de aceptación, fan-out, deps), ver
-> [BACKLOG_EXTREMO.md](BACKLOG_EXTREMO.md). Este archivo sigue siendo el mapa
-> canónico; el EXTREMO es la guía ejecutable que lo decompone.
+> La prioridad actual es el [plan de ParrotOS x86-64](PLAN-PRISMA-PARROT-X86.md).
+> La [guía de reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) precede a
+> los paquetes históricos de [BACKLOG_EXTREMO.md](BACKLOG_EXTREMO.md).
 
 **Legend:**
 
@@ -23,7 +22,7 @@ protocol (claim, complete, abandon, conflict resolution).
 **ID scheme:** `F<phase>-<component>-<num>`.
 
 - `F<phase>`: `F0`..`F6`, plus `FX` for cross-cutting / ongoing work.
-- `<component>`: two-letter code per subsystem (`DC` decoder, `IR` ir,
+- `<component>`: subsystem code (including `SYS` for full-system emulation) (`DC` decoder, `IR` ir,
   `BK` backend/lowering, `RT` runtime, `CA` cache, `PS` passes, `LN`
   Lean spec, `ND` Android, `SH` shell/Rust, `SV` server, `NP` NPU, `GX`
   graphics, `WN` Wine, `TC` testing, `DX` devex/infra, `DC` docs, `AC`
@@ -34,6 +33,25 @@ protocol (claim, complete, abandon, conflict resolution).
 days), `XL` (weeks).
 
 ---
+
+## Sistema x86-64 en Android
+
+Decisión del 21 de diciembre de 2026. Esperar el arranque de Danny.
+Una sola tarea activa a la vez. Las etapas numeradas en el
+[plan maestro](PLAN-PRISMA-PARROT-X86.md) definen las pruebas de salida.
+Conservar el entorno ARM64 de referencia. Wine, Windows y DeX en pausa.
+
+- [ ] F3-SYS-000: Verificar respaldo y rutas de apertura. Eliminar sustituciones externas y comprobar el error local de Firefox.
+- [ ] F3-SYS-001: Auditar la CPU y ejecutar un diagnóstico privilegiado mediante Prisma Core en el APK.
+- [ ] F3-SYS-002: Integrar MMU, RAM, reloj e interrupciones y alcanzar la consola del kernel mínimo.
+- [ ] F3-SYS-003: Pasar de BusyBox amd64 al kernel oficial y al cargador de la ISO con pruebas separadas.
+- [ ] F3-SYS-004: Arrancar Live, instalar ParrotOS amd64 y reiniciar desde su disco sin PC ni ISO.
+- [ ] F3-SYS-005: Integrar entrada y gráficos del invitado y medir cuadros presentados y latencia en la SM-X910.
+- [ ] F3-SYS-006: Optimizar DBT, caché, MMU y SMP con mediciones y pruebas diferenciales.
+- [ ] F3-SYS-007: Verificar red y Firefox ESR amd64 dentro de Linux durante dos horas.
+- [ ] F3-SYS-008: Probar persistencia, instantáneas, suspensión, recuperación e integridad de datos.
+- [ ] F3-SYS-009: Validar escritorio adaptativo, perfiles visuales y monitor de recursos real.
+- [ ] F3-SYS-010: Completar la matriz de estabilidad, consumo y autonomía física.
 
 ## Fase 0 — Fundación (weeks 1-8)
 
@@ -688,7 +706,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
 - [x] (920f9326) F3-LX-002: Accelerate the Parrot ARM64 display, modernize tablet UI and validate desktop applications.
 - [x] (989d1358) F3-LX-003: Integrate Android shortcuts, live Parrot app switching and foreground display management on SM-X910.
 - [x] (db3bd495) F3-LX-004: Validate Parrot internet, Plasma and guest graphics with an XFCE fallback on SM-X910.
-- [~|codex] F3-LX-005: Add an isolated x86 ISO desktop boot path and validate Firefox and GPU behavior on SM-X910.
+- [?] F3-LX-005: Experimento con QEMU detenido en la SM-X910. Borrador archivado en `7d34d742`. El arranque, Firefox y la GPU se validarán mediante Prisma en F3-SYS-003 a F3-SYS-007.
 
 ### F3-XS — X server / display
 

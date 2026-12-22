@@ -1,5 +1,12 @@
 # Prisma Active Roadmap
 
+> **Current priority, 2026-12-21.** Boot the ParrotOS amd64 ISO with Prisma
+> Core on the Galaxy Tab S9 Ultra. ARM64 is a reference environment. The
+> x86-64 kernel milestone is pending. Wait for Danny to start `F3-SYS-000`.
+> [Plan](PLAN-PRISMA-PARROT-X86.md) · [Resume](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Queue](BACKLOG.md#sistema-x86-64-en-android)
+>
+> Earlier assignments below are historical. Keep Windows, Wine and DeX paused.
+
 > Execution guide for the current engineering program. The canonical multi-year inventory remains [`BACKLOG.md`](BACKLOG.md); this document is the prioritized, dependency-aware operating view.
 
 ## Command center

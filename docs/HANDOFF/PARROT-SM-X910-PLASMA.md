@@ -1,5 +1,11 @@
 # Parrot ARM64 en la SM-X910 · Plasma e Internet
 
+> **Histórico.** Para reanudar en `codex/real-execution`, leer la
+> [guía actual](PRISMA-PARROT-X86-SM-X910.md) y el
+> [plan de sistema x86-64](../PLAN-PRISMA-PARROT-X86.md).
+> `F3-WN-019` se cerró en `f8261441`. Las prioridades de este informe
+> corresponden a su fecha. Esperar la señal de Danny para `F3-SYS-000`.
+
 Prueba local del 21 de diciembre de 2026. Paquete de laboratorio
 `dev.prismaemu.linux` 0.5 instalado con actualización sobre el perfil
 existente. Se verificó la huella de la APK instalada.

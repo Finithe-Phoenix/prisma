@@ -1,5 +1,11 @@
 # Handoff: Codex como ejecutor y plan de cierre (2026-11-23)
 
+> **Histórico.** Para reanudar en `codex/real-execution`, leer la
+> [guía actual](PRISMA-PARROT-X86-SM-X910.md) y el
+> [plan de sistema x86-64](../PLAN-PRISMA-PARROT-X86.md).
+> `F3-WN-019` se cerró en `f8261441`. Las prioridades de este informe
+> corresponden a su fecha. Esperar la señal de Danny para `F3-SYS-000`.
+
 Documento de continuidad. Una sesion nueva de Claude o de Codex puede retomar
 el hilo desde aqui. Complementa
 [HANDOFF-migration-2026-08-17.md](HANDOFF-migration-2026-08-17.md), que sigue

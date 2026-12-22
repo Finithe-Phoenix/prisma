@@ -1,5 +1,11 @@
 # Prisma · Plan de cierre acelerado del 19 de diciembre de 2026
 
+> **Histórico.** Para reanudar en `codex/real-execution`, leer la
+> [guía actual](PRISMA-PARROT-X86-SM-X910.md) y el
+> [plan de sistema x86-64](../PLAN-PRISMA-PARROT-X86.md).
+> `F3-WN-019` se cerró en `f8261441`. Las prioridades de este informe
+> corresponden a su fecha. Esperar la señal de Danny para `F3-SYS-000`.
+
 **Corte del 20 de diciembre de 2026.** Oh My Posh 30.6.3 completó
 [tres ciclos en Linux ARM64 con QEMU](#tres-ciclos-locales-verificados).
 Pasaron 1 431 pruebas locales de Rust. Android físico sigue en 0 de 3.

@@ -2,18 +2,33 @@
 
 Guía para futuras sesiones de AI trabajando en este repositorio.
 
-## Snapshot operativo actual
+## Prioridad operativa del 21 de diciembre de 2026
 
-Ultima actualizacion: 2026-11-23 America/Mexico_City.
+[Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)
+
+- Objetivo de Danny en la SM-X910. Arrancar ParrotOS amd64 desde la ISO
+  oficial con Prisma Core como motor de CPU de una sola máquina invitada.
+  Primer hito interactivo, terminal y kernel Linux x86-64 ejecutados por Prisma.
+- **Esperar la señal de arranque de Danny.** Al recibirla, comprobar el estado
+  de Windows, WSL y GitHub y empezar por `F3-SYS-000`. Leer antes el respaldo
+  descrito en la guía. No desplegar el borrador del laboratorio.
+- Mantener ARM64 como referencia con sus datos intactos. No anidar sistemas
+  ni usar QEMU como motor del producto. Solo sirve de comparación en pruebas.
+  No redirigir aplicaciones Linux a Android ni WebView. Un error de Firefox
+  debe permanecer visible dentro del entorno. Validar el ejecutable real.
+- Mantener en pausa Wine, Windows y DeX. El backlog ya cerró `F3-WN-019`
+  en `f8261441`. Esta prioridad sustituye las órdenes antiguas de retomarlo.
+  `F3-LX-005` queda aplazado. Las mediciones de ARM64 no certifican el invitado x86.
+- Registrar motor, arquitectura, evidencia, límites y estado de cada tarea.
+  Separar desarrollo, verificación local, instalación y prueba física.
+  Esta sección y las reglas de recursos prevalecen sobre los planes históricos.
 
 ### Override operativo temporal: migracion y trabajo local serial
 
 Hasta que Danny confirme la llegada del nuevo equipo:
 
-- usar `codex/real-execution` y el handoff
-  [docs/HANDOFF/HANDOFF-migration-2026-08-17.md](docs/HANDOFF/HANDOFF-migration-2026-08-17.md);
-- plan vigente, protocolo de despacho y estado por tarea en
-  [docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md](docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md);
+- usar `codex/real-execution` y la guía de reanudación enlazada arriba.
+  Los informes de migración y ejecución de noviembre son históricos.
 - Codex es el ejecutor de trabajo pesado (builds, Wine, ciclos largos) y recibe
   tareas acotadas de Claude via `codex exec -p prisma`; Claude planifica y
   revisa. Al terminar cada tarea, reportar comandos, codigos de salida, rutas
@@ -28,8 +43,6 @@ Hasta que Danny confirme la llegada del nuevo equipo:
   (WSL configurado con todos los hilos) en una sola tarea pesada a la vez y
   no iniciar trabajo pesado con commit superior a 85%; liberar solamente
   procesos Prisma con ownership probado;
-- continuar el claim `F3-WN-019`, sin abrir otra fase antes de ejecutar Oh My
-  Posh 30.6.3 con stdout/stderr, codigo 0 y tres ciclos limpios;
 - la brecha `ThreadInit` -> `BeginSimulation` ya esta aislada: el
   `BaseThreadInitThunk` ARM64 ejecutaba el entrypoint x64 con un `blr` directo.
   Preservar el arreglo que enruta el entrypoint por

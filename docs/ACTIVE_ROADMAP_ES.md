@@ -1,5 +1,11 @@
 # Hoja de ruta activa de Prisma
 
+> **Prioridad del 21 de diciembre de 2026.** Arrancar la ISO amd64 de ParrotOS
+> en la SM-X910 con Prisma Core. Esperar la señal de Danny para `F3-SYS-000`.
+> Windows, Wine y DeX en pausa. Las prioridades anteriores quedan como historial.
+>
+> [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
+
 > Guía de ejecución para el programa de ingeniería actual. El inventario canónico de largo plazo permanece en [`BACKLOG.md`](BACKLOG.md); este documento es la vista priorizada y ordenada por dependencias.
 
 ## Centro de control

@@ -1,5 +1,12 @@
 # Prisma Linux · ARM64
 
+> **Referencia ARM64 de laboratorio.** Conservar sus datos. La apertura de
+> Internet en Android descrita abajo queda pendiente de retirar en
+> `F3-SYS-000`. No utilizarla para validar Firefox dentro de Linux.
+> El experimento QEMU queda fuera del producto.
+>
+> [Plan maestro](../../../docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](../../../docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](../../../docs/BACKLOG.md#sistema-x86-64-en-android)
+
 Compilación local experimental para la Galaxy Tab S9 Ultra (SM-X910).
 Consulta la [prueba de Plasma e Internet](../../../docs/HANDOFF/PARROT-SM-X910-PLASMA.md),
 el [informe adaptativo](../../../docs/HANDOFF/PARROT-SM-X910-ADAPTATIVO.md),

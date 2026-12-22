@@ -1,5 +1,12 @@
 # Prisma — Active Work Queue
 
+> **Current priority, 2026-12-21.** Boot the ParrotOS amd64 ISO with Prisma
+> Core on the Galaxy Tab S9 Ultra. ARM64 is a reference environment. The
+> x86-64 kernel milestone is pending. Wait for Danny to start `F3-SYS-000`.
+> [Plan](PLAN-PRISMA-PARROT-X86.md) · [Resume](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Queue](BACKLOG.md#sistema-x86-64-en-android)
+>
+> Earlier assignments below are historical. Keep Windows, Wine and DeX paused.
+
 > Externalised state for the autonomous F2 follow-on session.
 > Mirrors / supersedes the agent's mental list. When a row flips to
 > ✅, the agent updates the `Completed at` column with the landing

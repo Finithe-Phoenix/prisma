@@ -14,6 +14,15 @@
 
 ---
 
+## Current engineering priority
+
+Boot ParrotOS amd64 on a Galaxy Tab S9 Ultra using Prisma Core for guest
+CPU execution. The first target is an interactive shell on an x86-64
+kernel. The existing ARM64 desktop and a separate QEMU experiment are
+reference results. Full system boot through Prisma remains unverified.
+
+[System plan](docs/PLAN-PRISMA-PARROT-X86.md) · [Resume work](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Backlog](docs/BACKLOG.md#sistema-x86-64-en-android)
+
 ## 🌋 The Manifesto
 
 Every Windows-on-Android emulator shipping today — Winlator, GameHub, GameNative — is a fork of FEX or Box64. They get the job done for legacy games. But they all share the same glass ceiling: 10-15% overhead vs native, with no path to close it.

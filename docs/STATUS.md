@@ -1,6 +1,17 @@
-v1.0 RELEASED
-
 # Prisma — Estado del proyecto (verificado en fuente)
+
+## Corte de sistema completo del 21 de diciembre de 2026
+
+[Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
+
+Parrot ARM64 comparte el kernel Android. El ensayo de la ISO amd64 en QEMU
+llegó a Live. El arranque del kernel amd64 mediante Prisma Core sigue
+pendiente. Firefox ESR en Linux falló incluso con contenido local y la
+navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
+la aceleración del escritorio x86. El laboratorio se archivó por separado.
+Esperar la señal de Danny para iniciar `F3-SYS-000`.
+
+## Inventario anterior
 
 > Foto del estado real con evidencia de `archivo:línea`. Generado verificando
 > el código fuente directamente (no de memoria ni de los docs históricos). Para

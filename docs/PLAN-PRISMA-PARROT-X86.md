@@ -1,0 +1,322 @@
+# Prisma Core en la Galaxy Tab S9 Ultra · ParrotOS x86-64
+
+**Decisión del 21 de diciembre de 2026 · Plan aprobado para documentar.**
+La implementación queda en espera del arranque explícito de Danny. La primera
+tarea será `F3-SYS-000`. Ninguna etapa de sistema completo está certificada.
+
+[Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
+[Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
+[Inventario del proyecto](STATUS.md) · [Guía para agentes](../AGENTS.md)
+
+## Resultado que debe poder comprobar el usuario
+
+En la SM-X910, abrir Prisma sin PC, seleccionar la ISO oficial amd64 de
+ParrotOS, iniciar el entorno Live, instalarlo en un disco privado y volver
+a arrancar desde ese disco. Abrir Firefox ESR de la distribución, navegar,
+guardar una descarga, apagar Android y recuperar los datos tras el reinicio.
+El sistema debe continuar operativo al desconectar USB. La red solo es
+necesaria para las operaciones que usan Internet.
+
+El kernel, los servicios, el escritorio y las aplicaciones son x86-64.
+Prisma Core traduce el código de la CPU invitada a ARM64. El objetivo de
+fluidez se juzga con trabajo interactivo, tiempos de cuadro y latencia en
+la tableta. No hay garantía previa de rendimiento equivalente al nativo.
+
+## Contrato de ejecución
+
+```text
+Galaxy Tab S9 Ultra SM-X910 | Snapdragon 8 Gen 2 for Galaxy | Adreno 740
+Android ARM64
+└── APK Prisma y ciclo de vida de la sesión
+    ├── Prisma Core DBT → código ARM64 en el procesador físico
+    ├── Modelo de CPU x86-64, MMU, RAM, reloj e interrupciones
+    ├── Firmware, disco, red, entrada, audio y GPU virtuales
+    ├── Presentación Android → pantalla de la tableta
+    └── Una máquina x86-64
+        ├── Kernel Linux amd64 e initramfs
+        └── ParrotOS amd64 instalado o Live
+            ├── systemd, terminal, gestor de paquetes y archivos
+            └── Plasma o MATE, Firefox ESR y aplicaciones de la distribución
+```
+
+- El kernel invitado atiende las llamadas de sus procesos. Separar esta ruta
+  de la traducción de llamadas al sistema del modo usuario. Aprovechar el
+  decodificador, IR, optimizador, emisor, caché y pruebas existentes tras
+  verificar qué implementación C++ o Rust ejecuta cada tramo.
+- Una sesión de sistema se inicia directamente desde Android. Sin PRoot
+  intermedio, otra distribución, segunda VM, servidor remoto ni motor de
+  CPU ajeno. Reservar QEMU para comparación aislada de resultados en pruebas.
+  No copiar código de otros emuladores al core.
+- El entorno Parrot ARM64 existente comparte el kernel de Android y sirve
+  como referencia independiente. Conservarlo y proteger sus datos. Un
+  resultado ARM64 se registra en su propia columna.
+- La ISO oficial es la entrada de aceptación final. Extraer kernel e initramfs
+  sirve para aislar problemas de arranque. Ese ensayo no acredita el paso
+  por firmware, cargador oficial, Live e instalador.
+- Ante una incompatibilidad, informar del componente, modo, error reproducible
+  y última operación confirmada. Una apertura de Android, WebView o navegador
+  externo invalida la prueba de Firefox. Mostrar siempre el renderizador real
+  y distinguir la composición Android de la aceleración 3D dentro de Linux.
+- Quedan en pausa Windows, Wine, DeX y los demás entornos. Mantener sus
+  artefactos y pruebas existentes. Los nuevos componentes o dependencias
+  requieren justificación técnica y de licencia según las normas del proyecto.
+
+## Etapas y condiciones de salida
+
+Cada etapa tiene una fila en el backlog. Registrar el cambio, el método, la
+referencia de la prueba y el resultado antes de marcarla como completada.
+Los fallos de corrección preceden a cualquier optimización.
+
+### 0. Integridad y punto de partida · F3-SYS-000
+
+- [ ] Inventariar versiones de Windows, WSL y dispositivo, cambios locales,
+  arquitectura, RAM física y disponible, espacio, modos de pantalla y procesos.
+  Verificar respaldo y restauración en copia antes de cambiar datos.
+- [ ] Revisar los accesos Internet, variables de entorno, asociaciones MIME,
+  preferencias KDE y XFCE, terminal, enlaces y accesos persistentes. Migrar
+  solo configuraciones que Prisma introdujo y conservar las del usuario.
+- [ ] Retirar las redirecciones a Android del flujo Linux y aislar el borrador
+  QEMU. Evitar su empaquetado. No desinstalar aplicaciones personales ni borrar
+  imágenes o perfiles como parte de una migración automática.
+- [ ] Mostrar en la interfaz el motor y la arquitectura observados. Probar
+  la ruta feliz y el caso donde falta o falla el navegador Linux.
+
+**Salida.** Desde cada entrada, el navegador se ejecuta dentro de Linux o
+aparece un error local verificable. Ninguna prueba dispara una actividad
+externa. Registrar por separado el fallo previo de Firefox ARM64.
+
+### 1. CPU y traductor · F3-SYS-001
+
+- [ ] Elaborar una matriz de instrucción, decodificación, IR, ejecución,
+  excepción, prueba y ruta real del APK. Comprobar flags, registros vivos,
+  enteros, x87, SSE, AVX, AVX2 y operaciones atómicas. Exponer en CPUID solo
+  las capacidades implementadas. Reproducir los diagnósticos de banderas
+  guardados antes de decidir qué corregir.
+- [ ] Ampliar el modelo de estado con registros de control y de segmento,
+  MSR, tablas de descriptores, niveles de privilegio, cambios de modo,
+  interrupciones, excepciones precisas y retorno al contexto interrumpido.
+- [ ] Probar CPUID, HLT y reanudación, CLI/STI, RDMSR/WRMSR, LGDT/LIDT,
+  INVLPG, IRETQ, SYSCALL/SYSRET y accesos inválidos. Mantener las
+  restricciones del modo usuario. Validar el orden de memoria antes de SMP.
+- [ ] Elegir una única ruta de CPU para el APK y demostrar que el código de
+  diagnóstico x86 pasa por ella. Comparar registros, memoria y excepciones
+  con resultados de referencia y rechazar instrucciones desconocidas.
+
+**Salida.** Un programa privilegiado mínimo en la tableta produce la salida
+esperada y deja trazas acotadas de bloques traducidos y ejecutados por Prisma.
+Si se deshabilita el traductor en una prueba de control, el arranque debe fallar.
+
+### 2. Máquina mínima · F3-SYS-002
+
+- [ ] Modelar RAM física, MMU, tablas de páginas, permisos, fallos de página,
+  TLB e invalidación por cambio de espacio de direcciones o de código.
+  Cubrir límites de página y escrituras automodificables.
+- [ ] Empezar con una vCPU, consola serie, mapa de memoria, reloj, temporizadores,
+  interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
+  Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.
+- [ ] Implementar arranque directo controlado y consola de diagnóstico. Añadir
+  cancelación, reinicio y liberación de memoria, mapas, descriptores e hilos.
+
+**Salida.** Un kernel Linux x86-64 mínimo escribe en la consola serie en la
+SM-X910, recibe interrupciones y se reinicia limpiamente. El primer hito
+interactivo se alcanza al completar las primeras cuatro pruebas de la etapa 3.
+
+### 3. Del kernel a la ISO · F3-SYS-003
+
+Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
+
+| Paso | Resultado verificable |
+| --- | --- |
+| 3.1 | Diagnóstico privilegiado propio con trazas de Prisma |
+| 3.2 | Kernel de diagnóstico con consola y reloj que avanza |
+| 3.3 | Initramfs montado con un proceso inicial |
+| 3.4 | BusyBox x86-64 acepta órdenes y devuelve resultados en la terminal |
+| 3.5 | Creación de procesos, señales, memoria compartida y esperas correctas |
+| 3.6 | Disco virtual montado y archivo intacto después del reinicio |
+| 3.7 | systemd inicializa servicios y permite un apagado ordenado |
+| 3.8 | Debian amd64 mínimo ejecuta programas y gestiona archivos |
+| 3.9 | Kernel e initramfs oficiales de Parrot arrancan directamente |
+| 3.10 | Firmware UEFI compatible y cargador de la ISO arrancan desde el medio original |
+
+**Salida.** Evidencias separadas para arranque directo y desde la ISO. La
+terminal, el kernel y el proceso inicial deben atribuirse al mismo invitado.
+
+### 4. ParrotOS amd64 instalado · F3-SYS-004
+
+- [ ] Verificar procedencia y firma del medio. Adjuntar la ISO en solo lectura
+  y un disco virtual nuevo. Implementar primero vídeo básico, teclado y ratón.
+- [ ] Iniciar Live, abrir el instalador original y mostrar de forma inequívoca
+  el disco privado de destino. Conservar el entorno ARM64 y la ISO fuente.
+- [ ] Arrancar desde el disco sin ISO. Comprobar arquitectura de kernel, ELF y
+  paquetes, servicios, repositorios, terminal, gestor de archivos y aplicaciones.
+  Inventariar incompatibilidades por versión y reproducibilidad.
+
+**Salida.** Repetir instalación de prueba, inicio, apagado y reinicio sin PC.
+Registrar por separado cada aplicación compatible. El escritorio por sí solo
+no acredita compatibilidad completa de todos los paquetes.
+
+### 5. Gráficos y entrada · F3-SYS-005
+
+- [ ] Medir el framebuffer de referencia. Implementar VirtIO GPU y evaluar
+  Mesa con VirGL o Venus según las capacidades reales del invitado, el
+  controlador Android y la Adreno 740. Probar compatibilidad antes de elegir.
+- [ ] Presentar mediante superficie nativa Android y Vulkan u OpenGL ES.
+  Medir copias por cuadro y ancho de banda. Ensayar buffers compartidos,
+  regiones modificadas, sincronización de pantalla y doble o triple buffer.
+- [ ] Corregir cortes y retrasos al arrastrar y redimensionar ventanas.
+  Probar orientación, cambio de tamaño, escalado HiDPI, teclado, ratón,
+  multitáctil y S Pen. Medir por separado decodificación de vídeo y gráficos.
+
+**Salida.** Una carga 3D verificada dentro del invitado muestra el renderizador
+activo y actividad correlacionada de la GPU física. Medir las metas iniciales
+de presentación con el escritorio en movimiento. Si se usa software,
+etiquetarlo y dejar pendiente la aceleración.
+
+### 6. Rendimiento del DBT · F3-SYS-006
+
+- [ ] Perfilar tiempo en traducción, despacho, MMU, interrupciones, esperas,
+  presentación y código generado. Priorizar el mayor costo medido.
+- [ ] Evaluar encadenamiento de bloques, traducción por niveles, asignación
+  de registros, SIMD a NEON, accesos frecuentes al kernel y caché de TLB.
+  Comparar cada cambio con el mismo caso antes y después.
+- [ ] Persistir traducciones solo si coinciden bytes, permisos, contexto,
+  versión del emisor y capacidades de CPU. Invalidar de forma segura tras
+  escrituras, actualizaciones o cambios de página. Aplicar límites y W^X.
+- [ ] Probar 1, 2, 4, 6 y 8 vCPU tras validar SMP y coherencia. Comparar
+  rendimiento sostenido, temperatura, RAM y batería. Medir la distribución
+  de tareas en los núcleos de rendimiento y eficiencia antes de fijar afinidad.
+
+**Salida.** Mejoras repetibles en el arranque, aplicaciones y escritorio,
+con pruebas diferenciales y de regresión. Mantener las obligaciones de
+demostración formal para cambios de semántica de memoria.
+
+### 7. Red y Firefox ESR · F3-SYS-007
+
+- [ ] Proporcionar VirtIO Net, conexión a la red disponible, DNS desde Linux,
+  IPv4 e IPv6 cuando proceda, reloj, certificados, cambio de Wi-Fi y recuperación
+  tras suspensión. Diferenciar un fallo de resolución de un cierre de proceso.
+- [ ] Verificar Firefox ESR amd64 de la distribución en un perfil de prueba.
+  Comenzar con un archivo local y después HTTPS, Google, varias pestañas,
+  vídeo, descarga, historial y restauración de sesión. Conservar el sandbox.
+- [ ] Probar fuentes, procesos de contenido y aceleración. Correlacionar el
+  ejecutable ELF y el PID de Linux con la ventana y el paquete en primer plano
+  de Android. Si falla, conservar el primer error y el estado del escritorio.
+
+**Salida.** Dos horas de navegación dentro del invitado, persistencia tras
+reinicio y pruebas negativas de red sin salida a Android ni pérdida de sesión.
+
+### 8. Datos y ciclo de vida · F3-SYS-008
+
+- [ ] Implementar disco privado de crecimiento dinámico con límites y prueba
+  de espacio agotado. Validar usuarios, permisos, aplicaciones y configuración.
+  Mapear carpetas compartidas solo con autorización explícita y revocable.
+- [ ] Implementar instantáneas, copia verificable, exportación, importación
+  y recuperación tras cierre inesperado. Ensayar restauración sobre una copia.
+- [ ] Separar el apagado con disco persistente de la suspensión que conserva
+  RAM, CPU y dispositivos. Versionar formatos y rechazar restauraciones
+  incompatibles conservando el disco recuperable.
+
+**Salida.** Archivos y permisos validados antes y después de cada ciclo.
+Reanudar la ejecución se certifica aparte de recuperar archivos.
+
+### 9. Experiencia de escritorio · F3-SYS-009
+
+- [ ] Mantener como referencia el Plasma de la ISO 7.5. Ofrecer el perfil
+  clásico de MATE si se valida en la distribución. Reproducir la referencia
+  visual con el fondo del guacamayo `debri.jpg` disponible en Parrot,
+  barra superior de Aplicaciones, Lugares y Sistema y barra inferior de tareas.
+- [ ] Integrar gráficas de CPU, RAM y red, reloj, volumen y batería. Separar
+  telemetría del invitado, motor y Android. Mostrar «sin datos» cuando una
+  métrica no esté disponible. Detener el muestreo al cerrar la sesión.
+- [ ] Validar accesibilidad, legibilidad, foco, teclado físico y virtual,
+  desplazamiento y precisión del puntero a resolución adaptativa.
+
+**Salida.** El monitor refleja cargas controladas y la imagen se adapta al
+área real de la ventana sin pixelado por escalado innecesario.
+
+### 10. Estabilidad y autonomía · F3-SYS-010
+
+- [ ] Dimensionar RAM de invitado, caché, superficies y disco según memoria y
+  espacio medidos. Responder a presión de memoria y temperatura. Evitar espera
+  activa de CPU y presentación continua de imágenes estáticas.
+- [ ] Comparar perfiles de rendimiento y autonomía con el mismo trabajo.
+  Probar reposo real, segundo plano y terminación del proceso por Android.
+- [ ] Verificar limpieza determinista al cerrar y reiniciar. Registrar memoria
+  residente, descriptores, hilos, mapas JIT y archivos temporales por ciclo.
+  Proteger los datos antes de cualquier prueba destructiva en una copia.
+
+**Salida.** Cumplir la matriz final, reproducir los resultados desde un perfil
+limpio y documentar límites, problemas abiertos y procedimiento de recuperación.
+
+## Medición en la tableta
+
+| Indicador | Meta inicial | Meta avanzada |
+| --- | --- | --- |
+| Escritorio interactivo | 60 FPS | 90–120 FPS |
+| Arrastre de ventanas | 60 FPS | 120 FPS |
+| Resolución de prueba | 1920 × 1200 | Hasta 2960 × 1848 según área útil |
+| Latencia de entrada p95 | Menos de 50 ms | Menos de 25 ms |
+| Tiempo de cuadro p95 | Menos de 20 ms | Menos de 10 ms |
+| Cuadros perdidos | Menos del 5 % | Menos del 1 % |
+
+Confirmar primero el modo de pantalla y la frecuencia efectiva. Repetir por
+lo menos tres veces cada escenario con el mismo gesto, duración, resolución,
+carga y estado térmico. Separar arranque frío, caché caliente y uso sostenido.
+Comparar con ARM64 a igualdad de aplicación y configuración cuando sea posible.
+Registrar el p50, p95 y peor intervalo y conservar el tamaño de muestra.
+
+Contar imágenes distintas presentadas por la superficie Android durante el
+movimiento. Calcular pérdidas frente a los intervalos esperados a la frecuencia
+objetivo declarada. Medir desde el evento de entrada hasta la presentación
+que incorpora el cambio, declarando los relojes usados. Los eventos de puntero,
+la frecuencia nominal, los FPS fuera de pantalla y la copia de un mismo cuadro
+no acreditan fluidez. Si la instrumentación solo mide una parte de la latencia,
+indicarlo en el resultado.
+
+| Prueba de aceptación final | Mínimo |
+| --- | --- |
+| Arranques consecutivos | 30 |
+| Reinicios consecutivos | 30 |
+| Suspensiones y reanudaciones | 50 |
+| Sesión continua | 8 horas |
+| Firefox ESR dentro de Linux | 2 horas |
+| Carga gráfica sostenida | 60 minutos |
+| Ciclos de persistencia con verificación de contenido y permisos | 100 |
+| Corrupciones, fugas confirmadas o sustituciones por Android | 0 |
+
+## Panel de diagnóstico y evidencia
+
+Cada sesión debe informar del anfitrión, arquitectura invitada, motor activo,
+vCPU, RAM, versión del sistema, renderizador, GPU, bloques traducidos y
+ejecutados, aciertos de caché, FPS presentados, latencia y temperatura disponible.
+No precargar números de demostración. El panel ayuda a investigar y debe poder
+contrastarse con pruebas independientes.
+
+| Afirmación | Evidencia necesaria |
+| --- | --- |
+| Parrot amd64 | Identidad del kernel, cabeceras ELF y arquitectura de paquetes |
+| CPU de Prisma | Traza del despachador y bloques de kernel y usuario, con prueba de control |
+| Firefox Linux | PID, binario, ventana y ausencia de lanzamientos Android |
+| GPU del invitado | Renderizador dentro de Linux y actividad física correlacionada |
+| Persistencia | Contenido y permisos tras apagar, reiniciar y restaurar |
+| Autonomía del dispositivo | Arranque en frío con USB desconectado y sin host remoto |
+
+## Estimación inicial y decisiones pendientes
+
+| Paquete de trabajo | Semanas orientativas |
+| --- | --- |
+| Integridad y auditoría | 1–2 |
+| CPU privilegiada y MMU | 8–16 |
+| Hardware virtual y kernel mínimo | 6–12 |
+| Arranque de ParrotOS oficial | 6–12 |
+| Almacenamiento y conectividad | 4–8 |
+| Aceleración gráfica | 8–16 |
+| Optimización avanzada del DBT | 12–24 |
+| Integración y estabilización | 6–12 |
+
+La suma serial preliminar es de 51 a 102 semanas de esfuerzo. El calendario
+puede superar dos años. Reestimar tras la auditoría, la primera terminal y la
+primera medición sostenida. Los mayores riesgos son la corrección de la CPU,
+el coste de la MMU, la disponibilidad de controladores gráficos y la presión
+térmica. Si una meta resulta inviable, publicar el resultado reproducible y
+revisar las opciones con Danny antes de alterar el objetivo de ejecución.
