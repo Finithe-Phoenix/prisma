@@ -2616,3 +2616,182 @@ fn fs_immediate_store_checks_the_second_page_before_commit() {
         assert_eq!(m.rip, ENTRY + code.len() as u64);
     }
 }
+
+#[test]
+fn kernel_stack_divisor_is_read_again_after_rsp_changes() {
+    let code = [0x48, 0xf7, 0x74, 0x24, 0x10, 0x49, 0x29, 0xd4];
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&code);
+    assert!(!crate::scalar::jit_safe(&code[..5], ENTRY));
+    for (stack, denom, q, r) in [(0xc000, 3u64, 33, 1), (0xd000, 12, 8, 4)] {
+        m.rip = ENTRY;
+        m.frame.gpr[RSP] = stack;
+        m.frame.gpr[0] = 100;
+        m.frame.gpr[2] = 0;
+        m.frame.gpr[12] = 100;
+        m.ram.write(stack + 16, &denom.to_le_bytes()).unwrap();
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.gpr[2], m.frame.gpr[RSP]),
+            (ENTRY + 5, q, r, stack)
+        );
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[12], 100 - r);
+    }
+}
+
+#[test]
+fn stack_division_fetches_the_last_displacement_but_not_the_next_page() {
+    let code = [0x48, 0xf7, 0x74, 0x24, 0x10];
+    let mut m = raw(&[]);
+    m.ram.write(0x2ffc, &code).unwrap();
+    m.ram.write(0xb018, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    m.rip = 0x2ffc;
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(0)));
+    assert_eq!((m.rip, m.control.cr2), (0x2ffc, 0x3000));
+    m.ram.write(0x2ffb, &code).unwrap();
+    m.rip = 0x2ffb;
+    assert_eq!(&instruction(&mut m).unwrap()[..5], &code);
+}
+
+#[test]
+fn divisor_read_fault_precedes_divide_error_and_retry_is_precise() {
+    let code = [0x48, 0xf7, 0x74, 0x24, 0x10];
+    let mut m = raw(&code);
+    m.frame.gpr[RSP] = 0x3fec;
+    m.frame.gpr[0] = 0;
+    m.frame.gpr[2] = 1;
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    let before = m.frame.gpr;
+    m.ram.write(0x3ffc, &[0; 8]).unwrap();
+    m.ram.write(0xb020, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    assert_eq!(system(&mut m, &code), Err(Error::PageFault(0)));
+    assert_eq!(m.control.cr2, 0x4000);
+    assert_eq!(
+        (m.rip, m.frame.gpr, m.frame.rflags, m.frame.cf),
+        (ENTRY, before, 0xad7, 1)
+    );
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    for divisor in [0u64, 1] {
+        m.ram.write(0x3ffc, &divisor.to_le_bytes()).unwrap();
+        assert_eq!(system(&mut m, &code), Err(Error::Divide));
+        assert_eq!(
+            (m.rip, m.frame.gpr, m.frame.rflags, m.frame.cf),
+            (ENTRY, before, 0xad7, 1)
+        );
+    }
+    m.ram.write(0x3ffc, &3u64.to_le_bytes()).unwrap();
+    system(&mut m, &code).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[0], m.frame.gpr[2]),
+        (ENTRY + 5, u64::MAX / 3, 1)
+    );
+}
+
+#[test]
+fn narrow_division_merges_results_and_rejects_quotient_overflow() {
+    let mut t = Translator::for_dispatch();
+    for (code, low, high, d, q, r) in [
+        (
+            &[0xf6, 0xf1][..],
+            0xaaaa_0101,
+            0xbbbb_0001,
+            2,
+            0xaaaa_0180,
+            0xbbbb_0001,
+        ),
+        (
+            &[0xf6, 0xfc][..],
+            0xaaaa_ffff,
+            0xbbbb_0001,
+            0,
+            0xaaaa_0001,
+            0xbbbb_0001,
+        ),
+        (
+            &[0x40, 0xf6, 0xf4][..],
+            0xaaaa_0011,
+            0xbbbb_0001,
+            4,
+            0xaaaa_0104,
+            0xbbbb_0001,
+        ),
+        (
+            &[0x66, 0xf7, 0xf9][..],
+            0xaaaa_fff5,
+            0xbbbb_ffff,
+            3,
+            0xaaaa_fffd,
+            0xbbbb_fffe,
+        ),
+        (
+            &[0x66, 0xf7, 0xf1][..],
+            0xaaaa_0000,
+            0xbbbb_0001,
+            3,
+            0xaaaa_5555,
+            0xbbbb_0001,
+        ),
+        (
+            &[0xf7, 0xf1][..],
+            0xaaaa_0000_0007,
+            0xbbbb_0000_0000,
+            3,
+            2,
+            1,
+        ),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[0] = low;
+        m.frame.gpr[2] = high;
+        m.frame.gpr[1] = d;
+        m.frame.gpr[RSP] = 0xcc00 | d;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.gpr[2]),
+            (ENTRY + code.len() as u64, q, r),
+            "{code:x?}"
+        );
+    }
+    for (code, a, d) in [
+        (&[0xf6, 0xf1][..], 256, 0),
+        (&[0xf6, 0xf9][..], 128, 0),
+        (&[0x66, 0xf7, 0xf9][..], 32768, 0),
+        (&[0x66, 0xf7, 0xf1][..], 0, 1),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[0] = a;
+        m.frame.gpr[2] = d;
+        m.frame.gpr[1] = 1;
+        let before = m.frame.gpr;
+        assert_eq!(system(&mut m, code), Err(Error::Divide));
+        assert_eq!((m.rip, m.frame.gpr), (ENTRY, before));
+    }
+}
+
+#[test]
+fn indexed_idiv_uses_segment_base_and_signed_displacement() {
+    let mut t = Translator::for_dispatch();
+    for (code, base) in [
+        (&[0x65, 0x4b, 0xf7, 0x7c, 0xa5, 0xfc][..], 0x9000),
+        (&[0x64, 0x66, 0x4b, 0xf7, 0x7c, 0xa5, 0xfc][..], 0xa000),
+    ] {
+        let mut m = raw(code);
+        m.frame.fs_base = 0xa000;
+        m.frame.gs_base = 0x9000;
+        m.frame.gpr[12] = 5;
+        m.frame.gpr[13] = 0x3000;
+        m.frame.gpr[0] = (-17i64) as u64;
+        m.frame.gpr[2] = u64::MAX;
+        m.ram.write(base + 0x3010, &5u64.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.gpr[2]),
+            (ENTRY + code.len() as u64, (-3i64) as u64, (-2i64) as u64)
+        );
+    }
+}

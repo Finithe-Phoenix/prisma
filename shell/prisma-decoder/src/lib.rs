@@ -58,4 +58,7 @@ pub enum DecodeError {
 pub use decode::{
     decode_one, decode_one_at, system_bit_memory64, system_segment_mov_imm64, Decoded,
 };
-pub use modrm::{segment_store64, system_memory64, SelectorDestination, SystemMemory};
+pub use modrm::{
+    segment_store64, system_division64, system_memory64, Division, Divisor, SelectorDestination,
+    SystemMemory,
+};

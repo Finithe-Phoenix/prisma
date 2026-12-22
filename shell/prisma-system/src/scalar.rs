@@ -116,7 +116,7 @@ fn data_body(code: &[u8]) -> &[u8] {
     body.strip_prefix(&[0x66]).unwrap_or(body)
 }
 
-fn operands(code: &[u8]) -> &[u8] {
+pub(super) fn operands(code: &[u8]) -> &[u8] {
     match data_body(code) {
         [0x40..=0x4f, rest @ ..] => rest,
         body => body,
@@ -760,8 +760,68 @@ fn check(f: u64, cc: u8) -> bool {
     };
     positive ^ (cc & 1 != 0)
 }
+fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
+    use prisma_decoder::Divisor;
+    use prisma_ir::SegmentReg;
+    let d = prisma_decoder::system_division64(code, m.rip, &m.frame.gpr)
+        .map_err(|_| Error::Unsupported)?;
+    let source = match d.divisor {
+        Divisor::Register { reg, legacy_bytes } => {
+            let (index, shift) = byte_index(legacy_bytes, reg as usize, d.size);
+            m.frame.gpr[index] >> shift
+        }
+        Divisor::Memory { offset, segment } => {
+            let base = match segment {
+                None => 0,
+                Some(SegmentReg::Fs) => m.frame.fs_base,
+                Some(SegmentReg::Gs) => m.frame.gs_base,
+                _ => return Err(Error::Unsupported),
+            };
+            read(m, base.wrapping_add(offset), d.size)?
+        }
+    };
+    // A fault on any source byte takes precedence over a divide exception.
+    let bits = d.size.bit_width();
+    let mask = u128::from(d.size.mask());
+    let divisor = u128::from(source) & mask;
+    let a = m.frame.gpr[0];
+    let high = if d.size == Size::I8 {
+        a >> 8
+    } else {
+        m.frame.gpr[2]
+    };
+    let dividend = ((u128::from(high) & mask) << bits) | (u128::from(a) & mask);
+    let (q, r) = if d.signed {
+        let sign_extend = |n: u128, width: u32| ((n << (128 - width)) as i128) >> (128 - width);
+        let lhs = sign_extend(dividend, bits * 2);
+        let rhs = sign_extend(divisor, bits);
+        let q = lhs.checked_div(rhs).ok_or(Error::Divide)?;
+        if sign_extend(q as u128, bits) != q {
+            return Err(Error::Divide);
+        }
+        (q as u128 & mask, (lhs % rhs) as u128 & mask)
+    } else {
+        let q = dividend.checked_div(divisor).ok_or(Error::Divide)?;
+        if q > mask {
+            return Err(Error::Divide);
+        }
+        (q, dividend % divisor)
+    };
+    if d.size == Size::I8 {
+        m.frame.gpr[0] = (a & !0xffff) | ((r as u64) << 8) | q as u64;
+    } else {
+        let keep = if d.size == Size::I16 { !0xffff } else { 0 };
+        m.frame.gpr[0] = (a & keep) | q as u64;
+        m.frame.gpr[2] = (m.frame.gpr[2] & keep) | r as u64;
+    }
+    Ok(d.bytes_consumed as u64)
+}
+
 // Long-mode operations outside the general IR interpreter.
 pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    if matches!(operands(code),[0xf6|0xf7,mr,..] if mr&0x30==0x30) {
+        return divide(m, code).map(Some);
+    }
     let word = matches!(
         code,
         [0x66, 0xc1 | 0xd1 | 0xd3, ..] | [0x66, 0x40..=0x4f, 0xc1 | 0xd1 | 0xd3, ..]
@@ -827,42 +887,6 @@ pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
             m.frame.cf = u64::from(overflow);
             m.frame.rflags = (m.frame.rflags & !(CF | OF)) | if overflow { CF | OF } else { 0 };
             3
-        }
-        [0xf7, mr @ (0xf0..=0xff | 0x35 | 0x3d), tail @ ..] => {
-            let bits = if wide { 64 } else { 32 };
-            let mask = (1u128 << bits) - 1;
-            let (source, len) = if *mr >= 0xc0 {
-                (m.frame.gpr[rm(*mr)], 2)
-            } else {
-                let bytes = tail.get(..4).ok_or(Error::Unsupported)?;
-                let displacement =
-                    i32::from_le_bytes(bytes.try_into().map_err(|_| Error::Unsupported)?);
-                let next = m.rip.wrapping_add(6 + u64::from(rex != 0));
-                let addr = next.wrapping_add_signed(i64::from(displacement));
-                (read(m, addr, if wide { Size::I64 } else { Size::I32 })?, 6)
-            };
-            let divisor = u128::from(source) & mask;
-            let dividend =
-                ((u128::from(m.frame.gpr[2]) & mask) << bits) | (u128::from(m.frame.gpr[0]) & mask);
-            let (q, r) = if mr & 8 == 0 {
-                let q = dividend.checked_div(divisor).ok_or(Error::Divide)?;
-                if q > mask {
-                    return Err(Error::Divide);
-                }
-                (q, dividend % divisor)
-            } else {
-                let signed = |n: u128, width: u32| ((n << (128 - width)) as i128) >> (128 - width);
-                let a = signed(dividend, bits * 2);
-                let b = signed(divisor, bits);
-                let q = a.checked_div(b).ok_or(Error::Divide)?;
-                if signed(q as u128, bits) != q {
-                    return Err(Error::Divide);
-                }
-                (q as u128 & mask, (a % b) as u128 & mask)
-            };
-            m.frame.gpr[0] = q as u64;
-            m.frame.gpr[2] = r as u64;
-            len
         }
         [op @ (0x11 | 0x13 | 0x19 | 0x1b), mr @ 0xc0..=0xff, ..] => {
             let reg = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));

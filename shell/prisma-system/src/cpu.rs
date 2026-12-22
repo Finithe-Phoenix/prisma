@@ -243,6 +243,19 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [0x40..=0x4f, rest @ ..] if long => (1, rest),
             other => (0, other),
         };
+        if long && matches!(bytes[0],0x64..=0x66 | 0xf6 | 0xf7 | 0x40..=0x4f) {
+            match super::scalar::operands(&bytes[..n]) {
+                [] | [0xf6 | 0xf7] if n < bytes.len() => continue,
+                [0xf6 | 0xf7, mr, ..] if mr & 0x30 == 0x30 => {
+                    match prisma_decoder::system_division64(&bytes[..n], m.rip, &m.frame.gpr) {
+                        Ok(_) => return Ok(bytes),
+                        Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                        Err(_) => return Err(Error::Unsupported),
+                    }
+                }
+                _ => {}
+            }
+        }
         let len = match body {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
@@ -261,7 +274,6 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
                 }
             }
             [15, 1, 0x15 | 0x1d, ..] => 7,
-            [0xf7, 0x35 | 0x3d, ..] if long => 6,
             [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xaf | 0xbc | 0xbd, ..] => 3,
             [15 | 0xe2 | 0xe4..=0xe7 | 0xeb, ..] => 2,
             [0x66, 0xe4..=0xe7, ..] if long => 3,

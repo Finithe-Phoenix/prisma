@@ -295,6 +295,83 @@ pub fn segment_store64(
     Ok((selector, SelectorDestination::Memory(addr), len))
 }
 
+/// Operand of long-mode DIV or IDIV, before any guest data access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Divisor {
+    Register {
+        reg: Gpr,
+        legacy_bytes: bool,
+    },
+    Memory {
+        offset: u64,
+        segment: Option<SegmentReg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Division {
+    pub divisor: Divisor,
+    pub size: OpSize,
+    pub signed: bool,
+    pub bytes_consumed: usize,
+}
+
+/// Decode F6/F7 /6 and /7 using the current register values for addressing.
+pub fn system_division64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<Division, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    let op = *bytes.get(start).ok_or(DecodeError::Truncated)?;
+    if !matches!(op, 0xf6 | 0xf7)
+        || p.addr_override
+        || p.lock
+        || p.rep.is_some()
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let (mr, next) = parse_modrm(bytes, start + 1)?;
+    if mr.reg < 6 {
+        return Err(DecodeError::InvalidModRm(start + 1));
+    }
+    let size = if op == 0xf6 {
+        OpSize::I8
+    } else {
+        crate::prefixes::operand_size(&p, true)
+    };
+    let (divisor, bytes_consumed) = if mr.mod_ == 3 {
+        (
+            Divisor::Register {
+                reg: gpr_from_rm(mr.rm, &p, 64),
+                legacy_bytes: !p.rex.present,
+            },
+            next,
+        )
+    } else {
+        let (offset, len) = system_address64(bytes, pc, registers, &p, mr, next)?;
+        (
+            Divisor::Memory {
+                offset,
+                segment: p.segment,
+            },
+            len,
+        )
+    };
+    if bytes_consumed > 15 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    Ok(Division {
+        divisor,
+        size,
+        signed: mr.reg == 7,
+        bytes_consumed,
+    })
+}
+
 fn system_address64(
     bytes: &[u8],
     pc: u64,
@@ -333,6 +410,52 @@ fn system_address64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn divisor_uses_sib_displacement_and_instruction_end() {
+        let mut gpr = [0; 16];
+        gpr[4] = 0x2000;
+        gpr[12] = 5;
+        gpr[13] = 0x3000;
+        for (code, addr, signed) in [
+            (&[0x48, 0xf7, 0x74, 0x24, 0x10][..], 0x2010, false),
+            (&[0x4b, 0xf7, 0x7c, 0xa5, 0xfc][..], 0x3010, true),
+            (
+                &[0x48, 0xf7, 0x35, 0xf9, 0xff, 0xff, 0xff][..],
+                0xffff_ffff_83b1_edd3,
+                false,
+            ),
+            (&[0x48, 0xf7, 0x34, 0x25, 0x20, 0, 0, 0][..], 0x20, false),
+        ] {
+            let pc = 0xffff_ffff_83b1_edd3;
+            for i in 0..code.len() {
+                assert_eq!(
+                    system_division64(&code[..i], pc, &gpr),
+                    Err(crate::DecodeError::Truncated)
+                );
+            }
+            let d = system_division64(code, pc, &gpr).unwrap();
+            assert_eq!(
+                d.divisor,
+                Divisor::Memory {
+                    offset: addr,
+                    segment: None
+                }
+            );
+            assert_eq!(
+                (d.size, d.signed, d.bytes_consumed),
+                (OpSize::I64, signed, code.len())
+            );
+        }
+        for invalid in [
+            &[0xf0, 0xf7, 0x30][..],
+            &[0xf7, 0xe2],
+            &[0x67, 0xf7, 0x30],
+            &[0xf3, 0xf7, 0x30],
+        ] {
+            assert!(system_division64(invalid, 0, &gpr).is_err());
+        }
+    }
 
     #[test]
     fn segment_store_uses_the_full_encoding_and_the_live_address() {
