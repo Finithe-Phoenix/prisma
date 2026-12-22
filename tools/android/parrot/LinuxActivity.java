@@ -439,7 +439,11 @@ public final class LinuxActivity extends Activity {
     private KernelProbe kernelProbe;
 
     void showKernel(Button launch, boolean extended) {
-        kernelProbe = new KernelProbe(this, launch, extended);
+        showKernel(launch, extended, false);
+    }
+
+    void showKernel(Button launch, boolean extended, boolean withInit) {
+        kernelProbe = new KernelProbe(this, launch, extended, withInit);
         kernelProbe.start();
     }
 

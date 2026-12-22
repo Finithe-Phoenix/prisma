@@ -77,6 +77,9 @@ impl Machine {
             u32::from(self.pics.byte(port, value.map(|b| b as u8))?)
         } else if matches!(port, 0x70 | 0x71) && width == Width::Byte {
             u32::from(self.rtc.byte(port, value.map(|b| b as u8), self.cycles)?)
+        } else if port == 0x87 && width == Width::Byte && !write {
+            // Linux probes DMA_PAGE_0 to detect the absence of an ISA i8237.
+            0xff
         } else if port == 0x80 && width == Width::Byte && write {
             // Legacy POST latch, also used for Linux I/O delays.
             self.post = a as u8;

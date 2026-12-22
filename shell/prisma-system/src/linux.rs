@@ -1,5 +1,6 @@
 //! Bounded direct Linux entry. Only the independently verified lab kernel is admitted.
-//! No initrd, disk, network, host syscall forwarding or external CPU engine.
+//! Optional fixed initramfs. No disk, network, host syscall forwarding or external CPU engine.
+mod initramfs;
 use super::{
     control::Fault,
     cpu::Step,
@@ -364,6 +365,10 @@ fn trace(
     limit: usize,
     mut progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
 ) -> Report {
+    // The initrd changes the memory map and control flow. The reference
+    // addresses below belong to a cold boot with no ramdisk.
+    #[cfg(test)]
+    let bare_reference = m.interpret_only && m.ram.word(PARAMS + 0x218) == Ok(0);
     let mut context = StopContext::default();
     let mut output_check = OutputCheck::default();
     let mut t = Translator::for_dispatch();
@@ -434,26 +439,26 @@ fn trace(
         }
         steps += 1;
         #[cfg(test)]
-        if steps == 65536 && m.interpret_only {
+        if steps == 65536 && bare_reference {
             assert_eq!(path, 0xf033_b3c4_e965_cd86);
         }
         #[cfg(test)]
-        if steps == 328_741 && m.interpret_only {
+        if steps == 328_741 && bare_reference {
             // First corrected RIP-relative CMP in the relocated decompressor.
             assert_eq!(pc, 0x4dc5265);
             assert_eq!(m.rip, 0x4dc526c);
             assert_eq!(path, 0x72e9_4750_db07_3300);
         }
         #[cfg(test)]
-        if steps == 533_079 && m.interpret_only {
+        if steps == 533_079 && bare_reference {
             assert_eq!(path, 0x6783_5448_b235_27f8);
         }
         #[cfg(test)]
-        if steps == 1_048_576 && m.interpret_only {
+        if steps == 1_048_576 && bare_reference {
             assert_eq!(path, 0x8455_79d6_ac4c_98b3);
         }
         #[cfg(test)]
-        if steps == LIMIT && m.interpret_only {
+        if steps == LIMIT && bare_reference {
             assert_eq!(path, 0x0cce_1455_3bb9_ed85);
             let first = m.ram.region(entry - 512, 1 << 20).unwrap();
             assert_eq!(
@@ -462,7 +467,7 @@ fn trace(
             );
         }
         #[cfg(test)]
-        if m.interpret_only && m.profile == super::mmu::Profile::Current {
+        if bare_reference && m.profile == super::mmu::Profile::Current {
             match steps {
                 1_241_570_662 => {
                     assert_eq!(
@@ -503,11 +508,23 @@ fn trace(
                     assert_eq!(m.fetch::<4>(m.rip), Ok([0xf3, 0x90, 0xc3, 0xcc]));
                 }
                 1_429_754_398 => assert_eq!(m.rip, 0xffff_ffff_814d_2a46),
+                1_474_644_459 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_83ae_5ef9, 0x62e5_e94a_f822_c616)
+                    );
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([0xe4, 0x87, 0xfe, 0xc0]));
+                }
+                1_474_644_460 => {
+                    assert_eq!(m.rip, 0xffff_ffff_83ae_5efb);
+                    assert_eq!(m.frame.gpr[0] as u8, 0xff);
+                }
+                1_474_644_462 => assert_eq!(m.rip, 0xffff_ffff_83ae_5eff),
                 _ => {}
             }
         }
         #[cfg(test)]
-        if m.interpret_only && m.profile == super::mmu::Profile::X87 && steps == 1_183_143_221 {
+        if bare_reference && m.profile == super::mmu::Profile::X87 && steps == 1_183_143_221 {
             assert_eq!(
                 (m.rip, path),
                 (0xffff_ffff_83ae_39d0, 0xc265_059f_444c_e4fe)
@@ -515,7 +532,7 @@ fn trace(
         }
         #[cfg(test)]
         // Exact post-entry traces below use the pre-x87 CPUID profile.
-        if m.interpret_only && m.profile == super::mmu::Profile::PreFpu && steps >= 983_936_038 {
+        if bare_reference && m.profile == super::mmu::Profile::PreFpu && steps >= 983_936_038 {
             // Inspect only the five bytes at this physical text location.
             // Never modify a guest mapping or read through a host pointer.
             if steps == 983_936_038 {
@@ -787,17 +804,28 @@ fn trace(
 }
 
 pub fn diagnostic(image: &[u8]) -> String {
-    run(image, LIMIT, |_, _, _, _| Ok(true))
+    run(image, None, LIMIT, |_, _, _, _| Ok(true))
 }
 
 fn run(
     image: &[u8],
+    busybox: Option<&[u8]>,
     limit: usize,
     progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
 ) -> String {
-    let m = match load(image) {
+    let mut m = match load(image) {
         Ok(m) => m,
         Err(e) => return format!("Kernel rechazado · {e:?}"),
+    };
+    let media = if let Some(binary) = busybox {
+        match initramfs::install(&mut m, binary) {
+            Ok((base, len)) => {
+                format!("Initramfs en RAM · {len} bytes en {base:#x} · BusyBox amd64 verificado")
+            }
+            Err(e) => return format!("Initramfs rechazado · {e:?}"),
+        }
+    } else {
+        "Sin initrd ni disco. Arranque incompleto.".to_string()
     };
     let r = trace(m, limit, progress);
     let reason = match r.reason {
@@ -854,7 +882,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}{interrupts}{fpu}{breakpoint}{fences}Sin initrd ni disco. Arranque incompleto.\n\
+         {jump}{interrupts}{fpu}{breakpoint}{fences}{media}\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -996,6 +1024,10 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_474_644_462 {
+                    assert!(r.steps >= 1_474_644_462, "{r:?}");
+                    assert!(r.serial.contains("registered fallback platform RTC device"));
+                }
                 if limit >= 1_429_754_398 {
                     assert!(r.steps >= 1_429_754_398, "{r:?}");
                     assert!(r.serial.contains("vgaarb: loaded"));
@@ -1175,6 +1207,7 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
     host: jni::objects::JObject<'_>,
     image: jni::objects::JByteArray<'_>,
     extended: jni::sys::jboolean,
+    busybox: jni::objects::JByteArray<'_>,
 ) -> jni::sys::jstring {
     use jni::objects::JValue;
     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1185,7 +1218,20 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
             return "Fallo al leer el kernel".into();
         };
         let limit = if extended == 0 { LIMIT } else { EXTENDED };
-        run(&bytes, limit, |steps, pc, jit, size| {
+        let binary = if busybox.is_null() {
+            None
+        } else {
+            if extended == 0
+                || env.get_array_length(&busybox).ok() != Some(initramfs::BUSYBOX_SIZE as i32)
+            {
+                return "Initramfs rechazado · tamaño o perfil".into();
+            }
+            let Ok(binary) = env.convert_byte_array(&busybox) else {
+                return "Fallo al leer BusyBox".into();
+            };
+            Some(binary)
+        };
+        run(&bytes, binary.as_deref(), limit, |steps, pc, jit, size| {
             let args = [
                 JValue::Long(steps as i64),
                 JValue::Long(pc as i64),

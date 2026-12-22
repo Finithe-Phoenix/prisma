@@ -25,15 +25,20 @@ final class KernelProbe {
     private static final AtomicBoolean running = new AtomicBoolean();
     private final LinuxActivity host;
     private final Button launch;
-    private final boolean extended;
+    private final boolean extended, withInit;
+    private static final int BUSYBOX_SIZE = 2193272;
     private final Dialog panel;
     private final TextView status, detail, note;
-    private final Button action, longer;
+    private final Button action, longer, initButton;
     private volatile boolean cancelled;
     private boolean done;
     private long start, lastRefresh;
 
-    private native String run(byte[] image, boolean extended);
+    private native String run(byte[] image, boolean extended, byte[] busybox);
+
+    private static File busybox(Activity host) {
+        return new File(host.getNoBackupFilesDir(), "busybox-amd64");
+    }
 
     private static File kernel(Activity host) {
         return new File(host.getNoBackupFilesDir(), "parrot-7.5-amd64.vmlinuz");
@@ -43,7 +48,8 @@ final class KernelProbe {
         return kernel(host).isFile();
     }
 
-    KernelProbe(LinuxActivity host, Button launch, boolean extended) {
+    KernelProbe(LinuxActivity host, Button launch, boolean extended, boolean withInit) {
+        this.withInit = withInit;
         this.host = host;
         this.launch = launch;
         this.extended = extended;
@@ -64,7 +70,8 @@ final class KernelProbe {
         detail.setLineSpacing(ui.dp(3), 1);
         ui.space(card, 16);
         note = ui.label(card, extended
-            ? "La prueba puede tardar varios minutos. Puedes detenerla en cualquier momento."
+            ? (withInit ? "Initramfs de diagnóstico con BusyBox amd64. Sin disco."
+                : "La prueba puede tardar varios minutos. Puedes detenerla en cualquier momento.")
             : "Prueba breve del descompresor. El escritorio ARM64 se mantiene separado.",
             14, Studio.MUTED, false);
         ui.space(card, 18);
@@ -83,6 +90,11 @@ final class KernelProbe {
             host.showKernel(launch, true);
         });
         longer.setVisibility(View.GONE);
+        initButton = ui.button(card, "Probar con initramfs", false, () -> {
+            panel.dismiss();
+            host.showKernel(launch, true, true);
+        });
+        initButton.setVisibility(View.GONE);
         panel.setContentView(scroll);
     }
 
@@ -101,7 +113,17 @@ final class KernelProbe {
         }
         System.loadLibrary("prisma_system");
         // The Rust loader verifies the hash of this exact snapshot before decoding.
-        return run(bytes, extended);
+        byte[] binary = null;
+        if (withInit) {
+            File source = busybox(host);
+            if (source.length() != BUSYBOX_SIZE) return "Tamaño incorrecto de BusyBox.";
+            binary = new byte[BUSYBOX_SIZE];
+            try (DataInputStream input = new DataInputStream(new FileInputStream(source))) {
+                input.readFully(binary);
+                if (input.read() != -1) return "BusyBox cambió durante la lectura.";
+            }
+        }
+        return run(bytes, extended, binary);
     }
 
     // Called synchronously from the Rust worker between complete instructions.
@@ -176,6 +198,7 @@ final class KernelProbe {
             if (!extended && report.contains("Límite de instrucciones")) {
                 note.setText("La prueba extensa reinicia el kernel con un límite mayor. Puede tardar varios minutos.");
                 longer.setVisibility(View.VISIBLE);
+                if (busybox(host).isFile()) initButton.setVisibility(View.VISIBLE);
             } else note.setVisibility(View.GONE);
         });
     }

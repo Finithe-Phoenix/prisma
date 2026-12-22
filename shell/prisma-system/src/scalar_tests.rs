@@ -1113,6 +1113,8 @@ fn compare_exchange_memory_obeys_width_and_rip_relative_addressing() {
 fn locked_inc_dec_preserve_carry_and_obey_operand_width() {
     let mut t = Translator::for_dispatch();
     for (code, old, new, flags) in [
+        (&[0xfe, 0x43, 0x58][..], 0xaa7f, 0xaa80, 0xa92),
+        (&[0x3e, 0xfe, 0x4b, 0x58][..], 0xaa80, 0xaa7f, 0xa12),
         (
             &[0xf0, 0xff, 0x43, 0x58][..],
             0xabcd_0000_7fff_ffffu64,
@@ -4662,4 +4664,70 @@ fn pause_fetches_exactly_two_bytes_and_rechecks_the_opcode() {
         (m.rip, m.frame.gpr[1], m.ram.read(0xc000)),
         (0xe000, 0, Ok([0x5a]))
     );
+}
+
+#[test]
+fn isa_dma_absence_takes_linux_enodev_path_and_checks_io_privileges() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[
+        0xe4, 0x87, 0xfe, 0xc0, 0x75, 0x0a, 0xb8, 0xed, 0xff, 0xff, 0xff,
+    ]);
+    m.frame.gpr[0] = 0x1234_5678_aabb_ccdd;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    m.control.cpl = 3;
+    assert_eq!(system(&mut m, &[0xe4, 0x87]), Err(Error::Privilege));
+    assert_eq!((m.frame.gpr[0], m.rip), (0x1234_5678_aabb_ccdd, ENTRY));
+    m.control.cpl = 0;
+    for op in [
+        &[0xe4, 0x86][..],
+        &[0xe4, 0x88],
+        &[0xe6, 0x87],
+        &[0xe5, 0x87],
+        &[0x66, 0xe5, 0x87],
+    ] {
+        assert_eq!(
+            system(&mut m, op),
+            Err(Error::Port(*op.last().unwrap() as u16))
+        );
+        assert_eq!((m.frame.gpr[0], m.rip), (0x1234_5678_aabb_ccdd, ENTRY));
+    }
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.rflags),
+        (0x1234_5678_aabb_ccff, 0x247)
+    );
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.rflags & 0x41),
+        (0x1234_5678_aabb_cc00, 0x41)
+    );
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, ENTRY + 6);
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 0xffff_ffed);
+}
+
+#[test]
+fn byte_inc_dec_preserve_aliases_and_carry_with_and_without_rex() {
+    let mut t = Translator::for_dispatch();
+    for (code, reg, old, new, flags) in [
+        (&[0xfe, 0xc4][..], 0, 0x7f55u64, 0x8055, 0xa92),
+        (&[0xfe, 0xcc], 0, 0x8055, 0x7f55, 0xa12),
+        (&[0x40, 0xfe, 0xc4], 4, 0x12ff, 0x1200, 0x256),
+        (&[0x41, 0xfe, 0xcc], 12, 0x1200, 0x12ff, 0x296),
+    ] {
+        let mut m = raw(code);
+        for cf in [0, 1] {
+            m.rip = ENTRY;
+            m.frame.gpr[reg] = old;
+            m.frame.rflags = 0x202 | cf;
+            m.frame.cf = cf;
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.frame.gpr[reg], m.frame.rflags, m.frame.cf),
+                (new, flags | cf, cf)
+            );
+        }
+    }
 }

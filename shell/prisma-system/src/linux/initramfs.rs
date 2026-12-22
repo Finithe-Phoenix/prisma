@@ -1,0 +1,230 @@
+//! Fixed diagnostic initramfs for the directly booted amd64 kernel.
+use super::{sha256, to_hex, Error, Machine, Result, PARAMS, RAM};
+use std::io::Write;
+
+pub(super) const BUSYBOX_SIZE: usize = 2_193_272;
+const BUSYBOX_HASH: &str = "b3c1009e1b5c927e537487c80639cdf404f69e3eb49371d9be5d841672be3ff9";
+const INIT: &[u8] = br#"#!/bin/sh
+export PATH=/bin
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox uname -a
+while true; do
+    /bin/busybox setsid /bin/busybox cttyhack /bin/sh -i
+    /bin/busybox sleep 1
+done
+"#;
+
+struct Archive {
+    bytes: Vec<u8>,
+    inode: u32,
+}
+
+impl Archive {
+    fn align(&mut self, boundary: usize) {
+        self.bytes
+            .resize(self.bytes.len().next_multiple_of(boundary), 0);
+    }
+
+    fn entry(&mut self, name: &str, mode: u32, device: (u32, u32), data: &[u8]) -> Result<()> {
+        self.inode += 1;
+        let namesize = name.len() + 1;
+        let nlink = if mode & 0o170000 == 0o040000 { 2 } else { 1 };
+        self.bytes.extend_from_slice(b"070701");
+        for field in [
+            self.inode,
+            mode,
+            0,
+            0,
+            nlink,
+            0,
+            data.len() as u32,
+            0,
+            0,
+            device.0,
+            device.1,
+            namesize as u32,
+            0,
+        ] {
+            write!(self.bytes, "{field:08x}").map_err(|_| Error::Limit)?;
+        }
+        self.bytes.extend_from_slice(name.as_bytes());
+        self.bytes.push(0);
+        self.align(4);
+        self.bytes.extend_from_slice(data);
+        self.align(4);
+        Ok(())
+    }
+}
+
+fn archive(busybox: &[u8]) -> Result<Vec<u8>> {
+    if busybox.len() != BUSYBOX_SIZE || to_hex(sha256(busybox)) != BUSYBOX_HASH {
+        return Err(Error::Image);
+    }
+    let mut files = Archive {
+        bytes: Vec::new(),
+        inode: 0,
+    };
+    files
+        .bytes
+        .try_reserve_exact(BUSYBOX_SIZE + 16384)
+        .map_err(|_| Error::Limit)?;
+    for name in ["bin", "dev", "proc", "sys", "root", "etc"] {
+        files.entry(name, 0o040755, (0, 0), &[])?;
+    }
+    files.entry("tmp", 0o041777, (0, 0), &[])?;
+    files.entry("dev/console", 0o020600, (5, 1), &[])?;
+    files.entry("dev/null", 0o020666, (1, 3), &[])?;
+    files.entry("dev/ttyS0", 0o020600, (4, 64), &[])?;
+    files.entry("bin/busybox", 0o100755, (0, 0), busybox)?;
+    for cmd in [
+        "sh", "cat", "ls", "echo", "pwd", "uname", "mount", "ps", "dmesg", "stty", "id", "free",
+        "date", "mkdir", "rm", "touch", "cp", "mv", "df", "head", "tail", "wc", "grep", "env",
+        "sleep", "sync",
+    ] {
+        files.entry(&format!("bin/{cmd}"), 0o120777, (0, 0), b"busybox")?;
+    }
+    files.entry("init", 0o100755, (0, 0), INIT)?;
+    files.entry("TRAILER!!!", 0, (0, 0), &[])?;
+    files.align(512);
+    Ok(files.bytes)
+}
+
+fn placement(base: u64, init_size: u32, max: u32, len: usize) -> Result<u64> {
+    // initrd_addr_max is inclusive. Protect the entire decompressor scratch area.
+    let end = (u64::from(max) + 1).min(RAM as u64);
+    let start = end.checked_sub(len as u64).ok_or(Error::Limit)? & !4095;
+    if len == 0 || start < base.checked_add(u64::from(init_size)).ok_or(Error::Limit)? {
+        return Err(Error::Limit);
+    }
+    Ok(start)
+}
+
+pub(super) fn install(m: &mut Machine, busybox: &[u8]) -> Result<(u64, usize)> {
+    let bytes = archive(busybox)?;
+    let base = m.ram.word(PARAMS + 0x258)?;
+    let init_size = u32::from_le_bytes(m.ram.read(PARAMS + 0x260)?);
+    let max = u32::from_le_bytes(m.ram.read(PARAMS + 0x22c)?);
+    let start = placement(base, init_size, max, bytes.len())?;
+    m.ram.write(start, &bytes)?;
+    m.ram.write(PARAMS + 0x218, &(start as u32).to_le_bytes())?;
+    m.ram
+        .write(PARAMS + 0x21c, &(bytes.len() as u32).to_le_bytes())?;
+    Ok((start, bytes.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_respects_inclusive_limit_scratch_and_wraparound() {
+        assert_eq!(placement(0x100000, 0x200000, 0x300fff, 4096), Ok(0x300000));
+        assert_eq!(
+            placement(0x100000, 0x200001, 0x300fff, 4096),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            placement(0x100000, 0x200000, 0x300ffe, 4096),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            placement(0x100000, 0x200000, u32::MAX, 1),
+            Ok(RAM as u64 - 4096)
+        );
+        assert_eq!(
+            placement(0x100000, 0x200000, u32::MAX, 0),
+            Err(Error::Limit)
+        );
+        assert_eq!(placement(u64::MAX, 1, u32::MAX, 1), Err(Error::Limit));
+        assert_eq!(placement(0, 0, 1, 4096), Err(Error::Limit));
+    }
+
+    #[test]
+    fn damaged_image_does_not_publish_boot_parameters() {
+        let mut m = Machine::new(0x20000);
+        for bytes in [&[][..], &vec![0; BUSYBOX_SIZE][..]] {
+            assert_eq!(install(&mut m, bytes), Err(Error::Image));
+            assert_eq!(m.ram.word(PARAMS + 0x218), Ok(0));
+        }
+    }
+
+    #[test]
+    fn verified_lab_image_with_busybox() {
+        let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+            return;
+        };
+        let busybox = std::fs::read(binary).unwrap();
+        let kernel = std::fs::read(std::env::var("PRISMA_LAB_VMLINUZ").unwrap()).unwrap();
+        let mut m = super::super::load(&kernel).unwrap();
+        let (start, size) = install(&mut m, &busybox).unwrap();
+        assert_eq!(
+            m.ram.word(PARAMS + 0x218),
+            Ok(start | ((size as u64) << 32))
+        );
+        assert!(start >= 0x4e4a000 && start + size as u64 <= RAM as u64);
+        let data = m.ram.region(start, size).unwrap();
+        let mut at = 0;
+        let mut entries = std::collections::BTreeMap::new();
+        loop {
+            assert_eq!(&data[at..at + 6], b"070701");
+            let number = |i: usize| {
+                usize::from_str_radix(
+                    std::str::from_utf8(&data[at + 6 + i * 8..at + 14 + i * 8]).unwrap(),
+                    16,
+                )
+                .unwrap()
+            };
+            let (mode, len, major, minor, name_len) =
+                (number(1), number(6), number(9), number(10), number(11));
+            let end = at + 110 + name_len;
+            assert_eq!(data[end - 1], 0);
+            let name = std::str::from_utf8(&data[at + 110..end - 1]).unwrap();
+            at = end.next_multiple_of(4);
+            let bytes = &data[at..at + len];
+            at = (at + len).next_multiple_of(4);
+            if name == "TRAILER!!!" {
+                assert_eq!(len, 0);
+                break;
+            }
+            assert!(entries.insert(name, (mode, major, minor, bytes)).is_none());
+        }
+        assert!(data[at..].iter().all(|v| *v == 0));
+        assert_eq!(entries["bin/busybox"], (0o100755, 0, 0, busybox.as_slice()));
+        assert_eq!(entries["init"], (0o100755, 0, 0, INIT));
+        assert_eq!(entries["bin/sh"], (0o120777, 0, 0, b"busybox".as_slice()));
+        assert_eq!(entries["dev/console"], (0o020600, 5, 1, &[][..]));
+        assert_eq!(entries["dev/ttyS0"], (0o020600, 4, 64, &[][..]));
+        println!(
+            "INITRAMFS address={start:#x} size={size} count={} digest={}",
+            entries.len(),
+            to_hex(sha256(data))
+        );
+        if let Some(path) = std::env::var_os("PRISMA_LAB_CPIO_OUT") {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .unwrap();
+            f.write_all(data).unwrap();
+        }
+        let Ok(count) = std::env::var("PRISMA_LAB_INIT_STEPS") else {
+            return;
+        };
+        let limit = count
+            .parse::<usize>()
+            .unwrap()
+            .clamp(super::super::SHORT_RUN, super::super::EXTENDED);
+        m.interpret_only = true;
+        let r = super::super::trace(m, limit, |_, _, _, _| Ok(true));
+        println!("INIT IR {r:?}");
+        assert_eq!(r.dropped, 0);
+        assert!(r.steps >= limit.min(super::super::LIMIT));
+        assert!(r.serial.contains("KASLR disabled"));
+        if limit >= 1_030_000_000 {
+            assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
+            assert!(r.serial.contains("RAMDISK:"));
+        }
+    }
+}

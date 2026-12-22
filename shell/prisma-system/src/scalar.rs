@@ -135,7 +135,7 @@ fn pair_mul_signed(code: &[u8]) -> Option<bool> {
 }
 
 fn inc_dec_memory(code: &[u8]) -> bool {
-    matches!(operands(code), [0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
+    matches!(operands(code), [0xfe | 0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
 }
 
 fn alu_update_memory(code: &[u8]) -> bool {
@@ -184,7 +184,7 @@ fn supported(code: &[u8]) -> bool {
             | 0xc7, 0..=0xbf, ..]
             | [15, 0x40..=0x4f | 0xb0 | 0xb1 | 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
             [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
-            [0xff, ..] => inc_dec_memory(code),
+            [0xfe | 0xff, ..] => inc_dec_memory(code),
             [0x80 | 0x81 | 0x83, 0..=0xbf, ..] => true,
             _ => false,
         };
@@ -230,6 +230,7 @@ fn supported(code: &[u8]) -> bool {
         | 0xeb, ..] => true,
         [0x8f, 0xc0..=0xc7] => matches!(code, [0x8f, _] | [0x40..=0x4f, 0x8f, _]),
         [0x80 | 0x81 | 0x83, _, ..] => true,
+        [0xfe, m, ..] => ((m >> 3) & 7) <= 1,
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => {
             matches!((m >> 3) & 7, 0 | 2 | 3) || pair_mul_signed(code).is_some()
