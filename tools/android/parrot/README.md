@@ -1,7 +1,8 @@
 # Prisma Linux · ARM64
 
 Compilación local experimental para la Galaxy Tab S9 Ultra (SM-X910).
-Consulta el [informe adaptativo](../../../docs/HANDOFF/PARROT-SM-X910-ADAPTATIVO.md),
+Consulta la [prueba de Plasma e Internet](../../../docs/HANDOFF/PARROT-SM-X910-PLASMA.md),
+el [informe adaptativo](../../../docs/HANDOFF/PARROT-SM-X910-ADAPTATIVO.md),
 el [ensayo de pantalla](../../../docs/HANDOFF/PARROT-SM-X910-UI.md),
 el [registro de la prueba](../../../docs/HANDOFF/ESCRITORIOS-SM-X910.md)
 y el [RFC de dependencias](../../../docs/rfc/0023-parrot-arm64-companion.md).
@@ -18,13 +19,33 @@ es simulada dentro del entorno. Android mantiene el UID de la aplicación.
 desde una consola en reposo, esperar el mensaje de finalización y pulsar de
 nuevo el botón. Se requiere Internet para esa descarga. Si la instalación
 se interrumpe, comprobar `dpkg --audit` y revisar el error antes de reintentar.
-Al cambiar de red, volver a abrir Bash para renovar la configuración de DNS.
-Con DNS privado activo, el prototipo mantiene el entorno en modo local.
+El escritorio y Bash actualizan los servidores DNS cuando Android cambia
+de red. Si se usa DNS privado, el entorno Linux queda sin servidores DNS
+directos. **Internet** sigue usando la conexión de Android.
+
+## Internet y perfiles
+
+**Internet** abre Google mediante Android. En la barra puedes escribir
+un dominio o una dirección HTTPS. Usa **Volver** para regresar y **Recargar**
+para reintentar. Desde una terminal gráfica, la orden `prisma-web` abre
+la misma vista. Firefox ESR dentro de Linux puede perder pestañas y
+agotar el límite de procesos de Android. Mantén guardados tus documentos.
+
+Tras instalar XFCE, cierra el escritorio para cambiar de perfil. En el
+selector **XFCE** elige **KDE Plasma**. Si faltan paquetes, acepta la
+instalación y vuelve a elegir Plasma cuando termine. Ambos escritorios
+comparten tu carpeta personal. Plasma usa Dolphin y Konsole. El botón
+**Abrir Bash** inicia una consola separada cuando la necesitas.
+
+En **Gráficos 3D de Linux**, VirGL es experimental. Los controles del
+escritorio indican si se activó. Se necesita mesa-utils en el perfil.
+Si la prueba EGL falla, Prisma vuelve al modo de software. Para reducir
+procesos, elige **XFCE · ligero** y **Software** antes de abrir la sesión.
 
 ## Pantalla y aplicaciones de Parrot
 
 El inicio ofrece el escritorio, Bash y accesos a Archivos, Terminal,
-NetSurf, Geany, Calc y Writer. En una instalación nueva, abrir primero el escritorio para instalar
+Internet, Geany, Calc y Writer. En una instalación nueva, abrir primero el escritorio para instalar
 XFCE. En una terminal en reposo, pulsar **Instalar o actualizar aplicaciones**
 para obtener el tema Echo, sus iconos, los fondos de Parrot,
 LibreOffice Writer, Calc e Impress, Geany, NetSurf, Git, Atril, Ristretto y
@@ -79,7 +100,7 @@ out="$HOME/prisma-local-artifacts/parrot-lab"
 export JAVA_HOME="$HOME/.local/opt/prisma-android/java"
 export ANDROID_HOME="$HOME/.local/opt/prisma-android/sdk"
 export PATH="$JAVA_HOME/bin:$PATH"
-(cd "$d" && python3 -B -m unittest test_pack test_bridge)
+(cd "$d" && python3 -B -m unittest test_pack test_bridge test_web test_graphics)
 python3 -B "$d/fetch.py" "$out"
 scripts/prisma-local-run.sh parrot-image python3 -B "$d/pack.py" "$out" "$out/parrot.tar.gz"
 scripts/prisma-local-run.sh parrot-app bash "$d/build.sh" "$out"

@@ -687,7 +687,7 @@ Five pillar prototypes, no product. This is the épico-defining block.
 - [x] (81bbbd93) F3-LX-001: Provision and verify a separate Parrot ARM64 user environment on SM-X910.
 - [x] (920f9326) F3-LX-002: Accelerate the Parrot ARM64 display, modernize tablet UI and validate desktop applications.
 - [x] (989d1358) F3-LX-003: Integrate Android shortcuts, live Parrot app switching and foreground display management on SM-X910.
-- [~|codex] F3-LX-004: Validate Parrot internet, Plasma and guest graphics with an XFCE fallback on SM-X910.
+- [x] (db3bd495) F3-LX-004: Validate Parrot internet, Plasma and guest graphics with an XFCE fallback on SM-X910.
 
 ### F3-XS — X server / display
 
