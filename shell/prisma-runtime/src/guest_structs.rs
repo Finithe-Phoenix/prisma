@@ -1331,9 +1331,11 @@ mod tests {
         assert_eq!(&bytes[m..m + 6], b"x86_64");
 
         // An overlong field is truncated to FIELD-1 with the NUL preserved.
-        let long = "a".repeat(100);
         let long_uts = Utsname {
-            sysname: Box::leak(long.into_boxed_str()),
+            sysname: concat!(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ),
             nodename: "",
             release: "",
             version: "",
