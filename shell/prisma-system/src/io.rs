@@ -84,8 +84,8 @@ impl Machine {
                 (1, None) => 0xff,
                 _ => return Err(Error::Port(port)),
             }
-        } else if port == 0x87 && width == Width::Byte && !write {
-            // Linux probes DMA_PAGE_0 to detect the absence of an ISA i8237.
+        } else if matches!(port, 0x60 | 0x64 | 0x87) && width == Width::Byte && !write {
+            // No i8042 (data/status) or ISA i8237 (DMA_PAGE_0) on this board.
             0xff
         } else if port == 0x80 && width == Width::Byte && write {
             // Legacy POST latch, also used for Linux I/O delays.

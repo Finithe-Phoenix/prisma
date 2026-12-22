@@ -226,6 +226,10 @@ mod tests {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
         }
+        if limit >= 1_532_096_303 {
+            assert!(r.steps >= 1_532_096_303, "{r:?}");
+            assert!(r.serial.contains("i8042: Probing ports directly."));
+        }
         if limit >= 1_529_327_289 {
             assert!(r.steps >= 1_529_327_289, "{r:?}");
             assert!(r.serial.contains("Freeing initrd memory: 2148K"));

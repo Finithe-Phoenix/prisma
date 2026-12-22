@@ -563,6 +563,22 @@ fn trace(
             }
         }
         #[cfg(test)]
+        if m.interpret_only && m.profile == super::mmu::Profile::Current {
+            let (probe, hash) = if bare_reference {
+                (1_524_499_164, 0x79ca_5d35_317e_6090)
+            } else {
+                (1_532_096_302, 0x571e_4855_8607_7957)
+            };
+            if steps == probe {
+                assert_eq!((m.rip, path), (0xffff_ffff_81df_9e6e, hash));
+                assert_eq!(m.fetch::<4>(m.rip), Ok([0xec, 0xbb, 0x10, 0]));
+                assert_eq!(m.frame.gpr[2] as u16, 0x64);
+            } else if steps == probe + 1 {
+                assert_eq!(m.rip, 0xffff_ffff_81df_9e6f);
+                assert_eq!(m.frame.gpr[0] as u8, 0xff);
+            }
+        }
+        #[cfg(test)]
         if bare_reference && m.profile == super::mmu::Profile::X87 && steps == 1_183_143_221 {
             assert_eq!(
                 (m.rip, path),
@@ -1063,6 +1079,10 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_524_499_165 {
+                    assert!(r.steps >= 1_524_499_165, "{r:?}");
+                    assert!(r.serial.contains("i8042: Probing ports directly."));
+                }
                 if limit >= 1_521_016_587 {
                     assert!(r.steps >= 1_521_016_587, "{r:?}");
                     assert!(r.serial.contains("serial8250: ttyS0 at I/O 0x3f8"));

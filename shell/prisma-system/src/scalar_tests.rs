@@ -4823,3 +4823,45 @@ fn fs_gs_byte_xadd_keeps_the_high_byte_alias_and_the_rip_base() {
         );
     }
 }
+
+#[test]
+fn i8042_status_and_data_are_open_bus_only_for_privileged_byte_reads() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0xec, 0xe4, 0x60]);
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    let before = 0x1234_5678_9abc_de00;
+    m.frame.gpr[0] = before;
+    for port in [0x64u16, 0x60] {
+        m.frame.gpr[2] = u64::from(port);
+        m.control.cpl = 3;
+        assert_eq!(system(&mut m, &[0xec]), Err(Error::Privilege));
+        m.control.cpl = 0;
+        for op in [&[0xee][..], &[0xed], &[0x66, 0xed], &[0xef], &[0x66, 0xef]] {
+            assert_eq!(system(&mut m, op), Err(Error::Port(port)));
+        }
+        for neighbor in [port - 1, port + 1] {
+            assert_eq!(
+                system(&mut m, &[0xe4, neighbor as u8]),
+                Err(Error::Port(neighbor))
+            );
+        }
+        assert_eq!(
+            (m.rip, m.frame.gpr[0], m.frame.rflags),
+            (ENTRY, before, 0x247)
+        );
+    }
+    m.frame.gpr[2] = 0x64;
+    // Linux bounds its flush when the output buffer bit stays set.
+    for _ in 0..17 {
+        m.rip = ENTRY;
+        for next in [ENTRY + 1, ENTRY + 3] {
+            m.frame.gpr[0] = before;
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.rip, m.frame.gpr[0], m.frame.rflags),
+                (next, before | 0xff, 0x247)
+            );
+        }
+    }
+}
