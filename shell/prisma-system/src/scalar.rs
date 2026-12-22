@@ -1,0 +1,425 @@
+//! Scalar IR for the paged CPU. Commit guest registers only after the last
+//! fallible memory operation. The JIT never sees a guest memory operand.
+use super::{
+    cpu::Step,
+    events::{canonical, Error, Machine},
+};
+use prisma_decoder::{decode_one_at, DecodeError, Decoded};
+use prisma_ir::{BinOpKind as B, CondCode as C, Op, OpSize as Size, Ref};
+use prisma_runtime::executor::gpr::RSP;
+use prisma_translator::Translator;
+
+type Result<T> = std::result::Result<T, Error>;
+const CF: u64 = 1;
+const PF: u64 = 4;
+const AF: u64 = 16;
+const ZF: u64 = 64;
+const SF: u64 = 128;
+const OF: u64 = 2048;
+const FLAGS: u64 = CF | PF | AF | ZF | SF | OF;
+
+fn condition(cc: C, f: u64) -> bool {
+    let c = f & CF != 0;
+    let z = f & ZF != 0;
+    let s = f & SF != 0;
+    let o = f & OF != 0;
+    match cc {
+        C::Eq => z,
+        C::Ne => !z,
+        C::Ult | C::Cc => c,
+        C::Ule => c || z,
+        C::Ugt => !c && !z,
+        C::Uge | C::Nc => !c,
+        C::Slt => s != o,
+        C::Sle => z || s != o,
+        C::Sgt => !z && s == o,
+        C::Sge => s == o,
+        C::Ov => o,
+        C::NoOv => !o,
+        C::Mi => s,
+        C::Pl => !s,
+    }
+}
+
+fn binary(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
+    let n = b as u32 & if size == Size::I64 { 63 } else { 31 };
+    let result = match op {
+        B::Add => a.wrapping_add(b),
+        B::Sub => a.wrapping_sub(b),
+        B::And => a & b,
+        B::Or => a | b,
+        B::Xor => a ^ b,
+        B::Mul => a.wrapping_mul(b),
+        B::Shl => a << n,
+        B::Shr => (a & size.mask()) >> n,
+        B::Sar => (signed(a, size) >> n) as u64,
+        _ => return Err(Error::Unsupported),
+    };
+    Ok(result & size.mask())
+}
+
+fn signed(value: u64, size: Size) -> i64 {
+    let shift = 64 - size.bit_width();
+    ((value << shift) as i64) >> shift
+}
+
+fn status(result: u64, size: Size) -> u64 {
+    let sign = 1 << (size.bit_width() - 1);
+    (if result & sign != 0 { SF } else { 0 })
+        | (if result == 0 { ZF } else { 0 })
+        | (if (result as u8).count_ones() & 1 == 0 {
+            PF
+        } else {
+            0
+        })
+}
+
+fn flags(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
+    let (a, b) = (a & size.mask(), b & size.mask());
+    let r = binary(op, a, b, size)?;
+    let sign = 1 << (size.bit_width() - 1);
+    let (carry, overflow) = match op {
+        B::Add => (r < a, (!(a ^ b) & (a ^ r) & sign) != 0),
+        B::Sub => (a < b, ((a ^ b) & (a ^ r) & sign) != 0),
+        B::Xor | B::Or | B::And => return Ok(status(r, size)),
+        _ => return Err(Error::Unsupported),
+    };
+    Ok(status(r, size) | u64::from(carry) | ((a ^ b ^ r) & AF) | (u64::from(overflow) << 11))
+}
+
+// Limit the accepted x86 encodings as well as the generated IR. Empty IR is
+// not sufficient evidence for a NOP (e.g. the process decoder ignores CLD).
+fn supported(code: &[u8]) -> bool {
+    let body = code.strip_prefix(&[0x66]).unwrap_or(code);
+    let body = match body {
+        [0x40..=0x4f, rest @ ..] => rest,
+        _ => body,
+    };
+    match body {
+        [0x01
+        | 0x03
+        | 0x05
+        | 0x09
+        | 0x0b
+        | 0x0d
+        | 0x21
+        | 0x23
+        | 0x25
+        | 0x29
+        | 0x2b
+        | 0x2d
+        | 0x31
+        | 0x33
+        | 0x35
+        | 0x38..=0x3d
+        | 0x50..=0x5f
+        | 0x68
+        | 0x6a
+        | 0x70..=0x7f
+        | 0x84
+        | 0x85
+        | 0x88..=0x8b
+        | 0x8d
+        | 0x90
+        | 0xb8..=0xbf
+        | 0xc3
+        | 0xc6
+        | 0xc7
+        | 0xe8
+        | 0xe9
+        | 0xeb, ..] => true,
+        [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
+        [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
+        [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
+        [15, 0x1f | 0x80..=0x8f | 0xb6 | 0xb7 | 0xbe | 0xbf, ..] => true,
+        _ => false,
+    }
+}
+
+pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
+    if !supported(code) {
+        return false;
+    }
+    let Ok(d) = decode_one_at(code, 0, pc) else {
+        return false;
+    };
+    d.bytes_consumed == code.len()
+        && !d.stmts.is_empty()
+        && d.stmts.iter().all(|s| {
+            matches!(
+                s.op,
+                Op::Constant(_)
+                    | Op::LoadReg(_)
+                    | Op::StoreReg(_)
+                    | Op::BinOp(_)
+                    | Op::Extend(_)
+                    | Op::Truncate(_)
+                    | Op::CmpFlags(_)
+                    | Op::AluFlags(_)
+                    | Op::AluFlagsPreserveCarry(_)
+                    | Op::StoreRflagsFromNzcv(_)
+            )
+        })
+}
+
+fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
+    let mut code = [0; 15];
+    for i in 0..15 {
+        code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
+        match decode_one_at(&code[..=i], 0, m.rip) {
+            Ok(d) if d.bytes_consumed == i + 1 && supported(&code[..=i]) => {
+                if d.stmts.is_empty() && !matches!(code, [0x90, ..] | [15, 0x1f, ..]) {
+                    return Err(Error::Unsupported);
+                }
+                return Ok((code, d));
+            }
+            Err(DecodeError::Truncated) => {}
+            _ => return Err(Error::Unsupported),
+        }
+    }
+    Err(Error::Unsupported)
+}
+
+fn read(m: &mut Machine, addr: u64, size: Size) -> Result<u64> {
+    let c = m.control.cpl;
+    Ok(match size {
+        Size::I8 => m.load::<1>(addr, c)?[0].into(),
+        Size::I16 => u16::from_le_bytes(m.load(addr, c)?).into(),
+        Size::I32 => u32::from_le_bytes(m.load(addr, c)?).into(),
+        Size::I64 => u64::from_le_bytes(m.load(addr, c)?),
+    })
+}
+
+struct Write(u64, u64, Size);
+
+fn interpret(m: &mut Machine, d: &Decoded) -> Result<()> {
+    let mut gpr = m.frame.gpr;
+    let mut arch = m.frame.rflags;
+    let mut temp = arch;
+    let mut pc = m.rip.wrapping_add(d.bytes_consumed as u64);
+    let mut store = None;
+    let mut values = [None; 128];
+    for stmt in &d.stmts {
+        let get = |id: Ref| -> Result<u64> {
+            values
+                .get(id as usize)
+                .copied()
+                .flatten()
+                .ok_or(Error::Unsupported)
+        };
+        let value = match &stmt.op {
+            Op::Constant(x) => x.value & x.size.mask(),
+            Op::LoadReg(x) => gpr[x.reg as usize] & x.size.mask(),
+            Op::StoreReg(x) => {
+                let reg = &mut gpr[x.reg as usize];
+                let keep = if matches!(x.size, Size::I8 | Size::I16) {
+                    *reg & !x.size.mask()
+                } else {
+                    0
+                };
+                *reg = keep | (get(x.value)? & x.size.mask());
+                continue;
+            }
+            Op::BinOp(x) => binary(x.op, get(x.lhs)?, get(x.rhs)?, x.size)?,
+            Op::Truncate(x) => get(x.value)? & x.to_size.mask(),
+            Op::Extend(x) => {
+                let v = get(x.value)?;
+                (if x.is_signed {
+                    signed(v, x.from_size) as u64
+                } else {
+                    v & x.from_size.mask()
+                }) & x.to_size.mask()
+            }
+            Op::LoadMem(x) if store.is_none() => read(m, get(x.addr)?, x.size)?,
+            Op::StoreMem(x) if store.is_none() => {
+                store = Some(Write(get(x.addr)?, get(x.value)?, x.size));
+                continue;
+            }
+            Op::RspAdjust(x) => {
+                gpr[RSP] = gpr[RSP].wrapping_add_signed(x.delta_bytes);
+                continue;
+            }
+            Op::LoadRflags(_) => arch,
+            Op::CmpFlags(x) => {
+                temp = flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size)?;
+                temp
+            }
+            Op::AluFlags(x) => {
+                temp = flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size)?;
+                temp
+            }
+            Op::AluFlagsPreserveCarry(x) => {
+                temp = (flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size)? & !CF) | (arch & CF);
+                temp
+            }
+            Op::StoreRflagsFromNzcv(_) => {
+                arch = (arch & !FLAGS) | (temp & FLAGS);
+                continue;
+            }
+            Op::CondJumpRel(x) => {
+                pc = if condition(x.cc, temp) {
+                    x.target_guest_pc
+                } else {
+                    x.fallthrough_guest_pc
+                };
+                continue;
+            }
+            Op::JumpReg(x) => {
+                pc = get(x.target)?;
+                continue;
+            }
+            Op::JumpRel(x) => {
+                pc = x.target_guest_pc;
+                continue;
+            }
+            Op::CallRel(x) if store.is_none() => {
+                gpr[RSP] = gpr[RSP].wrapping_sub(8);
+                store = Some(Write(gpr[RSP], x.return_guest_pc, Size::I64));
+                pc = x.target_guest_pc;
+                continue;
+            }
+            Op::Return(_) if store.is_none() => {
+                pc = read(m, gpr[RSP], Size::I64)?;
+                gpr[RSP] = gpr[RSP].wrapping_add(8);
+                continue;
+            }
+            _ => return Err(Error::Unsupported),
+        };
+        if let Some(id) = stmt.result {
+            *values.get_mut(id as usize).ok_or(Error::Unsupported)? = Some(value);
+        }
+    }
+    canonical(pc)?;
+    if let Some(Write(addr, v, size)) = store {
+        m.store(
+            addr,
+            &v.to_le_bytes()[..size.bit_width() as usize / 8],
+            m.control.cpl,
+        )?;
+    }
+    m.frame.gpr = gpr;
+    m.frame.rflags = arch & !(1 << 16);
+    m.frame.cf = arch & 1;
+    m.rip = pc;
+    m.control.after_ordinary();
+    Ok(())
+}
+
+pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
+    let (code, d) = fetch(m)?;
+    let bytes = &code[..d.bytes_consumed];
+    if jit_safe(bytes, m.rip) && !m.reference() {
+        super::cpu::execute(m, t, bytes)?;
+        Ok(Step::Translated)
+    } else {
+        interpret(m, &d)?;
+        Ok(Step::System)
+    }
+}
+
+pub(super) fn shift(m: &mut Machine, reg: usize, kind: u8, count: u8) -> Result<()> {
+    let count = count & 63;
+    if count == 0 {
+        return Ok(());
+    }
+    let a = m.frame.gpr[reg];
+    let (r, carry, of) = match kind {
+        4 => (a << count, a >> (64 - count), ((a >> 63) ^ (a >> 62)) & 1),
+        5 => (a >> count, a >> (count - 1), a >> 63),
+        7 => (((a as i64) >> count) as u64, a >> (count - 1), 0),
+        _ => return Err(Error::Unsupported),
+    };
+    m.frame.gpr[reg] = r;
+    m.frame.cf = carry & 1;
+    m.frame.rflags = (m.frame.rflags & !FLAGS)
+        | status(r, Size::I64)
+        | m.frame.cf
+        | if count == 1 { of << 11 } else { 0 };
+    Ok(())
+}
+
+// Retire a string instruction element by element. A fault leaves RSI, RDI
+// and RCX pointing at the first uncommitted element for the retry.
+pub(super) fn repeat(m: &mut Machine) -> Result<()> {
+    use prisma_runtime::executor::gpr::{RCX, RDI, RSI};
+    let second = m.fetch::<1>(m.rip.wrapping_add(1))?[0];
+    let (op, len, size) = match second {
+        0xa4 | 0xaa => (second, 2, Size::I8),
+        0xa5 | 0xab => (second, 2, Size::I32),
+        0x48 | 0x66 => {
+            let op = m.fetch::<1>(m.rip.wrapping_add(2))?[0];
+            if !matches!(op, 0xa5 | 0xab) {
+                return Err(Error::Unsupported);
+            }
+            (op, 3, if second == 0x48 { Size::I64 } else { Size::I16 })
+        }
+        _ => return Err(Error::Unsupported),
+    };
+    let width = size.bit_width() as usize / 8;
+    let delta = if m.frame.rflags & 1024 != 0 {
+        -(width as i64)
+    } else {
+        width as i64
+    };
+    let copy = op == 0xa4 || op == 0xa5;
+    if m.frame.gpr[RCX] > 4_194_304 {
+        return Err(Error::Limit);
+    }
+    while m.frame.gpr[RCX] != 0 {
+        let source = m.frame.gpr[RSI];
+        let dest = m.frame.gpr[RDI];
+        let value = if copy {
+            read(m, source, size)?
+        } else {
+            m.frame.gpr[0]
+        };
+        m.store(dest, &value.to_le_bytes()[..width], m.control.cpl)?;
+        if copy {
+            m.frame.gpr[RSI] = source.wrapping_add_signed(delta);
+        }
+        m.frame.gpr[RDI] = dest.wrapping_add_signed(delta);
+        m.frame.gpr[RCX] -= 1;
+    }
+    m.rip = m.rip.wrapping_add(len);
+    m.control.after_ordinary();
+    m.frame.rflags &= !(1 << 16);
+    Ok(())
+}
+pub(super) fn setcc(m: &mut Machine, cc: u8, mr: u8) {
+    let f = m.frame.rflags;
+    let positive = match (cc >> 1) & 7 {
+        0 => f & OF != 0,
+        1 => f & CF != 0,
+        2 => f & ZF != 0,
+        3 => f & (CF | ZF) != 0,
+        4 => f & SF != 0,
+        5 => f & PF != 0,
+        6 => condition(C::Slt, f),
+        _ => condition(C::Sle, f),
+    };
+    let bit = u64::from(positive ^ (cc & 1 != 0));
+    let shift = if mr & 4 != 0 { 8 } else { 0 };
+    let target = &mut m.frame.gpr[usize::from(mr & 3)];
+    *target = (*target & !(255 << shift)) | (bit << shift);
+}
+pub(super) fn shift32(m: &mut Machine, reg: usize, kind: u8, count: u8) -> Result<()> {
+    let count = count & 31;
+    let a = m.frame.gpr[reg] as u32;
+    if count == 0 {
+        m.frame.gpr[reg] = a.into();
+        return Ok(());
+    }
+    let (r, carry, of) = match kind {
+        4 => (a << count, a >> (32 - count), ((a >> 31) ^ (a >> 30)) & 1),
+        5 => (a >> count, a >> (count - 1), a >> 31),
+        7 => (((a as i32) >> count) as u32, a >> (count - 1), 0),
+        _ => return Err(Error::Unsupported),
+    };
+    m.frame.gpr[reg] = r.into();
+    m.frame.cf = u64::from(carry & 1);
+    m.frame.rflags = (m.frame.rflags & !FLAGS)
+        | status(r.into(), Size::I32)
+        | m.frame.cf
+        | if count == 1 { u64::from(of) << 11 } else { 0 };
+    Ok(())
+}

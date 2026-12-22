@@ -41,7 +41,7 @@ impl Cache {
         }
         // Release the evicted mapping even if translation or installation fails.
         *slot = None;
-        if super::cpu::jit_len(bytes) != Some(bytes.len())
+        if (super::cpu::jit_len(bytes) != Some(bytes.len()) && !super::scalar::jit_safe(bytes, pc))
             || (mode != Mode::Long64 && !matches!(bytes.first(), Some(0xb8..=0xba)))
         {
             return Err(Error::Unsupported);

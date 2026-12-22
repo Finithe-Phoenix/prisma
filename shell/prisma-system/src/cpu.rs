@@ -28,6 +28,45 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     let len = match code {
+        [0x9d, ..] if long => {
+            m.privileged()?;
+            let f = u64::from_le_bytes(m.load(rsp, 0)?);
+            const WRITABLE: u64 = 0x247fd5;
+            m.frame.rflags = (m.frame.rflags & !WRITABLE) | (f & WRITABLE) | 2;
+            m.frame.cf = m.frame.rflags & 1;
+            m.frame.gpr[RSP] = rsp.wrapping_add(8);
+            1
+        }
+        [0xc1, mr @ 0xe0..=0xff, n, ..] if long => {
+            super::scalar::shift32(m, usize::from(mr & 7), (mr >> 3) & 7, *n)?;
+            3
+        }
+        [15, cc @ 0x90..=0x9f, mr @ 0xc0..=0xc7, ..] if long => {
+            super::scalar::setcc(m, *cc, *mr);
+            3
+        }
+        [0xf3, ..] if long => return super::scalar::repeat(m),
+        [0xfc | 0xfd, ..] if long => {
+            m.frame.rflags = (m.frame.rflags & !(1 << 10)) | (u64::from(code[0] & 1) << 10);
+            1
+        }
+        [0x8e, mr @ 0xc0..=0xef, ..] if long => {
+            let sel = m.frame.gpr[usize::from(mr & 7)] as u16;
+            m.load_null_segment((mr >> 3) & 7, sel)?;
+            m.rip = pc.wrapping_add(2);
+            m.frame.rflags &= !(1 << 16);
+            return Ok(());
+        }
+        [0x48, 0xcb, ..] if long => return m.far_return(),
+        [15, 1, mr @ (0x10 | 0x18), ..] if long => {
+            m.load_table(m.frame.gpr[0], *mr == 0x18)?;
+            3
+        }
+        [0x48, 0xc1, mr @ 0xe0..=0xff, n, ..] if long => {
+            let reg = usize::from(mr & 7);
+            super::scalar::shift(m, reg, (mr >> 3) & 7, *n)?;
+            4
+        }
         [op @ (0xe2 | 0xeb), rel, ..] => {
             let next = pc.wrapping_add(2);
             let count = m.frame.gpr[1].wrapping_sub(1);
@@ -124,9 +163,10 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
-            [15, 0 | 1 | 0x20 | 0x22, ..] => 3,
+            [15, 0 | 1 | 0x20 | 0x22 | 0x90..=0x9f, ..] => 3,
             [15 | 0xe2 | 0xeb, ..] => 2,
-            [0x83, ..] => 3,
+            [0x83 | 0xc1, ..] => 3,
+            [0x8e, ..] => 2,
             [0xb8..=0xba, ..] => 5,
             [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
             _ => 1,
@@ -146,7 +186,7 @@ pub(super) fn jit_len(code: &[u8]) -> Option<usize> {
     }
 }
 
-fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]) -> Result<()> {
+pub(super) fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]) -> Result<()> {
     m.cache.run(
         translator,
         m.rip,
@@ -213,10 +253,18 @@ impl Machine {
             return Ok(Step::System);
         }
         if let Some(len) = jit_len(&code) {
+            if self.reference() {
+                return super::scalar::step(self, translator);
+            }
             execute(self, translator, &code[..len])?;
             return Ok(Step::Translated);
         }
-        system(self, &code)?;
+        match system(self, &code) {
+            Err(Error::Control(Fault::Unsupported)) => {
+                return super::scalar::step(self, translator)
+            }
+            result => result?,
+        }
         Ok(if code.starts_with(&[0x48, 0xcf]) {
             Step::Returned
         } else {

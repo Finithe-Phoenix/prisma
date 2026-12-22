@@ -14,6 +14,7 @@ const TF: u64 = 1 << 8;
 pub(super) enum Error {
     Address,
     Shutdown,
+    Image,
     PageFault(u32),
     Limit,
     Descriptor,
@@ -121,6 +122,12 @@ pub(super) struct Machine {
     pub(super) rip: u64,
     pub(super) cs: u16,
     pub(super) ss: u16,
+    pub(super) ds: u16,
+    pub(super) es: u16,
+    pub(super) fs: u16,
+    pub(super) gs: u16,
+    #[cfg(test)]
+    pub(super) interpret_only: bool,
     pub(super) msrs: super::fast::Registers,
     gdtr: Table,
     idtr: Table,
@@ -128,6 +135,18 @@ pub(super) struct Machine {
 }
 
 impl Machine {
+    pub(super) fn try_new(size: usize) -> Result<Self> {
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;
+        bytes.resize(size, 0);
+        Ok(Self {
+            ram: Ram(bytes.into_boxed_slice()),
+            cs: 8,
+            ss: 16,
+            ..Self::default()
+        })
+    }
+
     pub(super) fn new(size: usize) -> Self {
         Self {
             ram: Ram::new(size),
@@ -137,6 +156,56 @@ impl Machine {
         }
     }
 
+    pub(super) fn reference(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.interpret_only
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn load_null_segment(&mut self, which: u8, selector: u16) -> Result<()> {
+        if selector != 0 {
+            return Err(Error::Unsupported);
+        }
+        match which {
+            0 => self.es = 0,
+            2 if self.control.cpl == 0 => self.ss = 0,
+            2 => return Err(Error::Privilege),
+            3 => self.ds = 0,
+            4 => {
+                self.fs = 0;
+                self.frame.fs_base = 0;
+            }
+            5 => {
+                self.gs = 0;
+                self.frame.gs_base = 0;
+            }
+            _ => return Err(Error::Unsupported),
+        }
+        self.control.after_segment(which == 2);
+        Ok(())
+    }
+
+    // Same-privilege RETFQ only. Commit both stack slots after validation.
+    pub(super) fn far_return(&mut self) -> Result<()> {
+        let rsp = self.frame.gpr[RSP];
+        let raw = u128::from_le_bytes(self.load(rsp, self.control.cpl)?);
+        let target = canonical(raw as u64)?;
+        let cs = (raw >> 64) as u16;
+        if (cs & 3) as u8 != self.control.cpl || self.segment(cs, true)? != self.control.cpl {
+            return Err(Error::Privilege);
+        }
+        self.frame.gpr[RSP] = rsp.wrapping_add(16);
+        self.cs = cs;
+        self.rip = target;
+        self.frame.rflags &= !RF;
+        self.control.after_ordinary();
+        Ok(())
+    }
     pub(super) fn privileged(&self) -> Result<()> {
         if self.control.cpl == 0 {
             Ok(())

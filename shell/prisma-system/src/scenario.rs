@@ -449,3 +449,7 @@ pub(super) fn rewrite() -> Result<(u64, u64)> {
     }
     Err(Error::Execution)
 }
+
+#[cfg(test)]
+#[path = "scalar_tests.rs"]
+mod scalar_tests;

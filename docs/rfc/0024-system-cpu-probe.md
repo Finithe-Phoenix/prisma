@@ -153,4 +153,52 @@ La cobertura de cada familia es parcial. Faltan modo real y paginación
 heredada, excepciones de 32 bits, más formas de operandos y descriptores,
 invalidación de bloques enlazados y validación general del ISA.
 El vector 32 se inyecta de forma determinista. Faltan reloj, APIC y una
-consola del kernel. Mantener cerrada la entrada de código externo.
+consola del kernel. Rechazar cualquier imagen distinta de la fijada para el ensayo de laboratorio.
+
+## Entrada directa de laboratorio del kernel amd64
+
+Desde 0.15 hay dos pruebas independientes. CPU x86-64 conserva las cinco
+imágenes cerradas. Kernel amd64 aparece cuando existe el archivo privado
+`no_backup/parrot-7.5-amd64.vmlinuz`. No hay importador genérico ni rutas
+elegibles por intent. El APK excluye el kernel y la ISO.
+
+La entrada acepta solo la longitud y la huella del vmlinuz extraído de la
+ISO de referencia. Se calcula SHA-256 sobre los mismos bytes que recibe
+el cargador antes de interpretar la cabecera o reservar la RAM. Este control
+acota el ensayo a una versión conocida. No establece procedencia por sí
+solo. La validación previa del medio figura en el [registro del dispositivo](../HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
+
+### Dependencias internas
+
+Reutilizar `prisma-cache` para su función SHA-256 evita otro proveedor.
+`prisma-ir` y `prisma-decoder`, antes dependencias de pruebas del módulo,
+ahora son directas para interpretar los operandos con la MMU de sistema
+y distinguir los bloques que admite el backend ARM64. Los tres módulos
+ya se resolvían en el workspace. No se incorpora ningún emulador externo.
+
+### Contrato
+
+[linux.rs](../../shell/prisma-system/src/linux.rs) prepara una vCPU y
+96 MiB de memoria privada siguiendo el [protocolo de entrada Linux x86-64](https://docs.kernel.org/arch/x86/boot.html).
+Valida tamaño, cabecera, versión, alineación, relocación y rango de
+inicialización. La carga usa la base preferida del kernel. La GDT define
+CS 0x10 y datos 0x18. RSI apunta a la página de parámetros en 0x10000.
+Los argumentos, el mapa E820 y la memoria de inicialización cuentan con
+traducción identidad. Se entra en modo largo con interrupciones deshabilitadas
+en la base más 0x200. No intervienen firmware, initramfs o disco.
+
+[scalar.rs](../../shell/prisma-system/src/scalar.rs) interpreta operaciones
+escalares del IR y efectúa accesos por la MMU. Difiere la publicación de
+registros y banderas hasta completar la escritura del operando. MOVS y STOS
+avanzan por elemento para poder reanudar una operación parcial. Los bloques
+que pasan al traductor se limitan a instrucciones de registro y operaciones
+de IR autorizadas. Los accesos de memoria nunca usan la dirección lineal del
+invitado como dirección del proceso Android. El código de prueba del host
+permite ejecutar también esos bloques en el intérprete. La selección del
+intérprete de referencia solo existe con cfg(test).
+
+La huella de recorrido combina RIP y los 16 registros generales tras cada
+instrucción. Permite contrastar dos recorridos del mismo motor. No acredita
+toda la memoria, las banderas, la semántica de cada instrucción ni el
+arranque del sistema. El informe muestra el último RIP completado, el de
+detención y la causa. No avanzar el RIP al encontrar un opcode desconocido.

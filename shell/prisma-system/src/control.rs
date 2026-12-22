@@ -79,6 +79,9 @@ impl Control {
             ..Self::default()
         }
     }
+    pub(super) fn after_segment(&mut self, ss: bool) {
+        self.shadow = ss;
+    }
     pub(super) fn after_ordinary(&mut self) {
         self.shadow = false;
     }

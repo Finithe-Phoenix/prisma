@@ -114,6 +114,11 @@ public final class LinuxActivity extends Activity {
         ui.space(head,14);
         ui.stretch(ui.label(head,"Linux",18,Studio.MUTED,false));
         Button probe=ui.button(head,"CPU x86-64",false,()->{});
+        if(KernelProbe.available(this)){
+            ui.space(head,8);
+            Button kernel=ui.button(head,"Kernel amd64",false,()->{});
+            kernel.setOnClickListener(v->KernelProbe.start(this,kernel));
+        }
         probe.setOnClickListener(v->CpuProbe.start(this,probe));
         ui.space(head,12);
         state=ui.label(head,"Preparando",14,Studio.MINT,true);
