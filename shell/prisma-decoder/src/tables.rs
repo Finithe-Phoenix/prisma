@@ -251,7 +251,7 @@ pub enum TwoByteOpcode {
     MovXmmToGpr,
     /// MOVQ xmm/m64, xmm (66 0F D6 /r).
     MovqStore,
-    /// MOVLPD xmm, m64 (66 0F 12 /r).
+    /// MOVLPD, MOVLPS or MOVHLPS (0F 12 /r).
     MovLowPd,
     /// MOVHPS, MOVHPD or MOVLHPS (0F 16 /r).
     MovHigh,

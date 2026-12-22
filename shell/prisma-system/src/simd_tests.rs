@@ -507,6 +507,38 @@ fn busybox_moves_and_interleaves_low_dwords_before_a_narrow_store() {
 }
 
 #[test]
+fn movhlps_loader_bytes_preserve_high_lane_flags_and_extended_source() {
+    let mut t = Translator::for_dispatch();
+    for (code, dst, src) in [
+        (&[15, 0x12, 0xf3][..], 6, 3),
+        (&[0x4d, 15, 0x12, 0xf3], 14, 11),
+        (&[15, 0x12, 0xf6], 6, 6),
+    ] {
+        for reference in [true, !cfg!(target_arch = "aarch64")] {
+            let mut m = guest(code);
+            m.interpret_only = reference;
+            m.frame.set_xmm(src, [0x33; 16]);
+            let a = std::array::from_fn(|i| i as u8);
+            m.frame.set_xmm(dst, a);
+            let b = m.frame.xmm(src).unwrap();
+            let mut expected = a;
+            expected[..8].copy_from_slice(&b[8..]);
+            m.frame.rflags = 0x47;
+            m.frame.cf = 1;
+            m.step(&mut t).unwrap();
+            assert_eq!(m.frame.xmm(dst), Some(expected));
+            if src != dst {
+                assert_eq!(m.frame.xmm(src), Some(b));
+            }
+            assert_eq!(
+                (m.frame.rflags, m.frame.cf, m.rip),
+                (0x47, 1, ENTRY + code.len() as u64)
+            );
+        }
+    }
+}
+
+#[test]
 fn xmm_half_moves_and_logic_keep_width_and_read_both_operands_before_commit() {
     let mut t = Translator::for_dispatch();
     let a = 0x1234_5678_90ab_cdef_1234_5678_90ab_cdefu128;
@@ -518,6 +550,8 @@ fn xmm_half_moves_and_logic_keep_width_and_read_both_operands_before_commit() {
         (&[0x66, 15, 0xd6, 0xc8], b & mask),
         (&[0xf3, 15, 0x7e, 0xc1], b & mask),
         (&[0xf3, 15, 0x7e, 0xc0], a & mask),
+        (&[15, 0x12, 0xc1], (a & !mask) | (b >> 64)),
+        (&[15, 0x12, 0xc0], (a & !mask) | (a >> 64)),
         (&[15, 0x16, 0xc1], (a & mask) | (b << 64)),
         (&[15, 0x16, 0xc0], (a & mask) | (a << 64)),
     ] {
@@ -555,6 +589,7 @@ fn xmm_scalar_memory_checks_exact_width_and_retries_without_partial_stores() {
         (&[0x66, 0x48, 15, 0x6e, 0], 8, false),
         (&[0x66, 0x48, 15, 0x7e, 0], 8, true),
         (&[0xf3, 15, 0x7e, 0], 8, false),
+        (&[15, 0x12, 0], 8, false),
         (&[15, 0x16, 0], 8, false),
         (&[0x66, 15, 0x12, 0], 8, false),
         (&[0x66, 15, 0x16, 0], 8, false),
@@ -586,7 +621,7 @@ fn xmm_scalar_memory_checks_exact_width_and_retries_without_partial_stores() {
             );
         } else {
             let mut expected = [0; 16];
-            if code == [0x66, 15, 0x12, 0] {
+            if code == [0x66, 15, 0x12, 0] || code == [15, 0x12, 0] {
                 expected[..8].fill(0x55);
                 expected[8..].fill(0x11);
             } else if code[0] == 15 || code == [0x66, 15, 0x16, 0] {

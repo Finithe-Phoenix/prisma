@@ -1152,14 +1152,11 @@ fn decode_two_byte(
         tables::TwoByteOpcode::MovXmmToGpr if prefixes.rep == Some(0xf3) => {
             decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::MovLowPd | tables::TwoByteOpcode::MovHigh
-            if prefixes.operand_override =>
-        {
-            decode_mov_pd_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
-        }
-        tables::TwoByteOpcode::MovLowPd => Err(crate::DecodeError::UnsupportedOpcode(op2)),
-        tables::TwoByteOpcode::MovHigh => {
+        tables::TwoByteOpcode::MovHigh if !prefixes.operand_override => {
             decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
+        tables::TwoByteOpcode::MovLowPd | tables::TwoByteOpcode::MovHigh => {
+            decode_mov_lane_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::MovXmmToGpr => {
             decode_mov_xmm_to_gpr(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
@@ -2303,8 +2300,8 @@ fn decode_mov_xmm_to_gpr(
     Ok(1 + used)
 }
 
-// Both PD forms read exactly eight bytes and keep the other destination lane.
-fn decode_mov_pd_half(
+// MOVLPS, MOVLPD and MOVHPD read one qword. MOVHLPS selects a register lane.
+fn decode_mov_lane_half(
     prefixes: &PrefixSet,
     opcode: u8,
     bytes: &[u8],
@@ -2320,14 +2317,44 @@ fn decode_mov_pd_half(
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
     let (mr, _) = modrm::parse_modrm(bytes, cursor + 1)?;
+    let xmm_index = map_xmm_index(mr.reg, &prefixes.rex, true);
     if mr.mod_ == 3 {
-        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+        if prefixes.operand_override || opcode != 0x12 {
+            return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+        }
+        // UNPCKHPD with reversed operands keeps the old high destination lane.
+        let lhs = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(lhs),
+            Op::LoadVecReg(LoadVecReg {
+                xmm_index: map_xmm_index(mr.rm, &prefixes.rex, false),
+            }),
+        ));
+        let rhs = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(rhs),
+            Op::LoadVecReg(LoadVecReg { xmm_index }),
+        ));
+        let value = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(value),
+            Op::VecUnpack(VecUnpack {
+                lhs,
+                rhs,
+                is_high: true,
+                lane: VecLane::D2,
+            }),
+        ));
+        stmts.push(Stmt::new(
+            None,
+            Op::StoreVecReg(StoreVecReg { xmm_index, value }),
+        ));
+        return Ok(2);
     }
     let used = bytes_for_modrm(&mr, bytes, cursor + 1)?;
     let next = opcode_guest_pc.wrapping_add(2 + used as u64);
     let (addr, len) = emit_addr_with_size_at(mr, prefixes, bytes, cursor + 1, next, stmts)?;
     debug_assert_eq!(len, used);
-    let xmm_index = map_xmm_index(mr.reg, &prefixes.rex, true);
     let value = alloc_ref(stmts);
     stmts.push(Stmt::new(
         Some(value),
@@ -13718,6 +13745,39 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn movhlps_selects_source_high_then_destination_high_and_rejects_wrong_prefixes() {
+        let d = decode_one(&[15, 0x12, 0xf3], 0).unwrap();
+        assert_eq!(d.bytes_consumed, 3);
+        assert!(matches!(
+            d.stmts[0].op,
+            Op::LoadVecReg(LoadVecReg { xmm_index: 3 })
+        ));
+        assert!(matches!(
+            d.stmts[1].op,
+            Op::LoadVecReg(LoadVecReg { xmm_index: 6 })
+        ));
+        assert!(
+            matches!(d.stmts[2].op,Op::VecUnpack(VecUnpack{lhs,rhs,is_high:true,lane:VecLane::D2}) if Some(lhs)==d.stmts[0].result && Some(rhs)==d.stmts[1].result)
+        );
+        assert!(matches!(
+            d.stmts[3].op,
+            Op::StoreVecReg(StoreVecReg { xmm_index: 6, .. })
+        ));
+        for p in [0x66, 0xf0, 0xf2, 0xf3] {
+            assert!(decode_one(&[p, 15, 0x12, 0xf3], 0).is_err());
+        }
+        assert!(decode_one(&[15, 0x12], 0).is_err());
+        let mem = decode_one(&[15, 0x12, 0], 0).unwrap();
+        assert!(mem.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::LoadMem(LoadMem {
+                size: OpSize::I64,
+                ..
+            })
+        )));
     }
 
     #[test]
