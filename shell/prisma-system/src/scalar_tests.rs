@@ -5672,3 +5672,51 @@ fn scalar_table_lookup_with_shifts_and_partial_stores() {
         eprintln!("scalar table {} ns", start.elapsed().as_nanos());
     }
 }
+
+#[test]
+fn addr32_lea_wraps_without_memory_or_flag_changes() {
+    let mut t = Translator::for_dispatch();
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        let mut m = raw(&[]);
+        m.interpret_only = scalar;
+        m.control.cpl = 3;
+        m.frame.gpr[1] = 0xffff_1234_0000_0000;
+        m.frame.gpr[8] = 0x1234_0000_ffff_ffff;
+        m.frame.gpr[9] = 0xffff_fffe_4000_0001;
+        for (code, want) in [
+            (&[0x67, 0x8d, 0x51, 0xff][..], 0xffff_ffff),
+            (&[0x67, 0x8d, 0x51, 0x01], 1),
+            (&[0x67, 0x48, 0x8d, 0x51, 0xff], 0xffff_ffff),
+            (&[0x67, 0x4b, 0x8d, 0x54, 0x88, 1], 4),
+            (&[0x67, 0x48, 0x8d, 0x15, 0xf0, 0xff, 0xff, 0xff], ENTRY - 8),
+            (
+                &[0x67, 0x48, 0x8d, 0x14, 0x25, 0xff, 0xff, 0xff, 0xff],
+                0xffff_ffff,
+            ),
+        ] {
+            m.ram.write(ENTRY, code).unwrap();
+            for _ in 0..2 {
+                m.rip = ENTRY;
+                m.frame.gpr[2] = u64::MAX;
+                m.frame.rflags = 0xad7;
+                m.frame.cf = 1;
+                let step = m.step(&mut t).unwrap();
+                assert_eq!(
+                    step,
+                    if scalar {
+                        Step::System
+                    } else {
+                        Step::Translated
+                    }
+                );
+                assert_eq!(
+                    (m.frame.gpr[2], m.rip, m.frame.rflags, m.frame.cf),
+                    (want, ENTRY + code.len() as u64, 0xad7, 1)
+                );
+            }
+        }
+    }
+}

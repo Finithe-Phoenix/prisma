@@ -5261,7 +5261,6 @@ fn decode_lea(
         || prefixes.lock
         || prefixes.segment.is_some()
         || prefixes.operand_override
-        || prefixes.addr_override
     {
         return Err(crate::DecodeError::UnsupportedOpcode(0x8D));
     }
@@ -5282,6 +5281,14 @@ fn decode_lea(
     let (addr, actual_used) =
         emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
     debug_assert_eq!(actual_used, used);
+    // Address arithmetic wraps at 32 bits even with a 64-bit destination.
+    // The 32-bit StoreReg already zero-extends.
+    let addr = if prefixes.addr_override && prefixes.rex.w {
+        let mask = emit_addr_const(stmts, u64::from(u32::MAX));
+        emit_addr_binop(stmts, BinOpKind::And, addr, mask)
+    } else {
+        addr
+    };
     stmts.push(Stmt::new(
         None,
         Op::StoreReg(StoreReg {
@@ -13947,6 +13954,32 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn addr32_lea_counts_prefixes_and_never_loads_memory() {
+        let code = [0x67, 0x48, 0x8d, 0x15, 0xf0, 0xff, 0xff, 0xff];
+        for end in 0..code.len() {
+            assert_eq!(
+                decode_one(&code[..end], 0),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let d = decode_one_at(&code, 0, 0x1_0000_0004).unwrap();
+        assert_eq!(d.bytes_consumed, 8);
+        assert!(matches!(&d.stmts[0].op,Op::Constant(c) if c.value==0xffff_fffc));
+        assert!(matches!(&d.stmts[2].op,Op::BinOp(op) if op.op==BinOpKind::And));
+        assert!(!d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op, Op::LoadMem(_) | Op::StoreMem(_))));
+        for bad in [
+            &[0x67, 0x8d, 0xd1][..],
+            &[0xf0, 0x67, 0x8d, 0x11],
+            &[0x67, 0x66, 0x8d, 0x11],
+        ] {
+            assert!(decode_one(bad, 0).is_err());
+        }
     }
 
     #[test]

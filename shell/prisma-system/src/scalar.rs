@@ -220,7 +220,11 @@ fn supported(code: &[u8]) -> bool {
     if padding(code)
         || matches!(
             code,
-            [0x67, 0xe8, _, _, _, _] | [0x2e, 0xe8 | 0xe9, _, _, _, _] | [0x2e, 0xeb, _]
+            [0x67, 0xe8, _, _, _, _]
+                | [0x2e, 0xe8 | 0xe9, _, _, _, _]
+                | [0x2e, 0xeb, _]
+                | [0x67, 0x8d, 0..=0xbf, ..]
+                | [0x67, 0x40..=0x4f, 0x8d, 0..=0xbf, ..]
         )
     {
         return true;
