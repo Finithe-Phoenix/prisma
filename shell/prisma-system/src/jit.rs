@@ -12,7 +12,9 @@ struct Block {
     native: InstalledBlock,
 }
 
-const SETS: usize = 128;
+// Large early-kernel loops were reinstalling W^X mappings on most visits.
+// Keep at most 4096 translations per vCPU, populated only on demand.
+const SETS: usize = 1024;
 const WAYS: usize = 4;
 
 // Each set keeps its most recently used entry first. Allocate lazily so
@@ -142,6 +144,23 @@ mod tests {
         assert!(miss.is_none());
         *miss = Some(4);
         assert_eq!(slots.0[0], [Some(4), Some(0), Some(3), Some(2)]);
+    }
+
+    #[test]
+    fn revisiting_a_large_register_loop_does_not_reinstall_native_pages() {
+        let mut c = Cache::default();
+        let mut t = Translator::for_dispatch();
+        let op = [0x48, 0x31, 0xda];
+        for _ in 0..2 {
+            for i in 0..1024 {
+                c.get(&mut t, 0x2000 + 3 * i, Mode::Long64, &op).unwrap();
+            }
+        }
+        assert_eq!((c.hits, c.changes), (1024, 0));
+        c.clear();
+        assert!(c.slots.0.is_empty());
+        c.get(&mut t, 0x2000, Mode::Long64, &op).unwrap();
+        assert_eq!((c.hits, c.changes), (0, 0));
     }
 
     #[test]

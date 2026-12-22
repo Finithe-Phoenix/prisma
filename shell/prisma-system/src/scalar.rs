@@ -596,7 +596,7 @@ struct Cached {
 
 #[derive(Default)]
 pub(super) struct DecodeCache {
-    slots: super::jit::Slots<std::rc::Rc<Cached>, 512>,
+    slots: super::jit::Slots<std::rc::Rc<Cached>, 2048>,
     pub(super) hits: u64,
 }
 

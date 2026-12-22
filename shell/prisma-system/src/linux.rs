@@ -589,6 +589,10 @@ fn trace(
                     (0xffff_ffff_8171_574e, 0xdbe4_fefb_4980_e8bd)
                 ),
                 1_062_864_059 => assert_eq!(m.rip, 0xffff_ffff_8171_5751),
+                1_124_106_328 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8217_2007, 0x1f54_002d_c154_17ee)
+                ),
                 _ => {}
             }
         }
@@ -753,7 +757,14 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_062_864_059), "{r:?}");
+            assert!(r.steps >= limit.min(1_124_106_328), "{r:?}");
+        }
+        if limit >= 1_124_106_328 {
+            assert!(r.serial.contains("SLUB: HWalign=32"));
+            assert!(r
+                .serial
+                .contains("Kernel/User page tables isolation: enabled"));
+            assert!(r.serial.contains("Poking KASLR using i8254"));
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
