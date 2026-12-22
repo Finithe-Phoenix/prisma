@@ -167,14 +167,48 @@ fn frozen(tx: &[u8]) -> bool {
         == Some(b"Freezing execution.")
 }
 
-fn completed(serial: &str, reason: Error) -> bool {
-    if reason != Error::Control(Fault::Halted) {
-        return false;
+#[derive(Debug, PartialEq, Eq)]
+enum Shutdown {
+    PowerDown,
+    Halt,
+    HaltWithoutPowerOff,
+}
+
+fn completed(serial: &str, reason: Error, dropped: usize) -> Option<Shutdown> {
+    if reason != Error::Control(Fault::Halted) || dropped != 0 {
+        return None;
     }
-    let mut lines = serial.lines().map(str::trim);
-    lines.any(|l| l == "PRISMA_SYSTEMD_RUNNING")
-        && lines.any(|l| l == "PRISMA_SERVICE_STOPPED")
-        && lines.any(|l| l.contains("reboot: Power down") || l.contains("reboot: System halted"))
+    let mut lines = serial.lines().map(str::trim).filter(|s| !s.is_empty());
+    for marker in [
+        "PRISMA_SYSTEMD_RUNNING",
+        "PRISMA_SERVICE_STOPPED",
+        "All filesystems unmounted.",
+        "Syncing filesystems and block devices.",
+        "Powering off.",
+    ] {
+        if !lines.any(|s| s == marker) {
+            return None;
+        }
+    }
+    // A machine with no power controller can only halt after the final sync.
+    let last = lines.next_back()?;
+    let message = if let Some(stamped) = last.strip_prefix('[') {
+        let (time, text) = stamped.split_once("] ")?;
+        if !time.trim().bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        text
+    } else {
+        last
+    };
+    match message {
+        "reboot: Power down" => Some(Shutdown::PowerDown),
+        "reboot: System halted" => Some(Shutdown::Halt),
+        "reboot: Power off not available: System halted instead" => {
+            Some(Shutdown::HaltWithoutPowerOff)
+        }
+        _ => None,
+    }
 }
 
 /// Only the lab binaries named in the built-in manifest can enter this machine.
@@ -192,9 +226,9 @@ pub fn run(dir: &Path) -> io::Result<()> {
             "systemd froze during guest initialization",
         ));
     }
-    if r.dropped != 0 || !completed(&r.serial, r.reason) {
-        return Err(io::Error::other("systemd boot or shutdown incomplete"));
-    }
+    let shutdown = completed(&r.serial, r.reason, r.dropped)
+        .ok_or_else(|| io::Error::other("systemd boot or shutdown incomplete"))?;
+    println!("systemd shutdown={shutdown:?} dropped={}", r.dropped);
     Ok(())
 }
 
@@ -206,7 +240,7 @@ mod tests {
     fn freeze_ends_the_lab_early_without_certifying_shutdown() {
         let msg = "Failed to allocate manager object.\r\n\r\nFreezing execution.\r\n\r\n";
         assert!(frozen(msg.as_bytes()));
-        assert!(!completed(msg, Error::Cancelled));
+        assert_eq!(completed(msg, Error::Cancelled, 0), None);
         for partial in [
             "",
             "Freezing execution",
@@ -220,28 +254,55 @@ mod tests {
     #[test]
     fn guest_services_must_start_and_stop_in_order_before_kernel_halt() {
         let halt = Error::Control(Fault::Halted);
-        let ok="PRISMA_SYSTEMD_RUNNING\r\nPRISMA_SERVICE_STOPPED\r\n[  32.0] reboot: System halted\r\n";
-        assert!(completed(ok, halt));
-        assert!(completed(&ok.replace("System halted", "Power down"), halt));
+        let ok = concat!(
+            "PRISMA_SYSTEMD_RUNNING\r\nPRISMA_SERVICE_STOPPED\r\n",
+            "All filesystems unmounted.\r\nSyncing filesystems and block devices.\r\n",
+            "Powering off.\r\n[   26.606552] reboot: System halted\r\n"
+        );
+        assert_eq!(completed(ok, halt, 0), Some(Shutdown::Halt));
+        assert_eq!(
+            completed(&ok.replace("System halted", "Power down"), halt, 0),
+            Some(Shutdown::PowerDown)
+        );
+        let fallback = ok.replace(
+            "System halted",
+            "Power off not available: System halted instead",
+        );
+        assert_eq!(
+            completed(&fallback, halt, 0),
+            Some(Shutdown::HaltWithoutPowerOff)
+        );
+        assert_eq!(completed(&fallback, halt, 1), None);
+        for bad in [
+            fallback.replace(" instead", ""),
+            fallback.replace("reboot:", "error: reboot:"),
+            fallback.replace("26.606552", "guest"),
+            format!("{fallback}kernel panic\n"),
+            fallback.replace(
+                "PRISMA_SYSTEMD_RUNNING\r\nPRISMA_SERVICE_STOPPED",
+                "PRISMA_SERVICE_STOPPED\r\nPRISMA_SYSTEMD_RUNNING",
+            ),
+        ] {
+            assert_eq!(completed(&bad, halt, 0), None);
+        }
         for reason in [
             Error::Limit,
             Error::GuestPanic,
             Error::Cancelled,
             Error::Shutdown,
         ] {
-            assert!(!completed(ok, reason));
+            assert_eq!(completed(ok, reason, 0), None);
         }
         for missing in [
             "PRISMA_SYSTEMD_RUNNING",
             "PRISMA_SERVICE_STOPPED",
+            "All filesystems unmounted.",
+            "Syncing filesystems and block devices.",
+            "Powering off.",
             "System halted",
         ] {
-            assert!(!completed(&ok.replace(missing, ""), halt));
+            assert_eq!(completed(&ok.replace(missing, ""), halt, 0), None);
         }
-        assert!(!completed(
-            "PRISMA_SERVICE_STOPPED\nPRISMA_SYSTEMD_RUNNING\nreboot: Power down\n",
-            halt
-        ));
     }
 
     #[test]
