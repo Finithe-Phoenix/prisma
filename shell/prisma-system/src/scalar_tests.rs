@@ -5720,3 +5720,58 @@ fn addr32_lea_wraps_without_memory_or_flag_changes() {
         }
     }
 }
+
+#[test]
+fn rex_b_xchg_preserves_flags_and_feeds_unsigned_division() {
+    let mut t = Translator::for_dispatch();
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        let mut m = raw(&[]);
+        m.interpret_only = scalar;
+        m.control.cpl = 3;
+        for (code, rax, r8) in [
+            (&[0x41, 0x90][..], 0x9876_5432, 0x1234_5678),
+            (&[0x49, 0x90], 0xabcd_0123_9876_5432, 0x5555_aaaa_1234_5678),
+            (
+                &[0x66, 0x41, 0x90],
+                0x5555_aaaa_1234_5432,
+                0xabcd_0123_9876_5678,
+            ),
+        ] {
+            m.ram.write(ENTRY, code).unwrap();
+            for _ in 0..2 {
+                m.rip = ENTRY;
+                m.frame.gpr[0] = 0x5555_aaaa_1234_5678;
+                m.frame.gpr[8] = 0xabcd_0123_9876_5432;
+                m.frame.rflags = 0xad7;
+                m.frame.cf = 1;
+                let step = m.step(&mut t).unwrap();
+                assert_eq!(
+                    step,
+                    if scalar {
+                        Step::System
+                    } else {
+                        Step::Translated
+                    }
+                );
+                assert_eq!((m.frame.gpr[0], m.frame.gpr[8]), (rax, r8));
+                assert_eq!(
+                    (m.rip, m.frame.rflags, m.frame.cf),
+                    (ENTRY + code.len() as u64, 0xad7, 1)
+                );
+            }
+        }
+        m.ram
+            .write(ENTRY, &[0x41, 0x90, 0x31, 0xd2, 0xf7, 0xf1])
+            .unwrap();
+        m.rip = ENTRY;
+        m.frame.gpr[8] = 3_000_000_007;
+        m.frame.gpr[1] = 1_000_000_000;
+        for _ in 0..3 {
+            m.step(&mut t).unwrap();
+        }
+        assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY + 6, 3, 7));
+    }
+}

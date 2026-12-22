@@ -482,6 +482,13 @@ pub fn decode_one_at(
             }
             decode_lahf(&mut stmts)
         }
+        // REX.B changes the implicit other register from RAX to R8.
+        tables::OneByteOpcode::Nop if prefixes.rex.b => {
+            if prefixes.lock || prefixes.rep.is_some() {
+                return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+            }
+            decode_xchg_acc(&prefixes, opcode, &mut stmts)
+        }
         tables::OneByteOpcode::Nop => {
             if prefixes.rep == Some(0xF3)
                 && !prefixes.rex.present
@@ -12018,6 +12025,29 @@ mod tests {
                 size: OpSize::I8,
             })
         ));
+    }
+
+    #[test]
+    fn rex_b_xchg_with_r8_is_not_padding() {
+        for (code, size) in [
+            (&[0x41, 0x90][..], OpSize::I32),
+            (&[0x66, 0x41, 0x90], OpSize::I16),
+            (&[0x49, 0x90], OpSize::I64),
+            (&[0x66, 0x49, 0x90], OpSize::I64),
+        ] {
+            let d = decode_one(code, 0).unwrap();
+            assert_eq!(d.bytes_consumed, code.len());
+            assert_eq!(d.stmts.len(), 4);
+            assert!(matches!(&d.stmts[1].op,Op::LoadReg(r) if r.reg==Gpr::R8 && r.size==size));
+            assert!(matches!(&d.stmts[3].op,Op::StoreReg(r) if r.reg==Gpr::R8 && r.value==0));
+        }
+        for code in [&[0x90][..], &[0x66, 0x90], &[0xf3, 0x90], &[0x40, 0x90]] {
+            assert_eq!(
+                decode_one(code, 0).unwrap().stmts,
+                [] as [prisma_ir::Stmt; 0]
+            );
+        }
+        assert!(decode_one(&[0xf0, 0x41, 0x90], 0).is_err());
     }
 
     #[test]
