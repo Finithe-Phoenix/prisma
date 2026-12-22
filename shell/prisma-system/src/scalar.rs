@@ -125,9 +125,19 @@ fn inc_dec_memory(code: &[u8]) -> bool {
     matches!(operands(code), [0xff, m @ 0..=0xbf, ..] if (m >> 3) & 7 <= 1)
 }
 
+fn bit_update_memory(code: &[u8]) -> bool {
+    match operands(code) {
+        [15, 0xab | 0xb3 | 0xbb, 0..=0xbf, ..] => true,
+        [15, 0xba, m @ 0..=0xbf, ..] => (m >> 3) & 7 >= 5,
+        _ => false,
+    }
+}
+
 fn supported(code: &[u8]) -> bool {
     if matches!(code, [0xf0, ..] | [0x66, 0xf0, ..]) {
-        return inc_dec_memory(code) || matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
+        return inc_dec_memory(code)
+            || bit_update_memory(code)
+            || matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
     }
     if matches!(code, [0x64 | 0x65, ..]) {
         // Only memory ModRM forms whose effective address includes LoadSegBase.
@@ -251,7 +261,16 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
     let mut code = [0; 15];
     for i in 0..15 {
         code[i] = m.fetch::<1>(m.rip.wrapping_add(i as u64))?[0];
-        match decode_one_at(&code[..=i], 0, m.rip) {
+        let bytes = &code[..=i];
+        let decoded = match operands(bytes) {
+            [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba, 0..=0xbf, ..] => {
+                prisma_decoder::system_bit_memory64(bytes, m.rip)
+            }
+            // The register decoder rejects LOCK even before the ModRM is available.
+            [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba] => continue,
+            _ => decode_one_at(bytes, 0, m.rip),
+        };
+        match decoded {
             Ok(d) if d.bytes_consumed == i + 1 && supported(&code[..=i]) => {
                 if d.stmts.is_empty() && !padding(&code[..=i]) {
                     return Err(Error::Unsupported);
@@ -344,8 +363,10 @@ fn interpret(m: &mut Machine, d: &Decoded, code: &[u8]) -> Result<()> {
                 old
             }
             // The single vCPU owns RAM until the staged store commits. Even
-            // the initial read of INC/DEC must report a write fault.
-            Op::LoadMem(x) if store.is_none() && inc_dec_memory(code) => {
+            // the initial read of a memory update must report a write fault.
+            Op::LoadMem(x)
+                if store.is_none() && (inc_dec_memory(code) || bit_update_memory(code)) =>
+            {
                 m.read_for_write(get(x.addr)?, x.size.bit_width() as usize / 8)?
             }
             Op::LoadMem(x) if store.is_none() => read(m, get(x.addr)?, x.size)?,

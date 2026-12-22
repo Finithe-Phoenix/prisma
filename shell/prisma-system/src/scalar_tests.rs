@@ -1198,3 +1198,104 @@ fn inc_dec_require_write_access_before_updating_memory_or_flags() {
         assert_eq!(m.rip, ENTRY);
     }
 }
+
+#[test]
+fn locked_bts_rip_publishes_the_old_bit_to_the_next_jump() {
+    let code = [0xf0, 0x48, 15, 0xab, 5, 0xf7, 0x9f, 0, 0, 0x72, 7];
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&code);
+    m.frame.gpr[0] = 65;
+    m.ram.write(0xc000, &0x55aa_u64.to_le_bytes()).unwrap();
+    m.ram.write(0xc008, &[0; 8]).unwrap();
+    for (carry, pc) in [(0, ENTRY + 11), (1, ENTRY + 18)] {
+        m.rip = ENTRY;
+        m.frame.rflags = 0x243 - carry;
+        m.frame.cf = 1 - carry;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.cf, m.frame.rflags, m.rip),
+            (carry, 0x242 | carry, ENTRY + 9)
+        );
+        assert_eq!(m.ram.word(0xc000), Ok(0x55aa));
+        assert_eq!(m.ram.word(0xc008), Ok(2));
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, pc);
+    }
+    assert!(!crate::scalar::jit_safe(&code[..9], ENTRY));
+}
+
+#[test]
+fn memory_bit_strings_use_signed_offsets_with_live_registers() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [(&[0x66][..], 16i64), (&[][..], 32), (&[0x48][..], 64)] {
+        for op in [0xa3, 0xab, 0xb3, 0xbb] {
+            let lock = if op == 0xa3 { &[][..] } else { &[0xf0][..] };
+            let code = [lock, prefix, &[15, op, 0x13]].concat();
+            let mut m = raw(&code);
+            m.frame.gpr[3] = 0xc018;
+            for index in [-width - 1, -width, -1, 0, width - 1, width, width + 1] {
+                let addr = 0xc018u64.wrapping_add_signed(index.div_euclid(width) * (width / 8));
+                let mask = 1u64 << index.rem_euclid(width);
+                for old in [0u64, u64::MAX] {
+                    m.rip = ENTRY;
+                    m.frame.gpr[2] = (index as u64) & (u64::MAX >> (64 - width));
+                    m.ram.write(0xc000, &[0x55; 48]).unwrap();
+                    m.ram.write(addr, &old.to_le_bytes()).unwrap();
+                    let expected = match op {
+                        0xab => old | mask,
+                        0xb3 => old & !mask,
+                        0xbb => old ^ mask,
+                        _ => old,
+                    };
+                    m.step(&mut t).unwrap();
+                    assert_eq!(m.ram.word(addr), Ok(expected), "{code:02x?} {index}");
+                    assert_eq!(m.frame.cf, u64::from(old & mask != 0));
+                    assert_eq!(m.frame.cf, m.frame.rflags & 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn locked_bit_faults_before_carry_and_retries_the_entire_word() {
+    let mut t = Translator::for_dispatch();
+    for (code, addr) in [
+        (&[0xf0, 0x48, 15, 0xab, 3][..], 0x3ff5),
+        (&[0x66, 0xf0, 15, 0xba, 0x2b, 0xf1], 0x3fff),
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[3] = addr;
+        m.frame.gpr[0] = 65;
+        m.ram.write(0x3ffd, &[0; 8]).unwrap();
+        m.ram.write(0xb020, &[0; 8]).unwrap();
+        m.frame.rflags = 0x243;
+        m.frame.cf = 1;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(2))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+            (ENTRY, 0x4000, 0x243, 1)
+        );
+        assert_eq!(m.ram.word(0x3ffd), Ok(0));
+        m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            m.ram.word(0x3ffd),
+            Ok(if addr == 0x3fff { 0x20000 } else { 2 })
+        );
+        assert_eq!((m.frame.rflags, m.frame.cf), (0x242, 0));
+    }
+    for code in [
+        &[0xf0, 15, 0xa3, 3][..],
+        &[0xf0, 15, 0xab, 0xc3],
+        &[0xf0, 15, 0xba, 0x23, 0],
+    ] {
+        let mut m = raw(code);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}

@@ -55,5 +55,5 @@ pub enum DecodeError {
     InvalidVex,
 }
 
-pub use decode::{decode_one, decode_one_at, Decoded};
+pub use decode::{decode_one, decode_one_at, system_bit_memory64, Decoded};
 pub use modrm::{system_memory64, SystemMemory};

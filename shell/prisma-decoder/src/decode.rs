@@ -8997,6 +8997,97 @@ fn decode_bt_rm_reg(
             size,
         }),
     ));
+    let reg = map_reg(modrm.rm, &prefixes.rex, false);
+    emit_indexed_bit(stmts, op2, size, source, raw_index, Some(reg), None)?;
+    Ok(2)
+}
+
+/// Memory bit strings for the system interpreter with exclusive guest RAM.
+/// The returned IR must execute as one indivisible step, never as a shared-memory JIT block.
+pub fn system_bit_memory64(bytes: &[u8], pc: u64) -> Result<Decoded, crate::DecodeError> {
+    let (mut prefixes, pos) = crate::prefixes::parse_prefixes(bytes, 0);
+    let &[0x0f, op @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba), ..] =
+        bytes.get(pos..).ok_or(crate::DecodeError::Truncated)?
+    else {
+        return Err(if bytes.len() < pos + 2 {
+            crate::DecodeError::Truncated
+        } else {
+            crate::DecodeError::UnsupportedOpcode(bytes[pos])
+        });
+    };
+    let mr = pos + 2;
+    let (modrm, _) = modrm::parse_modrm(bytes, mr)?;
+    if prefixes.rep.is_some()
+        || prefixes.segment.is_some()
+        || prefixes.addr_override
+        || prefixes.vex.is_some()
+        || modrm.mod_ == 3
+        || (op == 0xba && modrm.reg < 4)
+    {
+        return Err(crate::DecodeError::UnsupportedOpcode(op));
+    }
+    if prefixes.lock && (op == 0xa3 || (op == 0xba && modrm.reg == 4)) {
+        return Err(crate::DecodeError::InvalidLock);
+    }
+
+    // LOCK is enforced by the exclusive owner of guest memory.
+    prefixes.lock = false;
+    let mut stmts = Vec::new();
+    let bytes_consumed = if op == 0xba {
+        pos + 1
+            + decode_bt_group_imm8(
+                &prefixes,
+                op,
+                bytes,
+                pos + 1,
+                pc.wrapping_add(pos as u64),
+                &mut stmts,
+            )?
+    } else {
+        let used = bytes_for_modrm(&modrm, bytes, mr)?;
+        let next = pc.wrapping_add((mr + used) as u64);
+        let (base, actual) = emit_addr_with_size_at(modrm, &prefixes, bytes, mr, next, &mut stmts)?;
+        debug_assert_eq!(used, actual);
+        let size = operand_size(&prefixes, true);
+        let raw = alloc_ref(&mut stmts);
+        stmts.push(Stmt::new(
+            Some(raw),
+            Op::LoadReg(LoadReg {
+                reg: map_reg(modrm.reg, &prefixes.rex, true),
+                size,
+            }),
+        ));
+        // Signed bit offsets select an entire word (floor division), then a bit within it.
+        let index = emit_extend_to_i64(&mut stmts, raw, size, true);
+        let three = push_constant_ref(&mut stmts, 3, OpSize::I64);
+        let bytes = push_binop_ref(&mut stmts, BinOpKind::Sar, index, three, OpSize::I64);
+        let align = push_constant_ref(
+            &mut stmts,
+            !(u64::from(size.bit_width()) / 8 - 1),
+            OpSize::I64,
+        );
+        let offset = push_binop_ref(&mut stmts, BinOpKind::And, bytes, align, OpSize::I64);
+        let addr = push_binop_ref(&mut stmts, BinOpKind::Add, base, offset, OpSize::I64);
+        let source = alloc_ref(&mut stmts);
+        stmts.push(Stmt::new(Some(source), Op::LoadMem(LoadMem { addr, size })));
+        emit_indexed_bit(&mut stmts, op, size, source, raw, None, Some(addr))?;
+        mr + used
+    };
+    Ok(Decoded {
+        stmts,
+        bytes_consumed,
+    })
+}
+
+fn emit_indexed_bit(
+    stmts: &mut Vec<Stmt>,
+    op2: u8,
+    size: OpSize,
+    source: Ref,
+    raw_index: Ref,
+    reg: Option<Gpr>,
+    addr: Option<Ref>,
+) -> Result<(), crate::DecodeError> {
     let index_mask = push_constant_ref(stmts, u64::from(size.bit_width() - 1), size);
     let bit_index = push_binop_ref(stmts, BinOpKind::And, raw_index, index_mask, size);
     let shifted = push_binop_ref(stmts, BinOpKind::Shr, source, bit_index, size);
@@ -9015,15 +9106,7 @@ fn decode_bt_rm_reg(
             0xBB => push_binop_ref(stmts, BinOpKind::Xor, source, bit_mask, size),
             _ => return Err(crate::DecodeError::UnsupportedOpcode(op2)),
         };
-        let destination = map_reg(modrm.rm, &prefixes.rex, false);
-        stmts.push(Stmt::new(
-            None,
-            Op::StoreReg(StoreReg {
-                reg: destination,
-                value,
-                size,
-            }),
-        ));
+        store_bt_value(stmts, reg, addr, value, size);
     }
 
     stmts.push(Stmt::new(None, Op::StoreCarry(StoreCarry { value: bit })));
@@ -9036,7 +9119,7 @@ fn decode_bt_rm_reg(
             size,
         }),
     ));
-    Ok(2)
+    Ok(())
 }
 
 fn store_bt_value(
@@ -19727,6 +19810,41 @@ mod tests {
         );
     }
 
+    #[test]
+    fn exclusive_bit_string_forms_stay_out_of_the_shared_decoder() {
+        let code = [0xf0, 0x48, 15, 0xab, 5, 0xd3, 0x42, 0xa4, 0xff];
+        for i in 0..code.len() {
+            assert_eq!(
+                system_bit_memory64(&code[..i], 0),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let d = system_bit_memory64(&code, 0xffff_ffff_83b0_5bc4).unwrap();
+        assert_eq!(d.bytes_consumed, 9);
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::Constant(Constant {
+                value: 0xffff_ffff_8354_9ea0,
+                ..
+            })
+        )));
+        assert!(d.stmts.iter().any(|s| matches!(s.op, Op::StoreCarry(_))));
+        assert!(decode_one(&code, 0).is_err());
+        for op in [0xa3, 0xab, 0xb3, 0xbb] {
+            let d = system_bit_memory64(&[15, op, 3], 0).unwrap();
+            assert_eq!(
+                d.stmts.iter().any(|s| matches!(s.op, Op::StoreMem(_))),
+                op != 0xa3
+            );
+            assert!(system_bit_memory64(&[0xf0, 15, op, 0xc3], 0).is_err());
+        }
+        for bytes in [&[0xf0, 15, 0xa3, 3][..], &[0xf0, 15, 0xba, 0x23, 4]] {
+            assert_eq!(
+                system_bit_memory64(bytes, 0),
+                Err(crate::DecodeError::InvalidLock)
+            );
+        }
+    }
     #[test]
     fn decode_bt_rm64_imm8_no_store() {
         // BT rcx, 4 -> 48 0F BA E1 04 (modrm 0xE1 = 11 100 001: reg=4(BT), rm=1(rcx)).
