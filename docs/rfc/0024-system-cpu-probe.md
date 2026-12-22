@@ -651,3 +651,28 @@ y el reintento de escrituras de 16, 32 y 64 bits.
 La prueba extensa con la imagen autorizada comprueba la huella en el
 paso 1 028 945 432, el RIP tras el MOV y las marcas de versión y
 activación de la consola serie temprana del kernel.
+
+### DIV e IDIV con ModR/M y SIB · 0.40
+
+El perfil largo de sistema decodifica [DIV](https://www.felixcloutier.com/x86/div)
+e [IDIV](https://www.felixcloutier.com/x86/idiv) mediante
+`system_division64`. Antes de tocar datos se solicitan los bytes de la
+instrucción, incluidos SIB y desplazamiento. El cálculo de direcciones
+comparte `system_address64` con las operaciones de tablas y de segmentos.
+La lectura usa la MMU y las bases actuales de FS o GS. Se admiten
+operandos de 8, 16, 32 y 64 bits. No se acepta LOCK ni la dirección de
+32 bits con prefijo 67. La ruta de usuario sigue independiente.
+
+La CPU calcula con un dividendo de doble anchura. El caso de byte usa
+AX, con cociente en AL y resto en AH. Las divisiones de palabra
+conservan los bits superiores de RAX y RDX. Las de 32 bits extienden con
+ceros. Una lectura incompleta se traduce en fallo de página antes de
+hacer la división. Un divisor cero o un cociente que no cabe producen
+la excepción de división sin publicar las salidas. Las banderas de
+estado indefinidas conservan sus valores previos.
+
+La prueba del kernel reproduce el uso del resto tras el acceso mediante
+RSP. Otras pruebas cubren el cruce de página del dato y de la instrucción,
+el reintento, los alias de byte alto, REX y direcciones con índice
+escalado. El recorrido extenso comprueba la huella anterior al DIV y
+la dirección de retorno al flujo normal en 0xffffffff83b1edd8.

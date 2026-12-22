@@ -4,6 +4,49 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## División durante el arranque · APK 0.40-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU de
+Prisma completó el DIV en 0xffffffff83b1edd3. El kernel de Parrot 7.5
+registró 63 páginas de datos por CPU y volvió a mostrar sus parámetros
+de arranque. Indicó que pasará `nokaslr` al espacio de usuario. Este
+aviso es posterior al mensaje de desactivación de KASLR del descompresor.
+Continúan el aviso de CPU genérica y la falta de tablas ACPI válidas.
+La prueba usa el vmlinuz extraído con 96 MiB de RAM y sin initramfs ni
+disco. Falta la consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 459 268 |
+| Avance desde 0.39 | 685 380 pasos |
+| Huella de RIP y registros generales | `50ac224e76c7764b` |
+| JIT en la SM-X910 | 459 794 240 instrucciones y 458 008 666 aciertos |
+| Reutilizaciones de IR | 962 701 345 |
+| Última instrucción completada | 0xffffffff81a82bca |
+| Operación pendiente | ADC dword [RSP+0x48],0 en 0xffffffff81a82bcd |
+| SHA-256 del APK instalado | `ff0f22bc6fc21cc4334d8c58f3c134e02a59b6bf3cf8f1788d65708ee4442922` |
+| SHA-256 del informe extenso | `3ab6c073a5e5f4fc2ba7f06185733f64128872b6ed492cc5443432258791a6d9` |
+
+El cambio `24adc014` pasó 142 pruebas de sistema en WSL y 138 en la
+tableta, 304 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 3 800 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001ah`, `fluidSys001ah` y `sys001iEntryAH`. Capturas en
+`sys001ah_ex-done.png` y `sys001ah_ex-tail.png`, informe de la pantalla en
+`sys001ah_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+En el ELF, 41 39 C0 compara R8D y EAX. Siguen 83 54 24 48 00 y
+8B 44 24 48. El ADC suma el acarreo al dato en la pila y MOV carga el
+resultado. Mantener la comprobación de escritura incluso si CF es cero.
+
 ## Inicio de la memoria por CPU · APK 0.39-lab
 
 En la Galaxy Tab S9 Ultra SM-X910 abrir **Kernel amd64** y luego
@@ -48,7 +91,7 @@ para ver las últimas líneas y el botón **Cerrar**. La captura
 `sys001ag_ex-done.png` muestra la cabecera. `sys001ag_ex-tail.png`
 muestra la última parte y `sys001ag_ex-full.txt` recoge el informe.
 
-### Próxima operación en Rust
+### Diagnóstico previo a 0.40
 
 El ELF contiene 48 F7 74 24 10 en 0xffffffff83b1edd3. El kernel usa
 el resto en RDX en 0xffffffff83b1edd8. Hay divisiones por RCX en
@@ -613,6 +656,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | XCHG de memoria | AtomicXchg y MMU en una vCPU | RIP, GS, #PF de escritura, reintento con y sin LOCK | `xchg_memory_faults_as_write_before_changing_either_operand` y 0.37 |
 | MUL e IMUL de un operando | IR de producto completo, UMulHi y SMulHi | Alias de AH y RDX, CF, OF, fallo de lectura y 48 casos nativos | `differential_pair_products_against_native_x86_64` y 0.38 |
 | MOV inmediato con FS o GS | Decodificación exclusiva de sistema, LoadSegBase y StoreMem | RIP final, cambio de base, último byte del código y reintento de escritura | `kernel_gs_immediate_byte_store_tracks_base_and_refetches_the_immediate` y 0.39 |
+| DIV e IDIV de 8 a 64 bits | Decodificación de sistema y lectura por MMU | Pila, SIB, FS, GS, #PF, #DE, alias de AH y reintento | `kernel_stack_divisor_is_read_again_after_rsp_changes` y 0.40 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,
