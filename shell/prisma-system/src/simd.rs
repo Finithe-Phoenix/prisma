@@ -5,6 +5,15 @@ use prisma_decoder::Decoded;
 use prisma_ir::{FenceKind, Op, OpSize, Ref, VecBinOpKind, VecLane};
 
 pub(super) fn xmm(code: &[u8]) -> bool {
+    if matches!(code, [0x66, 0x48..=0x4f, 15, 0x6e | 0x7e | 0xd6, ..]) {
+        return true;
+    }
+    if matches!(
+        code,
+        [0xf3, 0x48..=0x4f, 15, 0x7e, ..] | [0x48..=0x4f, 15, 0x16, ..]
+    ) {
+        return true;
+    }
     let (prefix, body) = match code {
         [p @ (0x66 | 0xf3), tail @ ..] => (*p, tail),
         _ => (0, code),
@@ -15,9 +24,9 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     };
     matches!(
         (prefix, body),
-        (0, [15, 0x10 | 0x11 | 0x28 | 0x29 | 0x57, ..])
-            | (0x66, [15, 0xef | 0xfe | 0x6f | 0x7f, ..])
-            | (0xf3, [15, 0x6f | 0x7f, ..])
+        (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57, ..])
+            | (0x66, [15, 0xdb | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
 }
 
@@ -38,8 +47,30 @@ pub(super) fn check(m: &Machine) -> Result<(), Error> {
 
 #[derive(Clone, Copy)]
 enum Value {
-    Address(u64),
+    Scalar(u64),
     Vector([u8; 16]),
+}
+
+fn low(value: u64, size: OpSize) -> Result<u64, Error> {
+    match size {
+        OpSize::I32 => Ok(value & 0xffff_ffff),
+        OpSize::I64 => Ok(value),
+        _ => Err(Error::Unsupported),
+    }
+}
+
+fn unpack(a: [u8; 16], b: [u8; 16], lane: VecLane, high: bool) -> [u8; 16] {
+    let width = match lane {
+        VecLane::B16 => 1,
+        VecLane::H8 => 2,
+        VecLane::S4 => 4,
+        VecLane::D2 => 8,
+    };
+    let base = if high { 8 } else { 0 };
+    std::array::from_fn(|i| {
+        let src = if (i / width) % 2 == 0 { &a } else { &b };
+        src[base + i / (2 * width) * width + i % width]
+    })
 }
 
 // Keep vector scratch off the common scalar path. All stores are terminal.
@@ -58,19 +89,19 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 .ok_or(Error::Unsupported)
         };
         let word = |id| match get(id)? {
-            Value::Address(v) => Ok(v),
+            Value::Scalar(v) => Ok(v),
             _ => Err(Error::Unsupported),
         };
         let vec = |id| match get(id)? {
             Value::Vector(v) => Ok(v),
             _ => Err(Error::Unsupported),
         };
-        let address = |id| {
+        let address = |id, width: u64| {
             let addr = word(id)?;
-            if (aligned && addr & 15 != 0)
+            if (width == 16 && aligned && addr & 15 != 0)
                 || canonical(addr).is_err()
                 || addr
-                    .checked_add(15)
+                    .checked_add(width - 1)
                     .is_none_or(|end| canonical(end).is_err())
             {
                 return Err(Error::Control(Fault::Protection));
@@ -79,9 +110,37 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
         };
         let last = number + 1 == d.stmts.len();
         let value = match &stmt.op {
-            Op::Constant(x) if x.size == OpSize::I64 => Value::Address(x.value),
-            Op::LoadReg(x) if x.size == OpSize::I64 => Value::Address(m.frame.gpr[x.reg as usize]),
-            Op::BinOp(x) if x.size == OpSize::I64 => Value::Address(super::scalar::binary(
+            Op::Constant(x) if x.size == OpSize::I64 => Value::Scalar(x.value),
+            Op::LoadReg(x) => Value::Scalar(low(m.frame.gpr[x.reg as usize], x.size)?),
+            Op::LoadMem(x) => Value::Scalar(match x.size {
+                OpSize::I32 => u64::from(u32::from_le_bytes(
+                    m.load(address(x.addr, 4)?, m.control.cpl)?,
+                )),
+                OpSize::I64 => u64::from_le_bytes(m.load(address(x.addr, 8)?, m.control.cpl)?),
+                _ => return Err(Error::Unsupported),
+            }),
+            Op::XmmFromGpr(x) => {
+                Value::Vector(u128::from(low(word(x.value)?, x.size)?).to_le_bytes())
+            }
+            Op::GprFromXmm(x) => {
+                Value::Scalar(low(u128::from_le_bytes(vec(x.value)?) as u64, x.size)?)
+            }
+            Op::VecUnpack(x) => Value::Vector(unpack(vec(x.lhs)?, vec(x.rhs)?, x.lane, x.is_high)),
+            Op::StoreReg(x) if last => {
+                m.frame.gpr[x.reg as usize] = low(word(x.value)?, x.size)?;
+                break;
+            }
+            Op::StoreMem(x) if last => {
+                let bytes = low(word(x.value)?, x.size)?.to_le_bytes();
+                let width = x.size.bit_width() as usize / 8;
+                m.store(
+                    address(x.addr, width as u64)?,
+                    &bytes[..width],
+                    m.control.cpl,
+                )?;
+                break;
+            }
+            Op::BinOp(x) if x.size == OpSize::I64 => Value::Scalar(super::scalar::binary(
                 x.op,
                 word(x.lhs)?,
                 word(x.rhs)?,
@@ -92,11 +151,13 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                     .xmm(x.xmm_index as usize)
                     .ok_or(Error::Unsupported)?,
             ),
-            Op::LoadVec(x) => Value::Vector(m.load(address(x.addr)?, m.control.cpl)?),
+            Op::LoadVec(x) => Value::Vector(m.load(address(x.addr, 16)?, m.control.cpl)?),
             Op::VecBinOp(x) => {
                 let a = vec(x.lhs)?;
                 let b = vec(x.rhs)?;
                 Value::Vector(match (x.op, x.lane) {
+                    (VecBinOpKind::And, _) => std::array::from_fn(|i| a[i] & b[i]),
+                    (VecBinOpKind::Or, _) => std::array::from_fn(|i| a[i] | b[i]),
                     (VecBinOpKind::Xor, _) => std::array::from_fn(|i| a[i] ^ b[i]),
                     (VecBinOpKind::Add, VecLane::S4) => {
                         let mut out = [0u8; 16];
@@ -123,7 +184,7 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 break;
             }
             Op::StoreVec(x) if last => {
-                m.store(address(x.addr)?, &vec(x.value)?, m.control.cpl)?;
+                m.store(address(x.addr, 16)?, &vec(x.value)?, m.control.cpl)?;
                 break;
             }
             _ => return Err(Error::Unsupported),

@@ -317,6 +317,9 @@ pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
                     | Op::LoadVecReg(_)
                     | Op::StoreVecReg(_)
                     | Op::VecBinOp(_)
+                    | Op::XmmFromGpr(_)
+                    | Op::GprFromXmm(_)
+                    | Op::VecUnpack(_)
             )
         })
 }

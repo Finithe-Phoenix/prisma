@@ -424,3 +424,186 @@ fn previous_cpuid_profiles_reject_hidden_sse_even_when_the_opcode_is_cached() {
         }
     }
 }
+
+#[test]
+fn busybox_moves_and_interleaves_low_dwords_before_a_narrow_store() {
+    let mut t = Translator::for_dispatch();
+    let code = [
+        0x66, 15, 0x6e, 0xc3, 0x66, 15, 0x6e, 0xc8, 0x66, 15, 0x62, 0xc1, 0x66, 15, 0xd6, 5, 0xe4,
+        0x0f, 0, 0,
+    ];
+    for reference in [true, !cfg!(target_arch = "aarch64")] {
+        let mut m = guest(&code);
+        m.interpret_only = reference;
+        m.control.cpl = 3;
+        m.frame.rflags = 0xad7;
+        m.frame.cf = 1;
+        m.frame.gpr[0] = 0xffff_ffff_0123_4567;
+        m.frame.gpr[3] = 0xaaaa_aaaa_89ab_cdef;
+        m.frame.set_xmm(0, [0xff; 16]);
+        m.frame.set_xmm(1, [0xff; 16]);
+        let registers = m.frame.gpr;
+        for _ in 0..3 {
+            assert_eq!(
+                m.step(&mut t),
+                Ok(if reference {
+                    Step::System
+                } else {
+                    preferred_step()
+                })
+            );
+        }
+        let expected = 0x0123_4567_89ab_cdefu128;
+        assert_eq!(m.frame.xmm(0), Some(expected.to_le_bytes()));
+        assert_eq!(m.frame.xmm(1), Some(0x0123_4567u128.to_le_bytes()));
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!(m.ram.word(0x2ff8), Ok(expected as u64));
+        assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 20, 0xad7, 1));
+        assert_eq!(m.frame.gpr, registers);
+    }
+}
+
+#[test]
+fn xmm_half_moves_and_logic_keep_width_and_read_both_operands_before_commit() {
+    let mut t = Translator::for_dispatch();
+    let a = 0x1234_5678_90ab_cdef_1234_5678_90ab_cdefu128;
+    let b = 0xaaaa_aaaa_aaaa_aaaa_5555_5555_5555_5555u128;
+    let mask = u128::from(u64::MAX);
+    for (code, expected) in [
+        (&[0x66, 15, 0xdb, 0xc1][..], a & b),
+        (&[0x66, 15, 0xeb, 0xc1], a | b),
+        (&[0x66, 15, 0xd6, 0xc8], b & mask),
+        (&[0xf3, 15, 0x7e, 0xc1], b & mask),
+        (&[0xf3, 15, 0x7e, 0xc0], a & mask),
+        (&[15, 0x16, 0xc1], (a & mask) | (b << 64)),
+        (&[15, 0x16, 0xc0], (a & mask) | (a << 64)),
+    ] {
+        let (block, branch) = t
+            .translate_dispatch_instruction(ENTRY, code)
+            .unwrap_or_else(|e| panic!("cannot translate {code:x?}: {e:?}"));
+        assert_eq!(block.guest_bytes, code.len());
+        assert!(!branch && !block.code.is_empty());
+        for reference in [true, !cfg!(target_arch = "aarch64")] {
+            let mut m = guest(code);
+            m.interpret_only = reference;
+            m.frame.set_xmm(0, a.to_le_bytes());
+            m.frame.set_xmm(1, b.to_le_bytes());
+            assert_eq!(
+                m.step(&mut t),
+                Ok(if reference {
+                    Step::System
+                } else {
+                    preferred_step()
+                })
+            );
+            assert_eq!(m.frame.xmm(0), Some(expected.to_le_bytes()), "{code:x?}");
+            assert_eq!(m.frame.xmm(1), Some(b.to_le_bytes()));
+            assert_eq!(m.rip, ENTRY + code.len() as u64);
+        }
+    }
+}
+
+#[test]
+fn xmm_scalar_memory_checks_exact_width_and_retries_without_partial_stores() {
+    let mut t = Translator::for_dispatch();
+    for (code, width, store) in [
+        (&[0x66, 15, 0x6e, 0][..], 4, false),
+        (&[0x66, 15, 0x7e, 0], 4, true),
+        (&[0x66, 0x48, 15, 0x6e, 0], 8, false),
+        (&[0x66, 0x48, 15, 0x7e, 0], 8, true),
+        (&[0xf3, 15, 0x7e, 0], 8, false),
+        (&[15, 0x16, 0], 8, false),
+        (&[0x66, 15, 0xd6, 0], 8, true),
+    ] {
+        let mut m = guest(code);
+        m.control.cpl = 3;
+        m.frame.set_xmm(0, [0x11; 16]);
+        m.ram.write(0x2ff0, &[0x55; 16]).unwrap();
+        m.frame.gpr[0] = 0x3001 - width;
+        assert!(!crate::scalar::jit_safe(code, ENTRY));
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(if store { 7 } else { 5 }))
+        );
+        assert_eq!((m.control.cr2, m.rip), (0x3000, ENTRY));
+        assert_eq!(m.ram.read::<16>(0x2ff0), Ok([0x55; 16]));
+        assert_eq!(m.frame.xmm(0), Some([0x11; 16]));
+        m.frame.gpr[0] -= 1;
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        if store {
+            assert_eq!(
+                m.ram.read::<16>(0x2ff0),
+                Ok(std::array::from_fn(|i| if i < 16 - width as usize {
+                    0x55
+                } else {
+                    0x11
+                }))
+            );
+        } else {
+            let mut expected = [0; 16];
+            if code[0] == 15 {
+                expected[..8].fill(0x11);
+                expected[8..].fill(0x55);
+            } else {
+                expected[..width as usize].fill(0x55);
+            }
+            assert_eq!(m.frame.xmm(0), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn xmm_movd_zero_extends_and_movq_preserves_all_bits_in_extended_registers() {
+    let mut t = Translator::for_dispatch();
+    for (rex, want) in [(0x45, 0x89ab_cdefu64), (0x4d, 0x1234_5678_89ab_cdef)] {
+        let mut m = guest(&[0x66, rex, 15, 0x6e, 0xf8, 0x66, rex, 15, 0x7e, 0xf9]);
+        m.frame.gpr[8] = 0x1234_5678_89ab_cdef;
+        m.frame.gpr[9] = u64::MAX;
+        for _ in 0..2 {
+            assert_eq!(m.step(&mut t), Ok(preferred_step()));
+        }
+        assert_eq!(m.frame.xmm(15), Some(u128::from(want).to_le_bytes()));
+        assert_eq!(m.frame.gpr[9], want);
+    }
+}
+
+#[test]
+fn unpack_uses_the_selected_half_in_each_lane_width() {
+    let mut t = Translator::for_dispatch();
+    let a = std::array::from_fn(|i| i as u8);
+    let b = std::array::from_fn(|i| 0x80 + i as u8);
+    for (op, width) in [(0x60, 1), (0x61, 2), (0x62, 4), (0x6c, 8)] {
+        for high in [false, true] {
+            let op = if !high {
+                op
+            } else if width == 8 {
+                0x6d
+            } else {
+                op + 8
+            };
+            let code = [0x66, 0x45, 15, op, 0xf8];
+            let offset = if high { 8 } else { 0 };
+            let mut expect = Vec::new();
+            for i in (offset..offset + 8).step_by(width) {
+                expect.extend_from_slice(&a[i..i + width]);
+                expect.extend_from_slice(&b[i..i + width]);
+            }
+            for reference in [true, !cfg!(target_arch = "aarch64")] {
+                let mut m = guest(&code);
+                m.frame.set_xmm(15, a);
+                m.frame.set_xmm(8, b);
+                m.interpret_only = reference;
+                assert_eq!(
+                    m.step(&mut t),
+                    Ok(if reference {
+                        Step::System
+                    } else {
+                        preferred_step()
+                    })
+                );
+                assert_eq!(&m.frame.xmm(15).unwrap()[..], expect.as_slice());
+                assert_eq!(m.frame.xmm(8), Some(b));
+            }
+        }
+    }
+}
