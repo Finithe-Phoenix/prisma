@@ -51,7 +51,7 @@ pub(super) struct State {
     opcode: u16,
     ip: u64,
     data: u64,
-    mxcsr: u32,
+    pub(super) mxcsr: u32,
 }
 
 impl Default for State {

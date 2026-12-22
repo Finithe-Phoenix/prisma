@@ -595,3 +595,43 @@ fn verified_lab_image_busybox_strcmp() {
         }
     }
 }
+
+#[test]
+fn verified_lab_image_busybox_sleep_timespec() {
+    use prisma_runtime::executor::gpr::{RAX, RBX, RDI, RSI, RSP};
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let mut m = busybox_before_syscall(&std::fs::read(binary).unwrap());
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    m.frame.fs_base = 0x720000;
+    m.ram.write(0x61d6c0, &0x720100u64.to_le_bytes()).unwrap();
+    m.frame.gpr[RSP] = 0x7fe000;
+    m.frame.gpr[RBX] = 0x710000;
+    m.ram.write(0x7fe008, &[255; 8]).unwrap();
+    m.rip = 0x59005c;
+    for _ in 0..4 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.rip, 0x59006c);
+    assert_eq!(m.ram.word(0x7fe008), Ok(0));
+    // Start at the integer conversion after argument parsing. Exercise the
+    // real caller and timespec calculation, stopping before the sleep call.
+    m.frame.gpr[RAX] = 120;
+    m.rip = 0x5a9353;
+    m.step(&mut t).unwrap();
+    m.rip = 0x590071;
+    for _ in 0..48 {
+        if m.rip == 0x5a9415 {
+            break;
+        }
+        let pc = m.rip;
+        m.step(&mut t).unwrap_or_else(|e| panic!("{pc:#x} {e:?}"));
+    }
+    assert_eq!(m.rip, 0x5a9415);
+    let req = m.frame.gpr[RDI];
+    assert_eq!(req, m.frame.gpr[RSI]);
+    assert_eq!(m.ram.word(req), Ok(120));
+    assert_eq!(m.ram.word(req + 8), Ok(0));
+}

@@ -1019,3 +1019,115 @@ fn mov_pd_halves_use_a_live_unaligned_address_and_keep_the_other_half() {
         assert!(prisma_decoder::decode_one(&[0x66, 15, op, 0xc1], 0).is_err());
     }
 }
+
+#[test]
+fn scalar_moves_touch_exactly_one_operand_even_across_a_page_boundary() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [(0xf2, 8usize), (0xf3, 4)] {
+        for store in [false, true] {
+            let code = [prefix, 0x45, 15, if store { 0x11 } else { 0x10 }, 0x0b];
+            let mut m = guest(&code);
+            let mut reg = [0x5a; 16];
+            let mut mem = [0x81; 16];
+            let addr = 0xcffe;
+            m.frame.gpr[11] = addr;
+            m.frame.set_xmm(9, reg);
+            m.ram.write(addr, &mem).unwrap();
+            m.ram
+                .write(0xb068, &(if store { 0xd001u64 } else { 0 }).to_le_bytes())
+                .unwrap();
+            assert!(!crate::scalar::jit_safe(&code, ENTRY));
+            assert_eq!(
+                crate::scalar::step(&mut m, &mut t),
+                Err(Error::PageFault(if store { 3 } else { 0 }))
+            );
+            assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xd000));
+            assert_eq!(m.frame.xmm(9), Some(reg));
+            assert_eq!(m.ram.read::<16>(addr), Ok(mem));
+            m.ram.write(0xb068, &0xd003u64.to_le_bytes()).unwrap();
+            m.control.paging.flush();
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+            if store {
+                mem[..width].copy_from_slice(&reg[..width]);
+            } else {
+                reg[..width].copy_from_slice(&mem[..width]);
+                reg[width..].fill(0);
+            }
+            assert_eq!(m.frame.xmm(9), Some(reg));
+            assert_eq!(m.ram.read::<16>(addr), Ok(mem));
+            assert_eq!(m.rip, ENTRY + 5);
+            // A full vector read here would fault.
+            m.rip = ENTRY;
+            m.frame.gpr[11] = 0xd000 - width as u64;
+            m.ram.write(0xb068, &[0; 8]).unwrap();
+            m.control.paging.flush();
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+        }
+    }
+}
+
+#[test]
+fn scalar_double_conversions_merge_high_half_and_commit_precision() {
+    let mut t = Translator::for_dispatch();
+    for (rex, input, expected) in [
+        (0x40, u64::from(u32::MAX), -1.0f64),
+        (0x48, i64::MIN as u64, i64::MIN as f64),
+        (0x48, (1 << 53) + 1, (1u64 << 53) as f64),
+    ] {
+        let mut m = guest(&[0xf2, rex, 15, 0x2a, 0xc8]);
+        m.frame.gpr[0] = input;
+        let mut xmm = [0xa5; 16];
+        m.frame.set_xmm(1, xmm);
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        xmm[..8].copy_from_slice(&expected.to_le_bytes());
+        assert_eq!(m.frame.xmm(1), Some(xmm));
+        assert_eq!(
+            m.fpu.mxcsr,
+            if input == (1 << 53) + 1 {
+                0x1fa0
+            } else {
+                0x1f80
+            }
+        );
+    }
+    let mut m = guest(&[0xf2, 15, 0x2c, 0xc1]);
+    m.frame
+        .set_xmm(1, u128::from((-1.875f64).to_bits()).to_le_bytes());
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.frame.gpr[0], u64::from(u32::MAX));
+    assert_eq!(m.fpu.mxcsr, 0x1fa0);
+}
+
+#[test]
+fn scalar_compare_and_arithmetic_keep_exception_cases_restartable() {
+    let mut t = Translator::for_dispatch();
+    for op in [0x2e, 0x2f] {
+        let mut m = guest(&[0x66, 15, op, 0xc1]);
+        for (x, flags) in [(-1.0f64, 1), (-0.0, 0x40), (1.0, 0)] {
+            m.rip = ENTRY;
+            m.frame.rflags = 0x8d7;
+            m.frame.set_xmm(0, u128::from(x.to_bits()).to_le_bytes());
+            m.frame.set_xmm(1, [0; 16]);
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+            assert_eq!(m.frame.rflags, flags | 2);
+        }
+    }
+    for (prefix, op, value, mxcsr) in [
+        (0x66, 0x2f, f64::NAN, 0x1f80),
+        (0xf2, 0x58, f64::INFINITY, 0x1f80),
+        (0xf2, 0x5c, f64::from_bits(1), 0x1f80),
+        (0xf2, 0x59, 2.0, 0x3f80),
+        (0xf2, 0x2c, 2147483648.0, 0x1f80),
+    ] {
+        let mut m = guest(&[prefix, 15, op, 0xc1]);
+        m.frame.gpr[0] = 13;
+        m.frame.set_xmm(0, u128::from(2f64.to_bits()).to_le_bytes());
+        m.frame
+            .set_xmm(1, u128::from(value.to_bits()).to_le_bytes());
+        m.fpu.mxcsr = mxcsr;
+        let state = (m.frame.xmm(0), m.frame.rflags);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!((m.frame.xmm(0), m.frame.rflags), state);
+        assert_eq!((m.rip, m.fpu.mxcsr, m.frame.gpr[0]), (ENTRY, mxcsr, 13));
+    }
+}

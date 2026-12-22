@@ -2,7 +2,8 @@
 use super::control::Fault;
 use super::events::{canonical, Error, Machine};
 use prisma_decoder::Decoded;
-use prisma_ir::{FenceKind, Op, OpSize, Ref, VecBinOpKind, VecCmpKind, VecLane};
+mod fp64;
+use prisma_ir::{FenceKind, FpSize, Op, OpSize, Ref, VecBinOpKind, VecCmpKind, VecLane};
 
 pub(super) fn xmm(code: &[u8]) -> bool {
     if matches!(
@@ -29,6 +30,10 @@ pub(super) fn xmm(code: &[u8]) -> bool {
         (prefix, body),
         (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57 | 0xc6, ..])
             | (0x66, [15, 0x12 | 0x16 | 0x64..=0x66 | 0x72..=0x76 | 0xc6 | 0xd4 | 0xf8..=0xfd | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0xf2 | 0xf3, [15, 0x10 | 0x11, ..])
+            | (0xf2, [15, 0x2a | 0x2c | 0x58 | 0x59 | 0x5c, ..])
+            | (0xf2, [0x48..=0x4f, 15, 0x2a | 0x2c, ..])
+            | (0x66, [15, 0x2e | 0x2f, 0xc0..=0xff, ..])
             | (0x66 | 0xf2 | 0xf3, [15, 0x70, ..])
             | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
@@ -107,6 +112,8 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
         [0xf3, 15, 0x6f | 0x7f, ..] | [0xf3, 0x40..=0x47, 15, 0x6f | 0x7f, ..]
     ) && !matches!(super::scalar::operands(code), [15, 0x10 | 0x11, ..]);
     let mut values = [None; 16];
+    let mut inexact = false;
+    let default_fp = m.fpu.mxcsr & !0x3f == 0x1f80;
     for (number, stmt) in d.stmts.iter().enumerate() {
         let get = |id: Ref| {
             values
@@ -151,6 +158,45 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
             }
             Op::GprFromXmm(x) => {
                 Value::Scalar(low(u128::from_le_bytes(vec(x.value)?) as u64, x.size)?)
+            }
+            Op::IntToFpScalar(x) if default_fp && x.fp_size == FpSize::F64 => {
+                // Legacy CVTSI2SD merges with the old destination, unlike MOVSD m64.
+                let Op::StoreVecReg(dst) = &d.stmts.last().ok_or(Error::Unsupported)?.op else {
+                    return Err(Error::Unsupported);
+                };
+                let mut out = m
+                    .frame
+                    .xmm(dst.xmm_index as usize)
+                    .ok_or(Error::Unsupported)?;
+                let (bits, lost) = fp64::from_signed(word(x.value)?, x.int_size)?;
+                inexact |= lost;
+                out[..8].copy_from_slice(&bits.to_le_bytes());
+                Value::Vector(out)
+            }
+            Op::FpToIntScalar(x) if default_fp && x.fp_size == FpSize::F64 => {
+                let (bits, lost) =
+                    fp64::truncate(u128::from_le_bytes(vec(x.value)?) as u64, x.int_size)?;
+                inexact |= lost;
+                Value::Scalar(bits)
+            }
+            Op::VecFpScalarBinOp(x) if default_fp && x.size == FpSize::F64 => {
+                let mut out = vec(x.lhs)?;
+                let (bits, lost) = fp64::arithmetic(
+                    x.op,
+                    u128::from_le_bytes(out) as u64,
+                    u128::from_le_bytes(vec(x.rhs)?) as u64,
+                )?;
+                inexact |= lost;
+                out[..8].copy_from_slice(&bits.to_le_bytes());
+                Value::Vector(out)
+            }
+            Op::WriteFlagsFp(x) if last && default_fp && x.size == FpSize::F64 => {
+                let flags = fp64::compare(
+                    u128::from_le_bytes(vec(x.lhs)?) as u64,
+                    u128::from_le_bytes(vec(x.rhs)?) as u64,
+                )?;
+                m.frame.rflags = (m.frame.rflags & !0x8d5) | flags;
+                break;
             }
             Op::VecUnpack(x) => Value::Vector(unpack(vec(x.lhs)?, vec(x.rhs)?, x.lane, x.is_high)),
             Op::StoreReg(x) if last => {
@@ -311,6 +357,9 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
         };
         let id = stmt.result.ok_or(Error::Unsupported)?;
         *values.get_mut(id as usize).ok_or(Error::Unsupported)? = Some(value);
+    }
+    if inexact {
+        m.fpu.mxcsr |= 1 << 5;
     }
     m.rip = pc;
     m.frame.rflags &= !(1 << 16);
