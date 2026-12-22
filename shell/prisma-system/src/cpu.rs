@@ -425,12 +425,34 @@ impl Machine {
         })
     }
 
+    pub(super) fn can_wake(&self) -> bool {
+        self.control.accepts_maskable(&self.frame)
+            && self.pics.can_wake(self.pit.deadline != u64::MAX)
+    }
+
     pub(super) fn step(&mut self, translator: &mut Translator) -> Result<Step> {
         if self.shutdown {
             return Err(Error::Shutdown);
         }
+        if self.cycles >= self.pit.deadline && self.pit.deadline != u64::MAX {
+            self.pit.advance_edge(self.cycles);
+            self.pics.timer_edge();
+        }
+        if self.control.accepts_maskable(&self.frame) {
+            if let Some(vector) = self.pics.acknowledge() {
+                return self.raise(Event::Interrupt(vector));
+            }
+        }
         if self.control.halted {
-            return Err(Error::Control(Fault::Halted));
+            if !self.can_wake() {
+                return Err(Error::Control(Fault::Halted));
+            }
+            // No runnable vCPU. Advance virtual time to the next unmasked edge.
+            self.cycles = self.pit.deadline;
+            self.pit.advance_edge(self.cycles);
+            self.pics.timer_edge();
+            let vector = self.pics.acknowledge().ok_or(Error::Execution)?;
+            return self.raise(Event::Interrupt(vector));
         }
         let result = self.retire(translator);
         if result.is_ok() {

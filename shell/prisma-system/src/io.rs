@@ -63,6 +63,12 @@ impl Machine {
             u32::from(self.serial.byte(port, value.map(|b| b as u8))?)
         } else if width == Width::Byte && super::pit::handles(port) {
             u32::from(self.pit.byte(port, value.map(|b| b as u8), self.cycles)?)
+        } else if width == Width::Byte && super::pic::handles(port) {
+            u32::from(self.pics.byte(port, value.map(|b| b as u8))?)
+        } else if port == 0x80 && width == Width::Byte && write {
+            // Legacy POST latch, also used for Linux I/O delays.
+            self.post = a as u8;
+            0
         } else {
             self.pci.access(port, width, value)?
         };

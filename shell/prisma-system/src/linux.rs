@@ -597,6 +597,13 @@ fn trace(
                 1_124_106_330 => assert_eq!(m.frame.gpr[0] as u8, 0xb4),
                 1_124_106_334 => assert_eq!(m.rip, 0xffff_ffff_8217_2014),
                 1_124_106_336 => assert_eq!(m.rip, 0xffff_ffff_8217_2019),
+                1_177_457_178 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_812e_7278, 0x702f_0aa2_449b_116f)
+                ),
+                1_177_457_179 => assert_eq!(m.rip, 0xffff_ffff_812e_727a),
+                1_177_457_182 => assert_eq!(m.frame.gpr[0] as u8, 0xfb),
+                1_177_457_184 => assert_eq!(m.rip, 0xffff_ffff_812e_728b),
                 _ => {}
             }
         }
@@ -606,7 +613,7 @@ fn trace(
             }
         }
         last = pc;
-        if m.control.halted {
+        if m.control.halted && !m.can_wake() {
             context.maskable = m.control.accepts_maskable(&m.frame);
             break Error::Control(Fault::Halted);
         }
@@ -761,7 +768,11 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_124_106_336), "{r:?}");
+            assert!(r.steps >= limit.min(1_177_457_184), "{r:?}");
+        }
+        if limit >= 1_177_457_178 {
+            assert!(r.serial.contains("ftrace: allocated 196 pages"));
+            assert!(r.serial.contains("rcu: Preemptible hierarchical RCU"));
         }
         if limit >= 1_124_106_328 {
             assert!(r.serial.contains("SLUB: HWalign=32"));

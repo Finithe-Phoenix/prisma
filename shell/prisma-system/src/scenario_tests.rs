@@ -200,3 +200,68 @@ fn alias_write_changes_instruction_and_execute_permission_is_rechecked() {
     m.control.paging.flush();
     assert_eq!(instruction(&mut m), Err(Error::PageFault(17)));
 }
+
+fn timer_image() -> Machine {
+    let mut m = configured();
+    for (port, value) in [
+        (0x20, 0x11),
+        (0x21, 0x20),
+        (0x21, 4),
+        (0x21, 1),
+        (0x21, 0xfe),
+        (0x43, 0x34),
+        (0x40, 3),
+        (0x40, 0),
+    ] {
+        m.frame.gpr[0] = value;
+        system(&mut m, &[0xe6, port]).unwrap();
+    }
+    m.rip = ENTRY + 22;
+    m.ram.write(m.rip, &[0xfb, 0xf4, 0xf4]).unwrap();
+    m.ram.write(IRQ, &[0xe6, 0x20, 0x48, 0xcf]).unwrap();
+    m.frame.gpr[0] = 0x20;
+    m
+}
+
+#[test]
+fn periodic_irq_wakes_hlt_and_requires_eoi_before_next_delivery() {
+    let mut m = timer_image();
+    let mut t = Translator::for_dispatch();
+    for cycle in [336, 587] {
+        if cycle == 336 {
+            assert_eq!(m.step(&mut t), Ok(Step::System)); // STI
+        }
+        assert_eq!(m.step(&mut t), Ok(Step::System)); // HLT
+        assert!(m.control.halted && m.can_wake());
+        let resume = m.rip;
+        assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::Interrupt(32))));
+        assert_eq!((m.rip, m.cycles), (IRQ, cycle));
+        assert_eq!(m.ram.word(m.frame.gpr[RSP]).unwrap(), resume);
+        assert!(!m.control.halted);
+        m.pics.byte(0x20, Some(0x0b)).unwrap();
+        assert_eq!(m.pics.byte(0x20, None), Ok(1));
+        m.step(&mut t).unwrap(); // OUT EOI
+        assert_eq!(m.pics.byte(0x20, None), Ok(0));
+        assert_eq!(m.step(&mut t), Ok(Step::Returned));
+        assert_eq!(m.rip, resume);
+    }
+}
+
+#[test]
+fn timer_latches_while_masked_and_respects_sti_shadow() {
+    let mut m = timer_image();
+    let mut t = Translator::for_dispatch();
+    m.pics.byte(0x21, Some(0xff)).unwrap();
+    m.cycles = 336;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.pics.byte(0x20, None), Ok(1));
+    m.pics.byte(0x21, Some(0xfe)).unwrap();
+    assert!(!m.can_wake());
+    m.step(&mut t).unwrap();
+    assert!(m.control.halted);
+    m.pics.byte(0x21, Some(0xff)).unwrap();
+    assert_eq!(m.step(&mut t), Err(Error::Control(Fault::Halted)));
+    m.pics.byte(0x21, Some(0xfe)).unwrap();
+    assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::Interrupt(32))));
+    assert_eq!(m.cycles, 338);
+}

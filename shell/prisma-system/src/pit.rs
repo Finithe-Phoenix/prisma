@@ -10,6 +10,7 @@ pub(super) fn handles(port: u16) -> bool {
 }
 
 pub(super) struct Pit {
+    pub(super) deadline: u64,
     control: u8,
     period: u64,
     origin: u64,
@@ -20,9 +21,18 @@ pub(super) struct Pit {
     high_next: bool,
 }
 
+fn cycles_at(tick: u64) -> u64 {
+    u64::try_from((u128::from(tick) * 100_000_000).div_ceil(1_193_182)).unwrap_or(u64::MAX)
+}
+
+fn ticks_at(cycles: u64) -> u64 {
+    (u128::from(cycles) * 1_193_182 / 100_000_000) as u64
+}
+
 impl Default for Pit {
     fn default() -> Self {
         Self {
+            deadline: cycles_at(65536),
             control: 0x34,
             period: 65536,
             origin: 0,
@@ -38,11 +48,11 @@ impl Default for Pit {
 impl Pit {
     pub(super) fn byte(&mut self, port: u16, value: Option<u8>, cycles: u64) -> Result<u8, Error> {
         // One virtual 100 MHz cycle per machine step, independent of JIT speed.
-        let tick = (u128::from(cycles) * 1_193_182 / 100_000_000) as u64;
+        let tick = ticks_at(cycles);
         self.access(port, value, tick)
     }
 
-    fn access(&mut self, port: u16, value: Option<u8>, tick: u64) -> Result<u8, Error> {
+    fn update(&mut self, tick: u64) {
         if let Some((start, period)) = self.pending {
             if tick >= start {
                 self.origin = start;
@@ -50,6 +60,16 @@ impl Pit {
                 self.pending = None;
             }
         }
+    }
+    pub(super) fn advance_edge(&mut self, cycles: u64) {
+        let tick = ticks_at(cycles);
+        self.update(tick);
+        let remaining = self.period - (tick - self.origin) % self.period;
+        self.deadline = cycles_at(tick + remaining);
+    }
+
+    fn access(&mut self, port: u16, value: Option<u8>, tick: u64) -> Result<u8, Error> {
+        self.update(tick);
         let remaining = if self.period == 0 {
             0
         } else {
@@ -59,6 +79,7 @@ impl Pit {
             (COMMAND, Some(control @ (0x34 | 0x3c))) => {
                 *self = Self {
                     control,
+                    deadline: u64::MAX,
                     period: 0,
                     ..Self::default()
                 };
@@ -83,6 +104,9 @@ impl Pit {
                     };
                     // A running rate generator finishes its current period.
                     self.pending = Some((tick + remaining.max(1), period));
+                    if self.period == 0 {
+                        self.deadline = cycles_at(tick + 1 + period);
+                    }
                     self.low_write = None;
                 } else {
                     self.low_write = Some(byte);
