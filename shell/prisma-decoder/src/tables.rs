@@ -249,10 +249,14 @@ pub enum TwoByteOpcode {
     MovXmmToGpr,
     /// MOVQ xmm/m64, xmm (66 0F D6 /r).
     MovqStore,
+    /// MOVHPS or MOVLHPS (0F 16 /r).
+    MovHigh,
     /// XORPS xmm, xmm/m128 (0F 57 /r).
     XorPs,
     /// PXOR xmm, xmm/m128 (66 0F EF /r).
     Pxor,
+    Pand,
+    Por,
     /// MOVSS/MOVSD scalar load (F3/F2 0F 10 /r).
     MovScalarLoad,
     /// UCOMISS/UCOMISD scalar comparison (0F/66 0F 2E /r).
@@ -487,8 +491,11 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0xBAu8 => TwoByteOpcode::BtGroup,
         0xC7u8 => TwoByteOpcode::Cmpxchg8b16b,
         0xC8u8..=0xCFu8 => TwoByteOpcode::Bswap,
+        0x16u8 => TwoByteOpcode::MovHigh,
         0xD6u8 => TwoByteOpcode::MovqStore,
         0xD7u8 => TwoByteOpcode::Pmovmskb,
+        0xDBu8 => TwoByteOpcode::Pand,
+        0xEBu8 => TwoByteOpcode::Por,
         0xEFu8 => TwoByteOpcode::Pxor,
         0xFEu8 => TwoByteOpcode::Paddd,
         0x38u8 => TwoByteOpcode::ThreeByte0F38,

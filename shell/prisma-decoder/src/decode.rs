@@ -1147,6 +1147,12 @@ fn decode_two_byte(
         tables::TwoByteOpcode::Paddd => {
             decode_paddd(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
+        tables::TwoByteOpcode::MovXmmToGpr if prefixes.rep == Some(0xf3) => {
+            decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
+        tables::TwoByteOpcode::MovHigh => {
+            decode_xmm_half(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::MovXmmToGpr => {
             decode_mov_xmm_to_gpr(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
@@ -1154,13 +1160,13 @@ fn decode_two_byte(
             decode_movq_store(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::XorPs => {
-            decode_xorps(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+            decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::ScalarFpBin => {
             decode_scalar_fp_bin(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::Pxor => {
-            decode_xorps(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        tables::TwoByteOpcode::Pxor | tables::TwoByteOpcode::Pand | tables::TwoByteOpcode::Por => {
+            decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::MovScalarLoad => {
             if prefixes.rep.is_none() && !prefixes.operand_override {
@@ -1952,7 +1958,7 @@ fn decode_shift_d_imm(
     Ok(2 + used)
 }
 
-fn decode_xorps(
+fn decode_vec_logic(
     prefixes: &PrefixSet,
     opcode: u8,
     bytes: &[u8],
@@ -1962,7 +1968,7 @@ fn decode_xorps(
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
         0x57 => !prefixes.operand_override && prefixes.rep.is_none(),
-        0xEF => prefixes.operand_override && prefixes.rep.is_none(),
+        0xdb | 0xeb | 0xef => prefixes.operand_override && prefixes.rep.is_none(),
         _ => false,
     };
     if !valid_prefix
@@ -2005,7 +2011,11 @@ fn decode_xorps(
     stmts.push(Stmt::new(
         Some(result),
         Op::VecBinOp(VecBinOp {
-            op: VecBinOpKind::Xor,
+            op: match opcode {
+                0xdb => VecBinOpKind::And,
+                0xeb => VecBinOpKind::Or,
+                _ => VecBinOpKind::Xor,
+            },
             lhs,
             rhs,
             lane: VecLane::B16,
@@ -2229,6 +2239,95 @@ fn decode_mov_xmm_to_gpr(
             }),
         ));
     }
+    Ok(1 + used)
+}
+
+// MOVQ loads the low half and clears the high half. MOVHPS/MOVLHPS
+// retain the old low half and take the source's low half as the new high.
+fn decode_xmm_half(
+    prefixes: &PrefixSet,
+    opcode: u8,
+    bytes: &[u8],
+    cursor: usize,
+    opcode_guest_pc: u64,
+    stmts: &mut Vec<Stmt>,
+) -> Result<usize, crate::DecodeError> {
+    let high = opcode == 0x16;
+    if prefixes.lock
+        || prefixes.segment.is_some()
+        || prefixes.addr_override
+        || prefixes.operand_override
+        || (high && prefixes.rep.is_some())
+    {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let (mr, _) = modrm::parse_modrm(bytes, cursor + 1)?;
+    let used = bytes_for_modrm(&mr, bytes, cursor + 1)?;
+    let dst = map_xmm_index(mr.reg, &prefixes.rex, true);
+    let size = OpSize::I64;
+    let from_scalar = |stmts: &mut Vec<Stmt>, value| {
+        let id = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(id),
+            Op::XmmFromGpr(XmmFromGpr { value, size }),
+        ));
+        id
+    };
+    let rhs = if mr.mod_ == 3 {
+        let src = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(src),
+            Op::LoadVecReg(LoadVecReg {
+                xmm_index: map_xmm_index(mr.rm, &prefixes.rex, false),
+            }),
+        ));
+        if high {
+            // MOVLHPS already selects only the low lane. Reuse it directly
+            // so the three vector pairs hold source, destination and result.
+            src
+        } else {
+            let lo = alloc_ref(stmts);
+            stmts.push(Stmt::new(
+                Some(lo),
+                Op::GprFromXmm(GprFromXmm { value: src, size }),
+            ));
+            from_scalar(stmts, lo)
+        }
+    } else {
+        let next = opcode_guest_pc.wrapping_add(2 + used as u64);
+        let (addr, len) = emit_addr_with_size_at(mr, prefixes, bytes, cursor + 1, next, stmts)?;
+        debug_assert_eq!(len, used);
+        let lo = alloc_ref(stmts);
+        stmts.push(Stmt::new(Some(lo), Op::LoadMem(LoadMem { addr, size })));
+        from_scalar(stmts, lo)
+    };
+    let value = if high {
+        let lhs = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(lhs),
+            Op::LoadVecReg(LoadVecReg { xmm_index: dst }),
+        ));
+        let result = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(result),
+            Op::VecUnpack(VecUnpack {
+                is_high: false,
+                lhs,
+                rhs,
+                lane: VecLane::D2,
+            }),
+        ));
+        result
+    } else {
+        rhs
+    };
+    stmts.push(Stmt::new(
+        None,
+        Op::StoreVecReg(StoreVecReg {
+            xmm_index: dst,
+            value,
+        }),
+    ));
     Ok(1 + used)
 }
 
@@ -13287,6 +13386,46 @@ mod tests {
             [.., Stmt { result: Some(scalar), op: Op::LoadMem(LoadMem { size: OpSize::I64, .. }) }, Stmt { result: Some(vector), op: Op::XmmFromGpr(XmmFromGpr { value, size: OpSize::I64 }) }, Stmt { result: None, op: Op::StoreVecReg(StoreVecReg { xmm_index: 0, value: stored }) }]
             if scalar == value && vector == stored
         ));
+    }
+
+    #[test]
+    fn decode_xmm_half_loads_preserve_direction_size_and_rip() {
+        let bytes = [0xf3, 0x44, 15, 0x7e, 0x05, 8, 0, 0, 0];
+        let d = decode_one_at(&bytes, 0, 0x2000).unwrap();
+        assert_eq!(d.bytes_consumed, 9);
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op,Op::Constant(ref c) if c.value==0x2011)));
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op,Op::LoadMem(ref x) if x.size==OpSize::I64)));
+        assert!(matches!(&d.stmts.last().unwrap().op,Op::StoreVecReg(x) if x.xmm_index==8));
+        let h = decode_one(&[15, 0x16, 0x44, 0x24, 0x18], 0).unwrap();
+        assert_eq!(h.bytes_consumed, 5);
+        assert!(h
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op,Op::VecUnpack(ref x) if x.lane==VecLane::D2 && !x.is_high)));
+        for i in 0..bytes.len() {
+            assert!(matches!(
+                decode_one(&bytes[..i], 0),
+                Err(crate::DecodeError::Truncated)
+            ));
+        }
+        for bad in [
+            &[0xf0, 15, 0x16, 0][..],
+            &[0x66, 15, 0x16, 0xc1],
+            &[0xf2, 15, 0x16, 0],
+            &[0xf3, 15, 0x16, 0],
+            &[0xf2, 15, 0x7e, 0],
+            &[0xf3, 0x66, 15, 0x7e, 0xc1],
+            &[15, 0xdb, 0xc1],
+            &[15, 0xeb, 0xc1],
+        ] {
+            assert!(decode_one(bad, 0).is_err(), "{bad:x?}");
+        }
     }
 
     #[test]
