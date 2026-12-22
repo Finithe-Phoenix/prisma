@@ -1,4 +1,4 @@
-//! Small long-mode subset. No interrupt delivery, paging or guest memory yet.
+//! Register controls and interrupt shadow for the long-mode subset.
 use prisma_runtime::executor::CpuStateFrame;
 
 const IF: u64 = 1 << 9;

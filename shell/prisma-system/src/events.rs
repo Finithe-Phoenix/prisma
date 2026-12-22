@@ -1,0 +1,316 @@
+//! Long-mode interrupt and trap gates with bounded linear guest RAM.
+//! Table and stack failures return to the caller before guest state is committed.
+use super::control::{Control, Fault};
+use prisma_runtime::executor::{gpr::RSP, CpuStateFrame};
+
+const IF: u64 = 1 << 9;
+const IOPL: u64 = 3 << 12;
+const NT: u64 = 1 << 14;
+const RF: u64 = 1 << 16;
+const VM: u64 = 1 << 17;
+const TF: u64 = 1 << 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Error {
+    Address,
+    Limit,
+    Descriptor,
+    NotPresent,
+    Privilege,
+    Unsupported,
+    Execution,
+    Masked,
+    Control(Fault),
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+// Flat 48-bit addressing only. No cast of a guest address to a host pointer.
+fn canonical(value: u64) -> Result<u64> {
+    match value >> 47 {
+        0 | 0x1ffff => Ok(value),
+        _ => Err(Error::Address),
+    }
+}
+
+fn range(addr: u64, len: usize) -> Result<std::ops::Range<usize>> {
+    let first = usize::try_from(canonical(addr)?).map_err(|_| Error::Address)?;
+    let end = first.checked_add(len).ok_or(Error::Address)?;
+    Ok(first..end)
+}
+
+#[derive(Default)]
+pub(super) struct Ram(Box<[u8]>);
+
+impl Ram {
+    pub(super) fn new(size: usize) -> Self {
+        Self(vec![0; size].into_boxed_slice())
+    }
+
+    pub(super) fn read<const N: usize>(&self, addr: u64) -> Result<[u8; N]> {
+        let data = self.0.get(range(addr, N)?).ok_or(Error::Address)?;
+        data.try_into().map_err(|_| Error::Address)
+    }
+
+    pub(super) fn write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.0
+            .get_mut(range(addr, data.len())?)
+            .ok_or(Error::Address)?
+            .copy_from_slice(data);
+        Ok(())
+    }
+
+    pub(super) fn word(&self, addr: u64) -> Result<u64> {
+        Ok(u64::from_le_bytes(self.read(addr)?))
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct Table {
+    base: u64,
+    limit: u16,
+}
+
+impl Table {
+    fn address(self, offset: u16, size: u16) -> Result<u64> {
+        if offset.checked_add(size - 1).ok_or(Error::Limit)? > self.limit {
+            return Err(Error::Limit);
+        }
+        self.base.checked_add(offset.into()).ok_or(Error::Address)
+    }
+
+    fn selector(self, sel: u16, width: u16) -> Result<u64> {
+        if sel & !3 == 0 || sel & 4 != 0 {
+            return Err(Error::Descriptor);
+        }
+        self.address(sel & !7, width)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Event {
+    Interrupt(u8),
+    GeneralProtection(u32),
+}
+
+#[derive(Default)]
+pub(super) struct Machine {
+    pub(super) ram: Ram,
+    pub(super) frame: CpuStateFrame,
+    pub(super) control: Control,
+    pub(super) rip: u64,
+    pub(super) cs: u16,
+    pub(super) ss: u16,
+    gdtr: Table,
+    idtr: Table,
+    task: Option<Table>,
+}
+
+impl Machine {
+    pub(super) fn new(size: usize) -> Self {
+        Self {
+            ram: Ram::new(size),
+            cs: 8,
+            ss: 16,
+            ..Self::default()
+        }
+    }
+
+    fn privileged(&self) -> Result<()> {
+        if self.control.cpl == 0 {
+            Ok(())
+        } else {
+            Err(Error::Privilege)
+        }
+    }
+
+    // LGDT and LIDT in long mode read a 10-byte pseudo-descriptor.
+    pub(super) fn load_table(&mut self, addr: u64, idt: bool) -> Result<()> {
+        self.privileged()?;
+        let value = u128::from_le_bytes({
+            let mut buf = [0; 16];
+            buf[..10].copy_from_slice(&self.ram.read::<10>(addr)?);
+            buf
+        });
+        let table = Table {
+            limit: value as u16,
+            base: canonical((value >> 16) as u64)?,
+        };
+        if idt {
+            self.idtr = table;
+        } else {
+            self.gdtr = table;
+        }
+        Ok(())
+    }
+
+    // LTR caches the 64-bit TSS base and limit and marks an available TSS busy.
+    pub(super) fn load_task(&mut self, sel: u16) -> Result<()> {
+        self.privileged()?;
+        let ptr = self.gdtr.selector(sel, 16)?;
+        let raw = u128::from_le_bytes(self.ram.read(ptr)?);
+        let access = (raw >> 40) as u8;
+        if access & 0x1f != 9 || raw >> 96 != 0 {
+            return Err(Error::Descriptor);
+        }
+        if access & 0x80 == 0 {
+            return Err(Error::NotPresent);
+        }
+        if (raw >> 55) & 1 != 0 || (raw >> 48) & 15 != 0 {
+            return Err(Error::Unsupported);
+        }
+        let base = ((raw >> 16) as u64 & 0xff_ffff) | ((raw >> 32) as u64 & !0xff_ffff);
+        let task = Table {
+            base: canonical(base)?,
+            limit: raw as u16,
+        };
+        if task.limit < 103 {
+            return Err(Error::Limit);
+        }
+        self.ram.write(ptr, &(raw | (2 << 40)).to_le_bytes())?;
+        self.task = Some(task);
+        Ok(())
+    }
+
+    // Only 64-bit nonconforming code and writable data segments are modeled.
+    fn segment(&self, sel: u16, code: bool) -> Result<u8> {
+        let raw = self.ram.word(self.gdtr.selector(sel, 8)?)?;
+        let access = (raw >> 40) as u8;
+        let valid = if code {
+            access & 0x1c == 0x18 && (raw >> 53) & 3 == 1
+        } else {
+            access & 0x1a == 0x12
+        };
+        if !valid {
+            return Err(Error::Descriptor);
+        }
+        if access & 0x80 == 0 {
+            return Err(Error::NotPresent);
+        }
+        Ok((access >> 5) & 3)
+    }
+
+    pub(super) fn deliver(&mut self, event: Event) -> Result<()> {
+        let (vector, error) = match event {
+            Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
+            Event::Interrupt(_) => return Err(Error::Masked),
+            Event::GeneralProtection(code) => (13, Some(code)),
+        };
+        let gate = self
+            .ram
+            .read::<16>(self.idtr.address(u16::from(vector) * 16, 16)?)?;
+        if !matches!(gate[5] & 0x1f, 14 | 15) || gate[4] & 0xf8 != 0 || gate[12..] != [0; 4] {
+            return Err(Error::Descriptor);
+        }
+        if gate[5] & 0x80 == 0 {
+            return Err(Error::NotPresent);
+        }
+        let target = canonical(u64::from_le_bytes([
+            gate[0], gate[1], gate[6], gate[7], gate[8], gate[9], gate[10], gate[11],
+        ]))?;
+        let cs = u16::from_le_bytes([gate[2], gate[3]]);
+        let dpl = self.segment(cs, true)?;
+        if dpl > self.control.cpl {
+            return Err(Error::Privilege);
+        }
+        let switch = dpl < self.control.cpl;
+        let ist = u16::from(gate[4] & 7);
+        let old_rsp = self.frame.gpr[RSP];
+        let stack = if switch || ist != 0 {
+            let offset = if ist == 0 {
+                4 + 8 * u16::from(dpl)
+            } else {
+                36 + 8 * (ist - 1)
+            };
+            self.ram
+                .word(self.task.ok_or(Error::Descriptor)?.address(offset, 8)?)?
+        } else {
+            old_rsp
+        };
+        // The saved flags for a fault set RF. The handler starts with RF clear.
+        let saved = self.frame.rflags | if error.is_some() { RF } else { 0 };
+        let words = [
+            u64::from(error.unwrap_or_default()),
+            self.rip,
+            self.cs.into(),
+            saved,
+            old_rsp,
+            self.ss.into(),
+        ];
+        let mut buf = [0; 48];
+        for (i, value) in words.into_iter().enumerate() {
+            buf[8 * i..8 * i + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let data = if error.is_some() { &buf[..] } else { &buf[8..] };
+        let rsp = (canonical(stack)? & !15)
+            .checked_sub(data.len() as u64)
+            .ok_or(Error::Address)?;
+        self.ram.write(rsp, data)?;
+        self.frame.gpr[RSP] = rsp;
+        self.frame.rflags &= !(TF | NT | RF | VM);
+        if gate[5] & 15 == 14 {
+            self.frame.rflags &= !IF;
+        }
+        if switch {
+            self.ss = dpl.into();
+        }
+        self.cs = (cs & !3) | u16::from(dpl);
+        self.control.cpl = dpl;
+        self.control.halted = false;
+        self.control.after_ordinary();
+        self.rip = target;
+        Ok(())
+    }
+
+    // The handler must consume any error code before IRETQ.
+    pub(super) fn iretq(&mut self) -> Result<()> {
+        let old = self.frame.rflags;
+        if old & NT != 0 {
+            return Err(Error::Unsupported);
+        }
+        let data = self.ram.read::<40>(self.frame.gpr[RSP])?;
+        let mut words = [0u64; 5];
+        for (i, word) in words.iter_mut().enumerate() {
+            *word = u64::from_le_bytes(
+                data[8 * i..8 * i + 8]
+                    .try_into()
+                    .map_err(|_| Error::Address)?,
+            );
+        }
+        let [rip, cs, flags, rsp, ss] = words;
+        canonical(rip)?;
+        canonical(rsp)?;
+        let (cs, ss) = (cs as u16, ss as u16);
+        let new_cpl = (cs & 3) as u8;
+        let cpl = self.control.cpl;
+        if new_cpl < cpl || self.segment(cs, true)? != new_cpl {
+            return Err(Error::Privilege);
+        }
+        if ss & !3 == 0 {
+            if new_cpl == 3 {
+                return Err(Error::Descriptor);
+            }
+        } else if (ss & 3) as u8 != new_cpl || self.segment(ss, false)? != new_cpl {
+            return Err(Error::Privilege);
+        }
+        if flags & (VM | NT) != 0 {
+            return Err(Error::Unsupported);
+        }
+        let mut writable = 0x25_0dd5; // arithmetic flags, TF, DF, RF, AC and ID
+        if cpl == 0 {
+            writable |= IOPL;
+        }
+        if u64::from(cpl) <= ((old & IOPL) >> 12) {
+            writable |= IF;
+        }
+        self.frame.rflags = (old & !writable) | (flags & writable) | 2;
+        self.frame.cf = self.frame.rflags & 1;
+        self.frame.gpr[RSP] = rsp;
+        self.cs = cs;
+        self.ss = ss;
+        self.rip = rip;
+        self.control.cpl = new_cpl;
+        self.control.after_ordinary();
+        Ok(())
+    }
+}

@@ -1,7 +1,9 @@
-//! Fixed, memory-free x86-64 diagnostic. Never execute caller-supplied bytes.
+//! Fixed x86-64 diagnostics with isolated guest memory. Never execute caller-supplied bytes.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod control;
+mod events;
+mod scenario;
 use control::{Control, Fault};
 use prisma_runtime::executor::{execute_block, CpuStateFrame, EXIT_NORMAL};
 use prisma_translator::Translator;
@@ -121,7 +123,9 @@ pub fn diagnostic() -> String {
         && user.executed == 1;
     let mut cpu = Cpu::default();
     let stop = cpu.run(true);
-    let passed = blocked
+    let events = scenario::run();
+    let passed = events.is_ok()
+        && blocked
         && protection
         && stop.is_ok()
         && cpu.offset == PROBE.len()
@@ -143,10 +147,24 @@ pub fn diagnostic() -> String {
     } else {
         "fallo de control"
     };
+    let detail = events.map_or_else(
+        |err| format!("Eventos · fallo {err:?}"),
+        |r| {
+            format!(
+                "IRQ 32 · HLT → {:#x}\n#GP(0) · {:#x} → {:#x}\nIRETQ × {} · JIT × {} · RAX={}",
+                r.irq.unwrap_or_default(),
+                r.fault.unwrap_or_default(),
+                r.resume.unwrap_or_default(),
+                r.returns,
+                r.blocks,
+                r.rax
+            )
+        },
+    );
     format!(
-        "{result} · CPU x86-64 de prueba\n{}\nBloques traducidos {} · ejecutados {}\nCPL 0  {} · RIP {:#x}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nPrueba aislada sin kernel ni disco.",
-        cpu.trace, cpu.translated, cpu.executed, kernel_exit, BASE + cpu.offset as u64,
-        fault, BASE + user.offset as u64, gate
+        "{result} · CPU x86-64 de prueba\n\nControl de privilegios\nCPL 0  {} · RIP {:#x} · RAX={}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nInterrupciones y retorno\n{}\n\nPrueba aislada sin kernel ni disco.\n\nTraza inicial\n{}",
+        kernel_exit, BASE + cpu.offset as u64, cpu.frame.gpr[0],
+        fault, BASE + user.offset as u64, gate, detail, cpu.trace
     )
 }
 

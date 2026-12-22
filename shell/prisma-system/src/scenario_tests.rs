@@ -1,0 +1,162 @@
+use super::*;
+
+fn configured() -> Machine {
+    let mut m = image().unwrap();
+    for _ in 0..2 {
+        let bytes = m.ram.read::<7>(m.rip).unwrap();
+        system(&mut m, &bytes).unwrap();
+    }
+    m.frame.gpr[0] = 40;
+    system(&mut m, &[15, 0, 0xd8]).unwrap();
+    m
+}
+
+#[test]
+fn switch_to_tss_and_restore_exact_fault_frame() {
+    let mut m = configured();
+    m.iretq().unwrap();
+    assert_eq!((m.control.cpl, m.rip, m.ss, m.cs), (3, USER, 0x23, 0x1b));
+    let fault = m.ram.read::<3>(USER).unwrap();
+    assert_eq!(
+        system(&mut m, &fault),
+        Err(Error::Control(Fault::Protection))
+    );
+    assert_eq!(m.control.cr2, 0);
+    m.deliver(Event::GeneralProtection(0)).unwrap();
+    assert_eq!(
+        (m.rip, m.cs, m.ss, m.frame.gpr[RSP]),
+        (GP, 8, 0, KSTACK - 48)
+    );
+    for (i, expected) in [0, USER, 0x1b, 0x10202, USTACK, 0x23]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(m.ram.word(KSTACK - 48 + 8 * i as u64).unwrap(), expected);
+    }
+    // IRETQ does not implicitly pop a fault's error code.
+    assert!(m.iretq().is_err());
+    assert_eq!(m.frame.gpr[RSP], KSTACK - 48);
+    m.frame.gpr[RSP] += 8;
+    m.iretq().unwrap();
+    assert_eq!(
+        (m.control.cpl, m.rip, m.frame.gpr[RSP], m.frame.rflags),
+        (3, USER, USTACK, 0x10202)
+    );
+}
+
+#[test]
+fn pending_irq_respects_sti_shadow_and_restores_unaligned_stack() {
+    let mut m = configured();
+    m.frame.gpr[RSP] -= 3;
+    assert_eq!(m.deliver(Event::Interrupt(32)), Err(Error::Masked));
+    system(&mut m, &[0xfb]).unwrap();
+    assert_eq!(m.deliver(Event::Interrupt(32)), Err(Error::Masked));
+    system(&mut m, &[0xf4]).unwrap();
+    let next = m.rip;
+    assert!(m.control.halted);
+    m.deliver(Event::Interrupt(32)).unwrap();
+    assert!(!m.control.halted);
+    assert_eq!((m.frame.gpr[RSP], m.rip), (RETURN - 16 - 40, IRQ));
+    assert_eq!(m.frame.rflags & 512, 0);
+    m.iretq().unwrap();
+    assert_eq!((m.rip, m.frame.gpr[RSP]), (next, RETURN - 3));
+    assert!(m.control.accepts_maskable(&m.frame));
+}
+
+#[test]
+fn ist_and_trap_gate_keep_if_and_switch_stack() {
+    let mut m = configured();
+    m.frame.rflags = 0x203;
+    m.ram.write(TSS + 36, &KSTACK.to_le_bytes()).unwrap();
+    m.ram.write(IDT + 32 * 16 + 4, &[1, 0x8f]).unwrap();
+    m.deliver(Event::Interrupt(32)).unwrap();
+    assert_eq!(m.frame.gpr[RSP], KSTACK - 40);
+    assert_eq!(m.frame.rflags, 0x203);
+    m.frame.cf = 0;
+    m.iretq().unwrap();
+    assert_eq!((m.frame.gpr[RSP], m.frame.cf), (RETURN, 1));
+}
+
+#[test]
+fn invalid_gate_never_changes_the_guest() {
+    for (offset, byte, err) in [
+        (2, 0, Error::Descriptor),
+        (4, 8, Error::Descriptor),
+        (5, 14, Error::NotPresent),
+        (5, 0x89, Error::Descriptor),
+        (10, 1, Error::Address),
+        (14, 1, Error::Descriptor),
+    ] {
+        let mut m = configured();
+        m.ram.write(IDT + 32 * 16 + offset, &[byte]).unwrap();
+        m.frame.rflags = 0x202;
+        m.control.halted = true;
+        let sentinel = m.ram.read::<48>(RETURN - 48).unwrap();
+        let pc = m.rip;
+        assert_eq!(m.deliver(Event::Interrupt(32)), Err(err));
+        assert_eq!(
+            (m.frame.gpr[RSP], m.frame.rflags, m.rip),
+            (RETURN, 0x202, pc)
+        );
+        assert!(m.control.halted);
+        assert_eq!(m.ram.read::<48>(RETURN - 48).unwrap(), sentinel);
+    }
+}
+
+#[test]
+fn reject_partial_table_and_cross_boundary_stack() {
+    let mut m = configured();
+    m.frame.rflags = 0x202;
+    assert_eq!(m.deliver(Event::Interrupt(33)), Err(Error::Limit));
+    assert_eq!(m.load_table(0xaff7, true), Err(Error::Address));
+    m.frame.gpr[RSP] = 0xb010;
+    let sentinel = m.ram.read::<24>(0xafe8).unwrap();
+    assert_eq!(m.deliver(Event::Interrupt(32)), Err(Error::Address));
+    assert_eq!(m.ram.read::<24>(0xafe8).unwrap(), sentinel);
+    assert_eq!(m.frame.gpr[RSP], 0xb010);
+    m.frame.gpr[RSP] = 8;
+    assert_eq!(m.deliver(Event::Interrupt(32)), Err(Error::Address));
+    assert!(m.ram.write(u64::MAX, &[1]).is_err());
+}
+
+#[test]
+fn bad_iret_and_busy_tss_fail_without_committing() {
+    let mut m = configured();
+    assert_eq!(m.load_task(40), Err(Error::Descriptor));
+    for (slot, invalid) in [
+        (0, 1u64 << 47),
+        (8, 0),
+        (8, 0x0b),
+        (16, 1 << 17),
+        (24, 1 << 48),
+        (32, 0),
+        (32, 0x10),
+    ] {
+        let value = m.ram.word(RETURN + slot).unwrap();
+        m.ram.write(RETURN + slot, &invalid.to_le_bytes()).unwrap();
+        let before = (m.rip, m.cs, m.ss, m.frame.gpr[RSP], m.frame.rflags);
+        assert!(m.iretq().is_err());
+        assert_eq!(
+            before,
+            (m.rip, m.cs, m.ss, m.frame.gpr[RSP], m.frame.rflags)
+        );
+        m.ram.write(RETURN + slot, &value.to_le_bytes()).unwrap();
+    }
+    m.iretq().unwrap();
+    assert_eq!(m.load_table(0x2800, false), Err(Error::Privilege));
+    assert_eq!(m.load_task(40), Err(Error::Privilege));
+    assert_eq!(m.control.cpl, 3);
+}
+
+#[test]
+fn restricted_jit_accepts_no_memory_operands() {
+    assert_eq!(jit_len(&[0x83, 0, 1]), None);
+    assert_eq!(jit_len(&[0x48, 0x83, 2, 3]), None);
+    assert_eq!(jit_len(&[0xb8, 1, 2, 3]), None);
+    assert_eq!(jit_len(&[0x0f, 0x05]), None);
+    let mut m = configured();
+    assert_eq!(
+        system(&mut m, &[0x0f, 0x05]),
+        Err(Error::Control(Fault::Unsupported))
+    );
+}
