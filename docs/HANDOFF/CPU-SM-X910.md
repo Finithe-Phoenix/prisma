@@ -4,6 +4,128 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Salida serie del descompresor · APK 0.16-lab
+
+La tableta tiene instalado `dev.prismaemu.linux` 0.16-lab. En **Kernel
+amd64** se entra directamente en el vmlinuz de la ISO, con una vCPU y
+96 MiB de RAM. Tres ejecuciones en la SM-X910 devolvieron informes
+idénticos y el mismo recorrido que el intérprete de pruebas del host.
+La interfaz **CPU x86-64** conserva los tres resultados de control de 0.14.
+El perfil ARM64 se mantuvo separado. Su archivo testigo no cambió.
+
+| Medida | Resultado físico |
+| --- | --- |
+| Instrucciones retiradas | 533 079, de las cuales 236 505 pasaron por el JIT |
+| Reutilizaciones | 180 128 de código ARM64 y 395 804 de IR |
+| Recorrido de RIP y registros generales | `7b36a12780590212` |
+| Primer RIP fuera del intervalo de carga inicial | 0x4da4bc0 |
+| Última instrucción completada | 0x4da7790 |
+| Instrucción pendiente | CDQE en 0x4da7793, bytes 48 98 |
+| Salida COM1 | `KASLR disabled: 'nokaslr' on cmdline.`, cero bytes omitidos |
+
+El texto de COM1 lo emitió el descompresor. Es la confirmación de la
+opción `nokaslr` elegida para este ensayo de direcciones reproducibles.
+Faltan la descompresión completa, la consola interactiva, reloj e
+interrupciones de dispositivos, el initramfs y el disco. Este diagnóstico
+no acredita el arranque desde la ISO, el escritorio o Firefox.
+
+```text
+APK 0.16    7ca2d153fdf4f48cf8ffd27bbd437420b2487cb756e9bba631328f5f6c863ae8
+Informe     57b1663144e322d638c9dd5032078f6c96ce59ce022420b03e1fd2d1f401544a
+```
+
+### Reproducción del recorrido
+
+Conservar el medio original. Extraer únicamente `live/vmlinuz` y cotejar las
+huellas de la sección 0.15. Usar una copia en el sistema de archivos nativo
+de Ubuntu 22.04 WSL2. Para la prueba física, el archivo debe estar bajo
+`no_backup/parrot-7.5-amd64.vmlinuz` del paquete de laboratorio.
+La verificación se repite dentro de Rust al pulsar el botón. Con el
+escritorio cerrado, pulsar **Kernel amd64**, guardar el mensaje, cerrar y
+repetir tres veces en total. Comparar el informe completo. Repetir los
+controles de **CPU x86-64**. No publicar el kernel ni el APK.
+
+En el host se utilizó la ruta local que sigue. La variable
+`PRISMA_LAB_VMLINUZ` debe estar definida para que la prueba opcional
+ejecute el caso del kernel real. Verificar la presencia de `HOST IR` en el
+registro. La ejecución sin esta variable solo prueba los casos integrados.
+
+```bash
+cd ~/prisma
+export PRISMA_LAB_VMLINUZ="$HOME/prisma-logs/F3-WN-019-20261221/desktop/parrot-7.5.vmlinuz"
+test -s "$PRISMA_LAB_VMLINUZ" || exit 1
+cargo +stable test --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system -p prisma-decoder --all-targets -- --nocapture
+cargo +stable clippy --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system -p prisma-decoder --all-targets --no-deps -- -D warnings
+```
+
+En 0.16 pasaron 355 pruebas de Rust y, en un ciclo separado, 350 de
+biblioteca con ASan y comprobación de fugas. También pasaron formato,
+Clippy del host y Android ARM64, 22 pruebas del compañero y 1 181 casos
+del núcleo con 7 674 verificaciones. Los registros de cada orden y código
+de salida están en `~/prisma-logs/F3-WN-019-20261221/`, con prefijos
+`sys001i`, `sys001j` y `fluidSys001`. La primera compilación de las
+pruebas escalares necesitó importar los símbolos de su módulo padre.
+Clippy detectó un cálculo de paridad y literales de test sin separadores.
+Se conservaron los fallos y las repeticiones finales terminaron con código
+0. Las capturas y trazas físicas están bajo
+`Prisma/diagnostics/SM-X910-20261221/desktop` en LocalAppData.
+Los informes de kernel de esta revisión son `sys001j-kernel-1.txt` a
+`sys001j-kernel-3.txt`.
+
+### Matriz adicional de ejecución
+
+| Instrucciones | Ejecución y control | Prueba |
+| --- | --- | --- |
+| MOV, LEA, TEST y CMOV con memoria | Decodificador Rust, IR escalar y MMU. Conservar estado en fallo | scalar_tests.rs y regresiones de RIP en decode.rs |
+| CALL, RET, RETFQ, PUSH, POP y POPFQ | Acceso a pila invitada, verificación de destino y CS | Cambio de GDT en la entrada real y prueba de selector inválido |
+| MOVS y STOS con REP | Copia por elemento con DF. Reintento por #PF | Copia inversa y fallo en el segundo elemento |
+| DIV, IDIV, ADC, SBB, IMUL y desplazamientos | Control de desbordamiento y excepciones. #DE sin código | scalar_tests.rs |
+| IN y OUT de byte | Verificar privilegios y conservar bits altos, COM1 por sondeo | serial.rs y mensaje de la tableta |
+
+El commit `cb3a16c6` corrigió CMOV relativo a RIP y desplazamientos
+incompletos de ModR/M. `8a62ff7f` incorporó la caché de IR, la nueva
+cobertura de CPU y el puerto serie.
+
+## Primera entrada al kernel de la ISO · APK 0.15-lab
+
+El 21 de diciembre, la SM-X910 ejecutó parte del descompresor amd64 del
+kernel de Parrot 7.5 con Prisma Core. Se ejecutó el punto de entrada del
+kernel comprimido, sin firmware ni initramfs. No se alcanzó la consola de
+Linux. No hay escritorio amd64 o Firefox del invitado disponibles todavía.
+
+Se verificó de nuevo la huella SHA-256 de la ISO frente al registro del medio
+firmado. Se extrajo `live/vmlinuz` sin modificar sus 14 328 320 bytes. La
+primera transferencia USB quedó truncada. Se repitió y se verificó el
+archivo completo en el directorio privado de la app. La ISO y el kernel
+quedan fuera del repositorio. La compilación del APK tampoco los incluye.
+
+| Punto observado | Resultado |
+| --- | --- |
+| Kernel | 7.2.11+parrot7.1-amd64, protocolo 0x020f |
+| Carga | Imagen protegida en el offset 0x5000, entrada 0x5200 del archivo, RIP 0x1000200 |
+| Recorrido | 65 536 instrucciones, 26 360 por el JIT ARM64 y 26 151 reutilizaciones de código |
+| Primer RIP fuera de la carga inicial | 0x4da4bc0 después de la copia del invitado |
+| Última instrucción completada | 0x4dc2b57, límite de diagnóstico en 0x4dc2b5b |
+| Huella del recorrido | `f033b3c4e965cd86` tanto en el intérprete de pruebas como en la tableta |
+
+Tres informes de kernel idénticos y tres informes de CPU iguales a 0.14.
+El testigo del perfil ARM64 conservó la misma huella. El ejecutor de host
+es una referencia interna, no una segunda implementación independiente.
+
+```text
+ISO 7.5    37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97
+vmlinuz    a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606
+APK 0.15   7f9bf70719133bae4a8acf658b723df8ed762a75fffa2e298f78898b5f1e89a3
+Informe    1ff73507981e792f712205000e1f51cd0fc09110f70e8ace158a6ef90c8c64e0
+```
+
+El cambio `2c6800fc` corrige el cálculo de las direcciones RIP de grupo 3
+cuando hay prefijos e inmediatos. `fb0ffdec` añade el cargador y la prueba.
+El diagnóstico independiente de CPU sigue disponible aunque falte la
+imagen del kernel. Ver el [contrato de entrada](../rfc/0024-system-cpu-probe.md).
+
 ## Código modificado y reutilización · APK 0.14-lab
 
 Sobre la versión anterior se añadieron una [caché de traducciones](../../shell/prisma-system/src/jit.rs)

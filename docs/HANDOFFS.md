@@ -2,13 +2,12 @@
 
 ## F3-SYS-001 · SM-X910 · 21 de diciembre de 2026
 
-La [prueba 0.14](HANDOFF/CPU-SM-X910.md) de `0d533e68` comprueba la
-reutilización del JIT y el reemplazo de código por otra dirección virtual.
-La [prueba 0.13](HANDOFF/CPU-SM-X910.md) de `275fd8c3` verifica en la
-tableta el salto de 32 a 64 bits y la recuperación de #PF. La MMU y
-el despachador se incorporaron en `f8570179` y `8eb8027a`. Reanudar la
-[fase de CPU](BACKLOG.md#sistema-x86-64-en-android) en Rust. Ampliar
-operandos y banderas, probar cambios de contexto y cubrir fallos fuera
-de las imágenes cerradas. Queda pendiente el kernel mínimo.
+La [prueba 0.16](HANDOFF/CPU-SM-X910.md) de `8a62ff7f` llegó a la salida
+serie del descompresor en la tableta. F3-SYS-001 sigue en curso. Continuar en
+Rust con CDQE en 0x4da7793. Comparar la huella del recorrido de registros
+a 533 079 instrucciones, añadir una regresión y conservar la validación
+negativa del kernel modificado. No saltar instrucciones para avanzar.
+Reproducir con PRISMA_LAB_VMLINUZ y **Kernel amd64**. El perfil ARM64
+es independiente de esta prueba.
 
 [Estado del dispositivo y archivos previos](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).

@@ -11,12 +11,11 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.14 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó tres ciclos
-idénticos en la SM-X910. El motor Rust combina JIT de registros y control
-interpretado. Ahora pasa de 32 a 64 bits, entrega un fallo de página y
-reintenta la lectura después de que el invitado actualice su tabla.
-El JIT reutilizó dos veces un bloque y detectó una modificación a través
-de otra dirección virtual. La fase de CPU continúa abierta.
+El [APK 0.16 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó 533 079
+instrucciones del descompresor de Parrot amd64 por ciclo en la SM-X910.
+En tres ciclos se recibió el mismo mensaje serie y la misma huella que
+en el intérprete de pruebas. El siguiente opcode pendiente es CDQE.
+No hay aún una consola interactiva del kernel.
 
 ## Inventario anterior
 

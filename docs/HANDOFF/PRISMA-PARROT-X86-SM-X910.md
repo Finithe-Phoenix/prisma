@@ -2,11 +2,10 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.14-lab instalado incluye la [prueba de CPU](CPU-SM-X910.md).
-Tres ciclos idénticos verificaron el salto de 32 a 64 bits y la reparación
-de una página por el invitado, además de interrupciones y llamadas
-rápidas. Se comprobó la reutilización de dos traducciones y el reemplazo
-de una instrucción por el invitado. Siguen pendientes el kernel y el arranque desde disco.
+El APK 0.16-lab en la SM-X910 ejecuta el descompresor del kernel de
+Parrot amd64 con Prisma. La [prueba de kernel](CPU-SM-X910.md) llega
+a COM1 y se detiene en CDQE en 0x4da7793. No se ha alcanzado una terminal.
+Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
 Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,

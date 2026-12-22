@@ -2,9 +2,9 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba de CPU 0.14](HANDOFF/CPU-SM-X910.md) verifica en la tableta
-el salto de 32 a 64 bits, la paginación y el retorno de excepciones en Rust.
-El arranque del kernel por Prisma sigue pendiente.
+La [prueba de kernel 0.16](HANDOFF/CPU-SM-X910.md) ejecuta en la SM-X910
+las primeras 533 079 instrucciones del descompresor amd64 de Parrot.
+Hay salida serie temprana. El arranque completo del kernel sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -124,10 +124,13 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [ ] Extender la MMU al mapa del kernel. Verificar cambios de espacio
   y la invalidación de bloques enlazados.
 
-- [ ] Empezar con una vCPU, consola serie, mapa de memoria, reloj, temporizadores,
+- [x] En el ensayo de CPU de 0.16, entrar por el protocolo de 64 bits con
+  una vCPU y mapa E820. Comprobar un mensaje temprano por COM1 y la
+  huella del recorrido en la tableta. La prueba usa el vmlinuz extraído.
+- [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.
-- [ ] Implementar arranque directo controlado y consola de diagnóstico. Añadir
+- [ ] Ampliar el arranque directo y la consola de diagnóstico. Añadir
   cancelación, reinicio y liberación de memoria, mapas, descriptores e hilos.
 
 **Salida.** Un kernel Linux x86-64 mínimo escribe en la consola serie en la
