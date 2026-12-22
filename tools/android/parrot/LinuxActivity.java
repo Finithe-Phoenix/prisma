@@ -30,8 +30,23 @@ public final class LinuxActivity extends Activity {
     private Button open;
     private Button resolution;
 
+    // The dashboard can resume before X11 has released its files and processes.
+    private static java.lang.ref.WeakReference<LinuxActivity> visible =
+        new java.lang.ref.WeakReference<>(null);
+
+    static void desktopClosed() {
+        LinuxActivity dashboard=visible.get();
+        if(dashboard!=null) dashboard.refreshDesktop();
+    }
+
+    @Override protected void onPause() {
+        if(visible.get()==this) visible.clear();
+        super.onPause();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        visible=new java.lang.ref.WeakReference<>(this);
         refreshDesktop();
     }
 

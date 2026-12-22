@@ -240,7 +240,11 @@ public final class DesktopActivity extends Activity {
                 if(reader!=null) reader.join();
             } catch(IOException ignored) {}
             catch(InterruptedException e) {Thread.currentThread().interrupt();}
-            finally {screen.close();inUse.set(false);}
+            finally {
+                screen.close();
+                inUse.set(false);
+                runOnUiThread(LinuxActivity::desktopClosed);
+            }
         }
     }
 
