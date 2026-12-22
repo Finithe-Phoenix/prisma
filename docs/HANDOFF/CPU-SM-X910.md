@@ -4,13 +4,183 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
-## systemd amd64 · paso 3.7 en curso
+## systemd amd64 · paso 3.7 verificado
+
+El motor Rust de Prisma ejecutó systemd amd64 de Parrot como PID 1
+en la SM-X910. Dos arranques independientes alcanzaron la detención
+ordenada del kernel sin controlador de apagado eléctrico. La prueba
+usa unidades de laboratorio en un ramdisk fuera del APK 0.80. Quedan
+pendientes Debian mínimo, el initramfs oficial y el arranque de la ISO.
+
+### Comprobación de CPU y ejecución del cargador
+
+El cuarto intento usa el perfil de servicios con CMOV, CX8 y MMX
+en el kernel y en espacio de usuario. Los demás perfiles mantienen
+su CPUID. El programa ARM64 de este intento tiene SHA-256
+`d1e02a10d8f3a4bb7dcff0edf8c8f6b10fdb568afb951cb647a4a3f00c4c173a`.
+Se conserva el ejecutable original de glibc extraído de Parrot.
+La configuración de CPU es independiente de la cantidad de RAM.
+
+La [prueba de MMX](../../shell/prisma-system/src/fpu/mmx.rs) comparó
+44 operaciones de registros en Rust con el procesador anfitrión x86-64.
+Se cubrieron 225 pares de valores por operación y coincidieron los
+9 900 resultados. El primer ensayo de despacho creó una máquina sin
+tablas de páginas y falló al leer el código. Se corrigió la preparación
+de la RAM de prueba. También se verificaron registros físicos x87,
+FXSAVE y FXRSTOR, EMMS, CMPXCHG8B con y sin LOCK y fallos de página.
+
+El cuarto arranque alcanzó el mismo rechazo de libc a los 255,47 s,
+paso 3 261 987 847 y huella 9e0e08714a84d39a. Con la cadena de fabricante
+Prisma64 CPU, la ruta del cargador de Parrot en 0x16ab5 pone a cero RDI.
+La función en 0x15810 salta a 0x1586e cuando RDI es cero y omite CPUID
+con EAX igual a 1. La ruta para una CPU de familia Intel sí consulta esa
+hoja. Se comprobó con objdump en el cargador de la propia ISO.
+
+El quinto programa usa la familia virtual GenuineIntel y anuncia Prisma64 CPU
+en la hoja de hipervisor. SHA-256 del ejecutable ARM64
+`6a36b5e0d2ba39716e3e8032c381ac66cdf3ec960981a629bd9e15d300bbe203`.
+
+El cargador superó la comprobación de x86-64-baseline. A los 264,93 s,
+paso 3 348 541 201, el motor frenó en 0x7ff3d409cfe2 con Unsupported.
+Huella 99bd622453cbe2e4. El único segmento ejecutable de los 22 ELF
+que coincidió con el desplazamiento de página y los bytes f3 c3 90 66
+fue libcrypto.so.3 en 0x28afe2, un retorno cercano con prefijo REP.
+
+La primera prueba de REP RET reprodujo el fallo en el despachador de
+cadenas. La corrección envía ambos bytes a la ruta de RET y conserva
+RCX y los indicadores. El caso con una pila a caballo entre dos páginas
+comprueba que un fallo de lectura conserva RIP y RSP. Para el perfil de
+servicios se añadió la revisión de microcódigo virtual cero en 0x8b.
+En el quinto arranque el kernel había registrado fallos al limpiar y
+leer ese registro.
+
+El sexto ejecutable ARM64 tiene SHA-256
+`f49c7df6ad7a554635c60b2bf3b4b3d2921ec5aa429f6597fc5adccf2c3e3e84`.
+Ya no aparecieron los errores RDMSR y WRMSR de 0x8b. El kernel sigue
+sin encontrar el modelo en su lista de microcódigo. A los 263,74 s
+Prisma alcanzó 0x7f9733bb423e, paso 3 355 069 542, huella
+cc9a63c7b70ef506. El fallo Unsupported en 66 44 0f df correspondió
+a PANDN de libc.so.6, desplazamiento 0xb023e.
+
+El código de retorno y microcódigo en `23ef2814` pasó 655 pruebas Rust
+en WSL, 650 con ASan y 311 en Android. Se excluyeron en Android las
+13 pruebas de imagen que se ejecutan con los insumos en WSL.
+
+Para el séptimo intento se descompuso PANDN en AND y XOR. El intérprete
+de Rust dio los mismos resultados que SSE2 en 128 pares de registros
+y 128 lecturas de memoria. La traducción, en cambio, necesitaba cuatro
+pares de registros temporales y el backend disponía de tres. La prueba
+completa de WSL falló con `too many vector temporaries`. La SM-X910
+se detuvo en el mismo paso y con la misma huella a los 265,54 s.
+SHA-256 de ese ejecutable ARM64
+`3f4ea00e1e88f8500bc984a369a64c6f06d280ca35127c7acbfe06a1d212ed46`.
+
+La corrección representa PANDN con AndNot y emite dos BIC. El caso de
+prueba incluye los 15 bytes de libc en 0xb023e que ejecutan PANDN sobre
+XMM8 y XMM9 seguidos por PADDB. Para MOVS y STOS sin REP se probó la
+secuencia del systemd de la ISO en 0xa9e0. Tras REP STOSQ con RCX a cero,
+STOSD y STOSW deben escribir los últimos seis bytes sin alterar RCX.
+También se verificaron el sentido inverso y el reintento tras fallo de
+página. SHA-256 del octavo programa ARM64
+`8f0bb983c2045aaa85a96f61afb1ecbd18565889fdbd12688b6dc5cd7535de85`.
+
+El octavo intento superó PANDN. El PID 1 imprimió
+`systemd 257.13-1~deb13u1 running in system mode`,
+`Detected virtualization vm-other.` y `Detected architecture x86-64.`.
+El gestor inició la configuración de nombre y machine-id. Se vieron
+avisos de kmod y libbpf. El fallo fatal fue
+`Failed to allocate manager object: No such file or directory`,
+seguido de `Freezing execution.`. Se verificó la ruta del ejecutable
+del proceso aislado antes de terminarlo con SIGTERM a los 309,33 s.
+ADB devolvió 143, registrado como fallo por el script. La última muestra
+fue el paso 3 758 096 384. No hubo apagado del invitado.
+
+La validación local de prisma-ir, prisma-backend, prisma-decoder y
+prisma-system sumó 830 pruebas Rust, incluidas siete de integración.
+Pasaron las 823 pruebas de biblioteca con ASan y detección de fugas.
+El core C++ pasó 1 181 casos y 7 674 aserciones sin signal_handler.
+Se ejecutaron fmt y Clippy con avisos como errores en WSL y Clippy
+para aarch64-linux-android. El APK de laboratorio sigue en 0.80.
+
+En WSL se conservan los registros `sys003c*` en
+`~/prisma-logs/F3-WN-019-20261221/`. `sys003cdUnit2` reproduce el fallo
+de REP RET. `sys003ceUnit2` registra una importación ausente en la
+prueba de referencia y `sys003ceFinalTest` el límite del backend.
+Los registros de la tableta y los códigos de salida por intento están en
+`%LOCALAPPDATA%/Prisma/diagnostics/SM-X910-20261221/desktop/`.
+Los intentos cuarto a octavo se identifican por `sys003cb-systemd1`,
+`sys003cc-systemd1`, `sys003cd-systemd1`, `sys003ce-systemd1` y
+`sys003cf-systemd1`. Los binarios de la ISO no se incluyen en Git.
+La SM-X910 pasó 314 pruebas ARM64 de esta versión, incluida la traducción
+de los dos PANDN y PADDB de libc. Se filtraron los 13 casos con imagen
+externa. Estas pruebas validaron los cambios de `c6b49f96` y `2da8ba60`.
+
+### Incorporación de systemd-executor
+
+En libsystemd-core-257.so de Parrot, manager_new carga la cadena ubicada
+en 0x194a48 desde 0xeecaf. En 0xeecb6 llama a pin_callout_binary con
+`/usr/lib/systemd/systemd-executor`. Este archivo no se detecta siguiendo
+solo las dependencias ELF. Se extrajo dos veces del mismo medio.
+Sus siete dependencias directas ya figuran en el manifiesto y los
+22 archivos anteriores coincidieron byte a byte. El ejecutable añadido
+mide 150 000 bytes y su SHA-256 es
+`7444817ff087099a021e7c4eabefc0f894f48028513a78c207da03572329e136`.
+
+El noveno programa ARM64 tiene SHA-256
+`28094b0684671d96f7cd8446616b40ae499a0fd9faf51b8f29b469436c470e07`.
+El CPIO ocupa 22 778 368 bytes en 0x8a46000. En caso de congelación
+explícita del gestor, la prueba ahora termina con error al observar el
+aviso por COM1. El anuncio de PID 1 y la detección de arquitectura
+por sí solos no certifican que se ejecuten los servicios.
+
+En la novena ejecución, PID 1 alcanzó prisma.target. El servicio
+de comprobación encontró el archivo creado por el primer servicio y
+leyó systemd en /proc/1/comm. Se recibió `PRISMA_SYSTEMD_RUNNING`,
+después `PRISMA_SERVICE_STOPPED`. Se alcanzó shutdown.target, terminó
+sync y systemd-shutdown desmontó los sistemas de archivos. La salida
+del servicio sync no encontró el socket del journal y se ignoró el
+aviso. También se conservaron los avisos de kmod y libbpf.
+
+Con 3 844 695 580 pasos y 1 876 309 768 traducciones ejecutadas, Linux
+escribió `reboot: Power off not available: System halted instead`.
+Prisma observó Control(Halted) en 0xffffffff812f1957, huella
+6bbf3333fe9a23e7. El validador no contemplaba este texto y devolvió
+1 a los 366,20 s. Se conserva el fallo original en
+`sys003cg-systemd1.log`, SHA-256
+`0b4553dc24c6995067e0b1b67815f2d84b9d4ccb455ce4d2b6e7e560f0c70366`.
+
+El décimo intento mantiene el invitado y cambia la comprobación en
+Rust. El validador ahora exige además el desmontaje, la sincronización
+posterior, el anuncio de apagado de systemd y la línea final del kernel.
+Rechaza una parada con pérdida de salida, errores de la CPU,
+marcadores desordenados y texto parcial. SHA-256 del programa ARM64
+`1d9060209825de2e98b2ef9bcd80a10c768d75404ed79b177c1ba6b701697edb`.
+
+El décimo arranque en la SM-X910 terminó con código 0 en 366,98 s.
+Coincidieron las 16 muestras, la dirección de detención y la huella
+final con el intento anterior. El validador informó
+`systemd shutdown=HaltWithoutPowerOff dropped=0`. Se conservaron los
+archivos `sys003ch-systemd1.log`, `.exit` y `.seconds` en el directorio de
+diagnóstico de Windows. SHA-256 del registro
+`32220b56b6c6baf1c5c85e88e72c7ab18b34d93b66897092f3349362e0516f66`.
+Se eliminó el directorio de ensayo temporal de Android. El APK siguió
+en el mismo proceso y se verificaron las copias privadas de vmlinuz y
+BusyBox por SHA-256.
+
+Los registros de WSL `sys003chFinal*`, `sys003chCheck` y `sys003chArm*`
+cubren fmt, Clippy con avisos como errores, 831 pruebas de Rust, 824
+con ASan y detección de fugas y 1 181 del núcleo C++ sin signal_handler.
+Pasaron 315 pruebas en la tableta, con 13 casos de imagen externa
+filtrados. Ver `sys003ch-abi-system-tests.txt`.
+
+### Cómo repetir el laboratorio de servicios
 
 El [perfil de systemd](../../shell/prisma-system/src/linux/systemd_lab.rs)
 usa 160 MiB de RAM invitada, una vCPU y el mismo kernel verificado. El
 [manifiesto](../../shell/prisma-system/src/linux/systemd-amd64.tsv) fija
-22 ELF de la ISO de Parrot 7.5 amd64, de 20 420 600 bytes en conjunto.
-Incluye systemd y systemd-shutdown 257.13-1~deb13u1, el cargador y las
+23 ELF de la ISO de Parrot 7.5 amd64, de 20 570 600 bytes en conjunto
+desde el noveno intento. Los ocho primeros usaron 22 ELF y 20 420 600
+bytes. Se incluyen systemd y systemd-shutdown 257.13-1~deb13u1, el cargador y las
 dependencias directas y transitivas encontradas con readelf. Se verificó
 la extracción por segunda vez con comparación de bytes. El sistema de
 archivos es un ramdisk de diagnóstico con BusyBox de Ubuntu y unidades
@@ -30,12 +200,14 @@ scripts/prisma-local-run.sh systemd-boot cargo +stable build --locked --offline 
   --target aarch64-linux-android --example systemd_boot
 ```
 
-Transferir los 22 archivos, vmlinuz, busybox y systemd_boot a una carpeta
+Transferir los 23 archivos, vmlinuz, busybox y systemd_boot a una carpeta
 temporal nueva de modo 0700 en la tableta. Dar permiso de ejecución solo
 al programa ARM64. En ese directorio ejecutar `./systemd_boot .`.
 En WSL usar PRISMA_LAB_SYSTEMD para la ruta de los 22 archivos,
 PRISMA_LAB_VMLINUZ y PRISMA_LAB_BUSYBOX para verificar el montaje del
 ramdisk y el mapa E820 en la prueba local.
+
+### Primeros tres arranques del laboratorio de servicios
 
 En la SM-X910 el primer arranque alcanzó `PRISMA_SYSTEMD_EXEC pid=1`.
 Es el mensaje del shell antes de exec. A los 239,04 s Prisma se detuvo
@@ -71,9 +243,8 @@ Al salir PID 1 con 127, Linux terminó en GuestPanic con código
 0x00007f00, paso 3 259 677 142 y huella 13579efa80f397d2.
 readelf identifica x86-64-baseline en la libc verificada. La
 [comprobación de glibc](https://codebrowser.dev/glibc/glibc/sysdeps/x86/get-isa-level.h.html)
-incluye CMOV, CX8 y MMX que este perfil de Prisma aún no anuncia.
-Hay que validar cada capacidad antes de ofrecerla. Conservar el perfil
-anterior como control y repetir el arranque en hardware.
+incluye CMOV, CX8 y MMX. Prisma todavía no anunciaba estas capacidades
+en el tercer intento. Se conserva ese perfil como control.
 
 Pasaron 316 pruebas de biblioteca y cinco de integración del decodificador,
 325 del motor de sistema y 1 181 del core con 7 674 aserciones sin

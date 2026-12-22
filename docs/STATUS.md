@@ -49,8 +49,9 @@ memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
 Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
 SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
-En 3.7 el cargador dinámico exige x86-64-baseline. Validar CMOV, CX8\ny MMX antes de anunciar las capacidades en el perfil de servicios.
-Falta arrancar mediante el cargador de la ISO.
+En 3.7 se comprobó systemd amd64 como PID 1, el inicio y la parada de
+servicios, el desmontaje y la detención de la CPU sin apagado por ACPI.
+Continuar en 3.8 con Debian amd64 mínimo.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

@@ -1,6 +1,6 @@
 # Continuidad de tareas parciales
 
-## F3-SYS-002 y F3-SYS-003 · Procesos y almacenamiento · 22 de diciembre de 2026
+## F3-SYS-002 y F3-SYS-003 · Procesos, almacenamiento y servicios · 22 de diciembre de 2026
 
 La [prueba física](HANDOFF/CPU-SM-X910.md) confirmó `PID=1` en el
 puerto serie de la SM-X910. La consola respondió a órdenes desde Android.
@@ -10,7 +10,9 @@ memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
 Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
 SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
-En 3.7 el cargador dinámico exige x86-64-baseline. Validar CMOV, CX8\ny MMX antes de anunciar las capacidades en el perfil de servicios.
+En 3.7 se comprobó systemd amd64 como PID 1, el inicio y la parada de
+servicios, el desmontaje y la detención de la CPU sin apagado por ACPI.
+Continuar en 3.8 con Debian amd64 mínimo.
 Falta arrancar mediante el cargador de la ISO.
 
 ## F3-SYS-002 · Comparación de cadenas y vista de COM1 · 22 de diciembre de 2026

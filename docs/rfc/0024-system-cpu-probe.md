@@ -1746,8 +1746,8 @@ del i8254 a 100 MHz justo antes del retiro. Devuelve las mitades de 32
 bits en EDX y EAX con extensión por cero. Conserva los indicadores
 aritméticos. Con CR4.TSD activo y CPL distinto de cero se genera #GP(0)
 antes de modificar registros. Las lecturas de la máquina invitada son
-independientes del reloj de pared de Android. Se conserva el CPUID
-anterior hasta implementar el perfil completo de reloj TSC.
+independientes del reloj de pared de Android. Se conserva el anuncio de
+capacidades de reloj de CPUID hasta completar el modelo del TSC.
 
 El perfil de servicios amplía a 160 MiB la RAM visible por E820 y el
 mapeo de identidad con páginas de 2 MiB. El cargador usa la longitud
@@ -1769,3 +1769,70 @@ Se conservan los controles de prefijos y permisos, la entrega de fallos
 de página antes de escribir y la selección de registros altos con REX.
 El [ensayo de sistema](../../shell/prisma-system/src/simd_tests.rs)
 incluye los bytes de ld-linux, alias de registros y límites de página.
+
+### Capacidades de la vCPU en el laboratorio de servicios
+
+El perfil de servicios activa CMOV, CX8 y MMX en CPUID.1:EDX para
+el kernel y el espacio de usuario. El resto de perfiles conserva la
+identificación anterior. No hay cambios en la comprobación de glibc.
+La máquina sigue teniendo una vCPU. Una instrucción ajena al subconjunto
+implementado detiene el ensayo con un error.
+
+CMOV se apoya en las condiciones de la ruta escalar. Para CMPXCHG8B se
+lee el operando con permisos de escritura. Se comparan EDX y EAX con la
+memoria y se almacena ECX y EBX si coinciden. En caso contrario se
+reescribe el valor anterior y se devuelve en EDX y EAX. Se actualiza ZF
+después de la escritura. Los demás indicadores aritméticos se conservan.
+La exclusión es válida mientras una sola vCPU posee la RAM. El perfil
+no anuncia CX16.
+
+[MMX](../../shell/prisma-system/src/fpu/mmx.rs) opera sobre los ocho
+registros físicos de x87. Los resultados usan los 64 bits bajos y marcan
+los 16 superiores a unos. Se comprueba CR0.EM, CR0.TS y las excepciones
+pendientes. EMMS deja las etiquetas vacías. La ruta de memoria reutiliza
+el cálculo de dirección del [decodificador](../../shell/prisma-decoder/src/modrm.rs).
+Las formas bajas de desempaquetado leen cuatro bytes. Las pruebas cubren
+fallo de página, límites de instrucción, REX, restauración y alias con
+x87. El test diferencial x86-64 usa ensamblador de registros con códigos
+de operación constantes y EMMS. Los valores se comparan contra el cálculo
+Rust de cada operación. No se emite código del invitado en esas pruebas.
+
+El primer intento mantuvo la cadena de proveedor de CPU propia y el
+cargador de la ISO omitió la consulta de capacidades. En el perfil de
+servicios la hoja 0 de CPUID modela GenuineIntel, familia 6 en la hoja 1.
+El bit 31 de ECX de la hoja 1 identifica el entorno virtual. La hoja
+0x40000000 devuelve Prisma64 CPU en EBX, ECX y EDX. La identidad es
+la misma en CPL 0 y 3. Se sigue utilizando una única máquina de Prisma.
+La identificación no garantiza compatibilidad total con un procesador
+comercial ni con el resto de la distribución.
+
+
+El registro 0x8b solo está disponible en el perfil de servicios y en
+modo privilegiado. La revisión virtual vale cero incluso después de
+CPUID. Se admite limpiarla y se rechaza la escritura de otros valores.
+El traductor despacha f3 c3 en modo largo como un retorno cercano que
+consume ocho bytes de la pila. Conserva el prefijo en la caché y comprueba
+ambos bytes antes de reutilizar la traducción.
+
+PANDN con prefijo 66 usa la operación AndNot añadida al final de la
+enumeración del IR de Rust. La referencia evalúa `(!destino) & fuente`.
+El backend ARM64 genera dos BIC con los operandos en orden inverso,
+uno para cada mitad de 64 bits. La forma de memoria sigue en la MMU,
+con una sola lectura antes de modificar el registro.
+MOVS y STOS sin REP ejecutan una sola transferencia, incluso con RCX
+a cero. Comparten el manejo de fallos y la actualización de RSI y RDI
+con las formas repetidas. El contador solo cambia en las repetidas.
+
+El laboratorio de servicios incluye systemd-executor de la misma ISO,
+invocado por el gestor de procesos. La lista de archivos fija también
+ese ejecutable por tamaño y SHA-256. Si el gestor anuncia una congelación
+por consola, la prueba se cancela con error. El éxito requiere el inicio
+del servicio, su parada, el mensaje final del kernel y CPU detenida.
+
+En ausencia de controlador de apagado la versión ensayada de Linux
+imprime `reboot: Power off not available: System halted instead`.
+El informe distingue este estado mediante HaltWithoutPowerOff. Se
+comprueban además el desmontaje, la sincronización final, la solicitud
+de apagado y la ausencia de pérdida de datos en COM1. Este resultado
+no certifica ACPI, el reinicio de Android ni la persistencia de un
+sistema instalado.

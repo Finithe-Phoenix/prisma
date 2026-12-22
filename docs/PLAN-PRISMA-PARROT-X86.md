@@ -27,6 +27,8 @@ memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
 Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
 SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
+En 3.7 [systemd amd64](HANDOFF/CPU-SM-X910.md) completó dos ciclos
+de servicios y detención ordenada fuera del APK.
 Falta arrancar mediante el cargador de la ISO.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -270,7 +272,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.4 | Verificado en 0.78 con órdenes y respuestas de BusyBox amd64 por COM1 |
 | 3.5 | Verificado en 0.80 con fork, SIGTERM, SIGKILL, wait4, memoria compartida y copia en escritura |
 | 3.6 | Verificado en la SM-X910. Linux montó ext4 por VirtIO, escribió y desmontó. Un segundo arranque recuperó ambos archivos. |
-| 3.7 | En curso. El cargador de Parrot pide x86-64-baseline. Falta demostrar el inicio de servicios y el apagado ordenado. |
+| 3.7 | Verificado en la SM-X910. systemd amd64 inició y detuvo los servicios, desmontó y sincronizó los archivos. Linux detuvo la CPU sin apagado por ACPI. |
 | 3.8 | Debian amd64 mínimo ejecuta programas y gestiona archivos |
 | 3.9 | Kernel e initramfs oficiales de Parrot arrancan directamente |
 | 3.10 | Firmware UEFI compatible y cargador de la ISO arrancan desde el medio original |
