@@ -74,14 +74,16 @@ fn status(result: u64, size: Size) -> u64 {
         })
 }
 
-fn flags(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
+fn flags(op: B, a: u64, b: u64, size: Size, prior: u64) -> Result<u64> {
     let (a, b) = (a & size.mask(), b & size.mask());
     let r = binary(op, a, b, size)?;
     let sign = 1 << (size.bit_width() - 1);
     let (carry, overflow) = match op {
         B::Add => (r < a, (!(a ^ b) & (a ^ r) & sign) != 0),
         B::Sub => (a < b, ((a ^ b) & (a ^ r) & sign) != 0),
-        B::Xor | B::Or | B::And => return Ok(status(r, size)),
+        // Logical operations leave AF undefined. Match the ARM64 backend
+        // when PUSHFQ exposes it, while arithmetic still computes AF and PF.
+        B::Xor | B::Or | B::And => return Ok(status(r, size) | (prior & AF)),
         _ => return Err(Error::Unsupported),
     };
     Ok(status(r, size) | u64::from(carry) | ((a ^ b ^ r) & AF) | (u64::from(overflow) << 11))
@@ -416,7 +418,7 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
             Op::LoadRflags(_) => arch,
             Op::Compare(x) => u64::from(condition(
                 x.cc,
-                flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size)?,
+                flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size, arch)?,
             )),
             Op::StoreCarry(x) => {
                 arch = (arch & !CF) | (get(x.value)? & CF);
@@ -430,15 +432,15 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 })? & x.size.mask()
             }
             Op::CmpFlags(x) => {
-                temp = flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size)?;
+                temp = flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size, arch)?;
                 temp
             }
             Op::AluFlags(x) => {
-                temp = flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size)?;
+                temp = flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size, arch)?;
                 temp
             }
             Op::AluFlagsPreserveCarry(x) => {
-                temp = (flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size)? & !CF) | (arch & CF);
+                temp = (flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size, arch)? & !CF) | (arch & CF);
                 temp
             }
             Op::StoreRflagsFromNzcv(_) => {

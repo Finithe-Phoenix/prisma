@@ -478,6 +478,24 @@ fn trace(
                     (m.rip, path),
                     (0xffff_ffff_8218_61dd, 0x7867_0987_91e7_4262)
                 ),
+                1_016_531_707 => {
+                    assert_eq!(m.rip, 0xffff_ffff_8213_bfce);
+                    assert_eq!(m.frame.gpr[0] as u16, 0xffff);
+                }
+                1_016_531_703 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8213_bfc2, 0xebf4_8ec0_d08f_084b)
+                ),
+                // The guest captures the undefined AF from XOR via PUSHFQ/POP.
+                1_016_542_061 => {
+                    assert_eq!(pc, 0xffff_ffff_8217_bed5);
+                    assert_eq!(m.frame.gpr[0] & 0xd5, 0x54);
+                    assert_eq!(path, 0xb49e_289c_2e03_9857);
+                }
+                1_016_562_668 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_83ae_0815, 0x9130_8290_c362_5ac8)
+                ),
                 _ => {}
             }
         }
@@ -642,7 +660,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_013_462_587), "{r:?}");
+            assert!(r.steps >= limit.min(1_016_562_668), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);

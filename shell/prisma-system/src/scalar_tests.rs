@@ -2095,3 +2095,153 @@ fn cs_padded_xor_observes_length_and_page_limits() {
         assert_eq!(m.rip, ENTRY);
     }
 }
+
+#[test]
+fn kernel_early_pci_word_query_selects_each_lane_on_the_empty_bus() {
+    // The verified kernel from 0xffffffff8213bfb4 through IN AX,DX.
+    let code = [
+        0xba, 0xf8, 0x0c, 0, 0, 0x09, 0xf7, 0x89, 0xf8, 0x0d, 0, 0, 0, 0x80, 0xef, 0x83, 0xe1, 2,
+        0x8d, 0x91, 0xfc, 0x0c, 0, 0, 0x66, 0xed,
+    ];
+    let mut t = Translator::for_dispatch();
+    for offset in [0, 2] {
+        let mut m = raw(&code);
+        m.frame.gpr[7] = 0x30000 | offset;
+        m.frame.gpr[6] = 0x1000;
+        m.frame.gpr[1] = offset;
+        for _ in 0..4 {
+            m.step(&mut t).unwrap();
+        }
+        assert_eq!(
+            (m.rip, m.frame.gpr[2], m.frame.gpr[0]),
+            (ENTRY + 14, 0xcf8, 0x8003_1000 | offset)
+        );
+        let before = m.frame.rflags;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.rflags, before);
+        for _ in 0..2 {
+            m.step(&mut t).unwrap();
+        }
+        let before = m.frame.rflags;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[2], m.frame.gpr[0]),
+            (ENTRY + 26, 0xcfc + offset, 0x8003_ffff)
+        );
+        assert_eq!(m.frame.rflags, before);
+        m.frame.gpr[2] = 0xcf8;
+        system(&mut m, &[0xed]).unwrap();
+        assert_eq!(m.frame.gpr[0], 0x8003_1000);
+        assert!(m.serial.tx.is_empty());
+    }
+}
+
+#[test]
+fn dx_port_permissions_precede_dispatch_and_input_obeys_width() {
+    let mut m = raw(&[]);
+    m.frame.gpr[2] = 0xabcd_0cf8;
+    m.frame.gpr[0] = 0xabcd_8001_0204;
+    m.control.cpl = 3;
+    for code in [&[0xef][..], &[0x66, 0xed], &[0xed], &[0xe7, 0x80]] {
+        assert_eq!(system(&mut m, code), Err(Error::Privilege));
+        assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY, 0xabcd_8001_0204));
+    }
+    m.frame.rflags = 0x3243;
+    m.frame.cf = 1;
+    system(&mut m, &[0xed]).unwrap();
+    assert_eq!(m.frame.gpr[0], 0);
+    m.frame.gpr[0] = 0xabcd_8001_0204;
+    system(&mut m, &[0xef]).unwrap();
+    m.frame.gpr[2] = 0xcfc;
+    for (code, expected) in [
+        (&[0xec][..], 0xabcd_8001_02ff),
+        (&[0x66, 0xed], 0xabcd_8001_ffff),
+        (&[0xed], 0xffff_ffff),
+    ] {
+        m.frame.gpr[0] = 0xabcd_8001_0204;
+        system(&mut m, code).unwrap();
+        assert_eq!(
+            (m.frame.gpr[0], m.frame.rflags, m.frame.cf),
+            (expected, 0x3243, 1)
+        );
+    }
+    m.frame.gpr[2] = 0x3f8;
+    let pc = m.rip;
+    assert_eq!(system(&mut m, &[0xef]), Err(Error::Port(0x3f8)));
+    assert_eq!(system(&mut m, &[0xe5, 0x91]), Err(Error::Port(0x91)));
+    assert!(m.serial.tx.is_empty());
+    assert_eq!(m.rip, pc);
+}
+
+#[test]
+fn immediate_io_fetch_checks_the_port_byte_but_dx_stops_at_the_opcode() {
+    let mut m = raw(&[]);
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    m.rip = 0x3ffe;
+    m.ram.write(m.rip, &[0x66, 0xe5]).unwrap();
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(0)));
+    assert_eq!(m.control.cr2, 0x4000);
+    m.ram.write(m.rip, &[0x66, 0xed]).unwrap();
+    assert_eq!(&instruction(&mut m).unwrap()[..2], &[0x66, 0xed]);
+}
+
+// XOR leaves AF undefined on x86. The Prisma IR omits the AF producer and
+// the ARM64 backend preserves this bit. PUSHFQ makes that choice observable.
+#[test]
+fn stack_sub_xor_and_pushfq_agree_on_auxiliary_carry() {
+    let code = [0x48, 0x81, 0xec, 0x88, 0, 0, 0, 0x31, 0xc0, 0x9c, 0x58];
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        for (initial, expected) in [(0xc100, 0x256), (0xc108, 0x246)] {
+            let mut m = raw(&code);
+            m.interpret_only = scalar;
+            let mut t = Translator::for_dispatch();
+            m.frame.gpr[RSP] = initial;
+            m.frame.rflags = 0x203;
+            m.frame.cf = 1;
+            m.step(&mut t).unwrap();
+            assert_eq!(m.frame.rflags & 16, expected & 16);
+            let step = m.step(&mut t).unwrap();
+            assert_eq!(
+                step,
+                if scalar {
+                    Step::System
+                } else {
+                    Step::Translated
+                }
+            );
+            assert_eq!((m.frame.rflags, m.frame.cf), (expected, 0));
+            m.step(&mut t).unwrap();
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.frame.gpr[0], m.frame.gpr[RSP], m.rip),
+                (expected, initial - 0x88, ENTRY + 11)
+            );
+        }
+    }
+}
+
+#[test]
+fn logical_memory_update_preserves_unspecified_af_and_refreshes_parity() {
+    let mut t = Translator::for_dispatch();
+    for (op, old, rhs, new) in [(1, 0, 3, 3), (4, 0xff, 1, 1), (6, 3, 3, 0)] {
+        let mut m = raw(&[0xf0, 0x80, (op << 3) | 3, rhs]);
+        m.frame.gpr[3] = 0xc000;
+        for af in [0, 16] {
+            m.rip = ENTRY;
+            m.frame.rflags = 0xac3 | af;
+            m.frame.cf = 1;
+            m.ram.write(0xc000, &[old]).unwrap();
+            m.step(&mut t).unwrap();
+            let flags = match new {
+                0 => 0x246,
+                1 => 0x202,
+                _ => 0x206,
+            };
+            assert_eq!((m.frame.rflags, m.frame.cf), (flags | af, 0));
+            assert_eq!(m.ram.read::<1>(0xc000).unwrap(), [new]);
+        }
+    }
+}

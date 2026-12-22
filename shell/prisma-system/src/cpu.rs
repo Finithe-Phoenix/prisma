@@ -73,13 +73,25 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     let len = match code {
-        [op @ (0xec | 0xee), ..] => {
-            m.port(m.frame.gpr[2] as u16, *op == 0xee)?;
-            1
-        }
-        [op @ (0xe4 | 0xe6), port, ..] => {
-            m.port((*port).into(), *op == 0xe6)?;
-            2
+        [0xe4..=0xe7 | 0xec..=0xef, ..] | [0x66, 0xe4..=0xe7 | 0xec..=0xef, ..] => {
+            use super::io::Width;
+            let i = usize::from(code[0] == 0x66);
+            let op = code[i];
+            let imm = op & 8 == 0;
+            let port = if imm {
+                u16::from(*code.get(i + 1).ok_or(Error::Unsupported)?)
+            } else {
+                m.frame.gpr[2] as u16
+            };
+            let width = if op & 1 == 0 {
+                Width::Byte
+            } else if i != 0 {
+                Width::Word
+            } else {
+                Width::Dword
+            };
+            m.port(port, width, op & 2 != 0)?;
+            (i + 1 + usize::from(imm)) as u64
         }
         [0xc9, ..] if long => {
             use prisma_runtime::executor::gpr::RBP;
@@ -251,7 +263,8 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [15, 1, 0x15 | 0x1d, ..] => 7,
             [0xf7, 0x35 | 0x3d, ..] if long => 6,
             [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xaf | 0xbc | 0xbd, ..] => 3,
-            [15 | 0xe2 | 0xe4 | 0xe6 | 0xeb, ..] => 2,
+            [15 | 0xe2 | 0xe4..=0xe7 | 0xeb, ..] => 2,
+            [0x66, 0xe4..=0xe7, ..] if long => 3,
             [0x66] | [0x66, 0x40..=0x4f] if long && rex == 0 => continue,
             [0x66, 0x40..=0x4f, 0xc1, ..] if long => 5,
             [0x66, 0x40..=0x4f, 0xd1 | 0xd3, ..] if long => 4,

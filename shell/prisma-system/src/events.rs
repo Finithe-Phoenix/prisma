@@ -120,6 +120,7 @@ pub(super) enum Event {
 pub(super) struct Machine {
     pub(super) ram: Ram,
     pub(super) serial: super::serial::Serial,
+    pub(super) pci: super::io::PciConfig,
     pub(super) cache: super::jit::Cache,
     pub(super) decoded: super::scalar::DecodeCache,
     pub(super) shutdown: bool,

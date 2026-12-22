@@ -5,6 +5,7 @@ mod control;
 mod cpu;
 mod events;
 mod fast;
+mod io;
 mod jit;
 pub mod linux;
 mod mmu;

@@ -1,0 +1,131 @@
+//! Local port I/O for a single machine. No ports are forwarded to the host.
+use super::events::{Error, Machine};
+
+const ADDRESS: u16 = 0xcf8;
+const DATA: u16 = 0xcfc;
+const ENABLE: u32 = 1 << 31;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Width {
+    Byte,
+    Word,
+    Dword,
+}
+
+impl Width {
+    fn mask(self) -> u32 {
+        match self {
+            Self::Byte => 0xff,
+            Self::Word => 0xffff,
+            Self::Dword => u32::MAX,
+        }
+    }
+}
+
+/// Legacy mechanism 1. No PCI functions are attached to this profile yet.
+#[derive(Default)]
+pub(super) struct PciConfig {
+    address: u32,
+}
+
+impl PciConfig {
+    fn access(&mut self, port: u16, width: Width, write: Option<u32>) -> Result<u32, Error> {
+        if port == ADDRESS && width == Width::Dword {
+            if let Some(value) = write {
+                // Conventional 256-byte space. The data port selects the lane.
+                self.address = value & (ENABLE | 0x00ff_fffc);
+            }
+            return Ok(self.address);
+        }
+        let lane = port.wrapping_sub(DATA);
+        let valid = match width {
+            Width::Byte => lane < 4,
+            Width::Word => matches!(lane, 0 | 2),
+            Width::Dword => lane == 0,
+        };
+        if !valid || self.address & ENABLE == 0 {
+            return Err(Error::Port(port));
+        }
+        // An absent function drives all ones on reads and ignores writes.
+        Ok(width.mask())
+    }
+}
+
+impl Machine {
+    pub(super) fn port(&mut self, port: u16, width: Width, write: bool) -> Result<(), Error> {
+        let iopl = ((self.frame.rflags >> 12) & 3) as u8;
+        if self.control.cpl > iopl {
+            return Err(Error::Privilege);
+        }
+        let a = self.frame.gpr[0];
+        let value = write.then_some(a as u32 & width.mask());
+        let data = if width == Width::Byte && super::serial::handles(port) {
+            u32::from(self.serial.byte(port, value.map(|b| b as u8))?)
+        } else {
+            self.pci.access(port, width, value)?
+        };
+        if !write {
+            // IN EAX zero-extends, whereas IN AL and IN AX merge into RAX.
+            let high = if width == Width::Dword {
+                0
+            } else {
+                a & !u64::from(width.mask())
+            };
+            self.frame.gpr[0] = high | u64::from(data);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_address_is_private_and_only_accepts_dword_access() {
+        let mut a = Machine::default();
+        let mut b = Machine::default();
+        a.frame.gpr[0] = u64::MAX;
+        a.port(ADDRESS, Width::Dword, true).unwrap();
+        assert_eq!(a.frame.gpr[0], u64::MAX);
+        for size in [Width::Byte, Width::Word] {
+            for write in [false, true] {
+                assert_eq!(a.port(ADDRESS, size, write), Err(Error::Port(ADDRESS)));
+            }
+        }
+        a.port(ADDRESS, Width::Dword, false).unwrap();
+        assert_eq!(a.frame.gpr[0], 0x80ff_fffc);
+        b.port(ADDRESS, Width::Dword, false).unwrap();
+        assert_eq!(b.frame.gpr[0], 0);
+        assert_eq!(b.port(DATA, Width::Word, false), Err(Error::Port(DATA)));
+        drop(a);
+        assert_eq!(Machine::default().pci.address, 0);
+    }
+
+    #[test]
+    fn empty_bus_checks_enabled_lanes_and_never_echoes_writes() {
+        let mut cfg = PciConfig::default();
+        for address in [0x8000_0000, 0x8001_2b04, 0x80ff_fffc] {
+            cfg.access(ADDRESS, Width::Dword, Some(address)).unwrap();
+            for lane in 0..=4 {
+                for (width, align, mask) in [
+                    (Width::Byte, 1, 0xff),
+                    (Width::Word, 2, 0xffff),
+                    (Width::Dword, 4, u32::MAX),
+                ] {
+                    let port = DATA + lane;
+                    if lane < 4 && lane % align == 0 {
+                        cfg.access(port, width, Some(0)).unwrap();
+                        assert_eq!(cfg.access(port, width, None), Ok(mask));
+                    } else {
+                        assert_eq!(cfg.access(port, width, None), Err(Error::Port(port)));
+                        assert_eq!(cfg.access(port, width, Some(0)), Err(Error::Port(port)));
+                    }
+                }
+            }
+            assert_eq!(cfg.address, address);
+        }
+        cfg.access(ADDRESS, Width::Dword, Some(0)).unwrap();
+        assert_eq!(cfg.access(DATA, Width::Dword, None), Err(Error::Port(DATA)));
+    }
+}

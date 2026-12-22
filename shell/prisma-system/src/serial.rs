@@ -1,5 +1,9 @@
 //! Polled COM1 for early boot. All ports are virtual and private to one machine.
-use super::events::{Error, Machine};
+use super::events::Error;
+
+pub(super) fn handles(port: u16) -> bool {
+    (BASE..BASE + 8).contains(&port)
+}
 
 const BASE: u16 = 0x3f8;
 const CAP: usize = 4096;
@@ -18,8 +22,8 @@ pub(super) struct Serial {
 }
 
 impl Serial {
-    fn byte(&mut self, port: u16, write: Option<u8>) -> Result<u8, Error> {
-        if !(BASE..BASE + 8).contains(&port) {
+    pub(super) fn byte(&mut self, port: u16, write: Option<u8>) -> Result<u8, Error> {
+        if !handles(port) {
             return Err(Error::Port(port));
         }
         let reg = usize::from(port - BASE);
@@ -70,24 +74,10 @@ impl Serial {
     }
 }
 
-impl Machine {
-    pub(super) fn port(&mut self, port: u16, write: bool) -> Result<(), Error> {
-        let iopl = ((self.frame.rflags >> 12) & 3) as u8;
-        if self.control.cpl > iopl {
-            return Err(Error::Privilege);
-        }
-        let a = self.frame.gpr[0];
-        let byte = self.serial.byte(port, write.then_some(a as u8))?;
-        if !write {
-            self.frame.gpr[0] = (a & !255) | u64::from(byte);
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{events::Machine, io::Width};
 
     #[test]
     fn baud_divisor_and_loopback_do_not_emit_text() {
@@ -113,11 +103,11 @@ mod tests {
         let mut m = Machine::default();
         m.frame.gpr[0] = u64::MAX;
         m.control.cpl = 3;
-        assert_eq!(m.port(BASE, true), Err(Error::Privilege));
+        assert_eq!(m.port(BASE, Width::Byte, true), Err(Error::Privilege));
         assert!(m.serial.tx.is_empty());
         m.control.cpl = 0;
-        assert_eq!(m.port(0x1234, false), Err(Error::Port(0x1234)));
-        m.port(BASE + 5, false).unwrap();
+        assert_eq!(m.port(0x1234, Width::Byte, false), Err(Error::Port(0x1234)));
+        m.port(BASE + 5, Width::Byte, false).unwrap();
         assert_eq!(m.frame.gpr[0], 0xffff_ffff_ffff_ff60);
     }
 }
