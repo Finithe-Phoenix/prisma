@@ -4,6 +4,86 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Almacenamiento de bloques en Rust · paso 3.6 parcial
+
+El [módulo de sectores](../../shell/prisma-system/src/block.rs)
+de `f40d090e` se probó en Ubuntu 22.04 y en Android ARM64 en la SM-X910.
+Se usó el [programa de prueba](../../shell/prisma-system/examples/block_lab.rs)
+fuera del APK. La consola del APK 0.80 sigue usando el ramdisk temporal.
+
+El ensayo creó un ext4 de 16 MiB con `/proof.txt`. Un proceso leyó
+32 768 sectores desde un medio de solo lectura y los escribió en
+el archivo de disco, lo sincronizó y lo cerró. Un segundo proceso volvió
+a abrirlo y comprobó cada bloque de 64 KiB contra la fuente al exportarlo.
+La imagen recuperada en ambos sistemas coincidió byte por byte con la
+entrada. Tras recuperar la copia de Android, `e2fsck -fn` completó sus
+cinco pasadas. `debugfs` leyó `Prisma ext4 round trip` y se comparó
+el contenido de `/proof.txt` con el original, incluido el salto de línea.
+Se retiraron del directorio temporal de la tableta el ejecutable, la
+entrada, el disco y la copia.
+
+La imagen fuente de esta ejecución tuvo SHA-256
+`8217d5e018a9ac38e46f6ec95c6753dd9405c8fe68b742825bb53690eb8a95d4`.
+Cada ejecución puede generar UUID y fechas diferentes. Comparar siempre
+con el original de la misma ejecución. El programa ARM64 tuvo SHA-256
+`f6f2b1895b6edab69bc5087175d1aab9aecfb2dbda183d35cbf6511e159460db`.
+
+Para reproducir en WSL, desde la raíz del repositorio nativo, usar una
+carpeta de ensayo nueva en cada prueba. Ejecutar con el control local de
+recursos del repositorio. La creación del sistema de archivos requiere
+las utilidades de e2fsprogs.
+
+```bash
+work=$(mktemp -d)
+lab="$work/test"
+bash tools/android/parrot/tests/make-block-lab.sh "$lab"
+scripts/prisma-local-run.sh disk-lab cargo +stable build --locked --offline \
+  --manifest-path shell/Cargo.toml -p prisma-system --example block_lab
+bin=shell/target/debug/examples/block_lab
+"$bin" import "$lab"
+"$bin" export "$lab"
+cmp "$lab/source.ext4" "$lab/recovered.ext4"
+e2fsck -fn "$lab/recovered.ext4"
+debugfs -R 'cat /proof.txt' "$lab/recovered.ext4" | cmp "$lab/root/proof.txt" -
+```
+
+En Android se utilizó el mismo ejemplo con el destino
+`aarch64-linux-android` en release y una carpeta de prueba exclusiva
+del usuario shell en `/data/local/tmp`. El directorio privado de la
+aplicación, la ISO y los datos ARM64 quedaron fuera de la prueba.
+No se montó ext4 en el invitado. Falta proporcionar VirtIO al kernel,
+montar el disco, modificar un archivo desde Linux y volver a leerlo
+tras desmontar, cerrar e iniciar una máquina nueva.
+
+El kernel y los módulos virtio_blk, virtio_mmio, ext4, crc16,
+mbcache y jbd2 de la ISO comparten la versión 7.2.11+parrot7.1-amd64.
+`virtio_blk` no declaró dependencias de otros módulos y `virtio_mmio`
+no anunció el parámetro device en los metadatos examinados. Para la
+siguiente prueba se propone enumerar el dispositivo por PCI, comprobar
+que Linux asigne sus recursos y verificar que virtio_pci lo reconozca
+antes de cargar virtio_blk. La negociación y la entrega de interrupciones
+quedan pendientes.
+
+En Android la primera ejecución se detuvo al preparar un enlace
+duro porque el usuario shell recibió EACCES. Esa prueba se conserva en
+Linux. La segunda ejecución en la SM-X910 permitió reproducir una
+apertura indebida de un enlace simbólico. Tras la corrección de la
+[constante del sistema](../rfc/0024-system-cpu-probe.md) se repitieron
+las pruebas de permisos, enlaces simbólicos, cabeceras alteradas y
+truncadas, exclusión entre procesos, cierres, límites, lectura y escritura.
+Las 313 pruebas de sistema en WSL pasaron, también con ASan y detección
+de fugas. En Android pasaron 293 pruebas sin imagen externa. Se repitió
+la prueba ext4 con los dos ejecutables corregidos.
+
+El registro `sys003bwLint1` conserva la comprobación manual de múltiplos
+de 512 que objetó Clippy. Se corrigió con is_multiple_of. En WSL quedan
+`sys003bwArm4`, `sys003bwArmLint4`, `sys003bx*` y los primeros ensayos
+en `~/prisma-logs/F3-WN-019-20261221/`. En Windows se conservan
+`sys003bw-system-tests.txt`, `sys003bw-rerun-system-tests.txt` y
+`sys003bw-abi-system-tests.txt` en orden cronológico, junto a
+`sys003bx-recovered.ext4`, en
+`%LOCALAPPDATA%/Prisma/diagnostics/SM-X910-20261221/desktop/`.
+
 ## Procesos amd64 y memoria de la consola · APK 0.80-lab
 
 El motor Rust de Prisma de `503d8940` ejecutó el kernel de Parrot y la consola

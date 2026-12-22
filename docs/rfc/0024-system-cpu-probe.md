@@ -1675,3 +1675,38 @@ El primer intento con las constantes genéricas de Linux siguió un enlace
 simbólico de prueba en la SM-X910. El preprocesador del NDK 29 para API 29
 mostró 0100000 en AArch64 y 00400000 en x86-64 para O_NOFOLLOW.
 Conservar las pruebas de apertura de enlaces en ambas plataformas.
+
+### Primer almacenamiento de bloques · F3-SYS-003 · paso 3.6 parcial
+
+`prisma_system::block::Disk` es el almacenamiento de sectores en Linux
+y Android para x86-64 y AArch64. Solo el anfitrión selecciona el directorio
+privado y el medio verificado. El invitado no recibirá rutas ni descriptores
+del sistema. La versión inicial usa operaciones posicionales y bloqueos de la
+biblioteca estándar. Se probó con Rust 1.100.0. El código usa
+[File::try_lock](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock),
+disponible desde Rust 1.89. La dependencia directa de libc se justifica en el apartado anterior.
+
+El disco privado es un archivo regular `prisma-guest.disk` creado de forma
+exclusiva con modo 0600. El primer sector del archivo queda reservado al
+anfitrión. Los primeros doce bytes contienen PRISMA-DISK y un cero. Siguen
+la versión 1 como u32 y la capacidad en sectores como u64, ambos en orden
+little-endian. El resto de la cabecera debe ser cero. El anfitrión debe
+asignar un directorio propio a cada disco. Nunca se reemplaza un archivo
+existente. La reapertura comprueba tipo, enlaces, permisos, versión, longitud
+y presupuesto. El presupuesto lógico no incluye la cabecera de 512 bytes.
+Un fallo de creación puede dejar un archivo incompleto que debe
+diagnosticarse por separado. El medio de instalación se abre sin cabecera
+y siempre en lectura. La verificación de procedencia es un paso aparte.
+
+Las operaciones admiten múltiplos de 512 bytes entre 512 bytes y 1 MiB.
+Los límites se verifican antes de realizar E/S. Solo hay un propietario
+de escritura. Un error del sistema de archivos puede dejar una escritura
+parcial. No hay diario propio. Al procesar FLUSH o apagar hay que propagar
+errores de sincronización. Drop reintenta sincronizar datos pendientes y
+el descriptor libera el bloqueo al cerrarse. Los bloqueos coordinan a
+los usuarios de esta interfaz, sin impedir la modificación por otros
+programas con acceso al archivo.
+
+El [ensayo ext4](../HANDOFF/CPU-SM-X910.md) comprueba la reapertura por
+un proceso distinto. Falta enlazar el transporte VirtIO, ofrecer el disco
+al kernel y comprobar la persistencia tras el montaje y el reinicio reales.

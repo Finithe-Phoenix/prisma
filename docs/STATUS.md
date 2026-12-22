@@ -46,7 +46,9 @@ en la consola serie. La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
 En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
 memoria compartida y copia en escritura con Prisma Core en la SM-X910.
-Faltan el disco persistente y el arranque mediante el cargador de la ISO.
+El almacenamiento Rust recuperó una imagen ext4 completa entre dos
+procesos en Android. Sigue pendiente montarla desde el kernel invitado.
+Falta arrancar mediante el cargador de la ISO.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

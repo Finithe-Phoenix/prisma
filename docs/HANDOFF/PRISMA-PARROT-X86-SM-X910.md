@@ -1,6 +1,14 @@
 # Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
 
-## Última prueba · F3-SYS-002
+## Almacenamiento · F3-SYS-003 en curso
+
+El almacenamiento Rust recuperó una imagen ext4 completa entre dos
+procesos en Android. Sigue pendiente montarla desde el kernel invitado.
+Reanudar el paso 3.6 desde la [prueba del disco](CPU-SM-X910.md)
+y la [interfaz de bloques](../rfc/0024-system-cpu-probe.md). Conservar
+el perfil de diagnóstico con el bus vacío y la traza verificada.
+
+## Última prueba del APK · F3-SYS-002
 
 El APK 0.80-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Para abrir la consola usar **Kernel amd64** y luego
