@@ -12,7 +12,8 @@ use std::{
 
 const SIZE: usize = 238_509_386;
 const HASH: &str = "afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac";
-const ARGS: &[u8] = b"console=ttyS0 earlyprintk=serial nokaslr boot=live components break=top\0";
+const ARGS: &[u8] =
+    b"console=ttyS0 earlyprintk=serial nokaslr boot=live components rootfstype=ramfs break=top\0";
 const PROMPT: &[u8] = b"(initramfs) ";
 // The input itself must not contain the expected output line.
 const PROBE: &[u8] = b"test \"$BOOT\" = live && test -f /scripts/live && test -f /usr/bin/live-boot && echo \"PRISMA_LIVE $(uname -m) $(uname -r) $(cat /proc/1/comm)\"\n";
@@ -69,7 +70,11 @@ impl Probe {
 }
 
 fn passed(serial: &str, reason: Error, dropped: usize) -> bool {
-    if reason != Error::Cancelled || dropped != 0 || serial.contains("Kernel panic") {
+    if reason != Error::Cancelled
+        || dropped != 0
+        || serial.contains("Kernel panic")
+        || serial.contains("Initramfs unpacking failed")
+    {
         return false;
     }
     let Some((prefix, output)) = serial.split_once("(initramfs) ") else {
@@ -123,6 +128,11 @@ mod tests {
         for missing in [PROOF, "Run /init as init process", "(initramfs) ", "x86_64"] {
             assert!(!passed(&output.replace(missing, ""), Error::Cancelled, 0));
         }
+        assert!(!passed(
+            &format!("Initramfs unpacking failed: write error\r\n{output}"),
+            Error::Cancelled,
+            0
+        ));
         assert!(!passed(&output, Error::Cancelled, 1));
         assert!(!passed(&output, Error::Limit, 0));
         assert!(!passed(
