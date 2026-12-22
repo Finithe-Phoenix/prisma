@@ -122,7 +122,23 @@ fn imul(code: &[u8]) -> bool {
 
 fn supported(code: &[u8]) -> bool {
     if matches!(code, [0x64 | 0x65, ..]) {
-        return matches!(operands(code), [0x88..=0x8b | 0xc6 | 0xc7, 0..=0xbf, ..]);
+        // Only memory ModRM forms whose effective address includes LoadSegBase.
+        return match operands(code) {
+            [0x00..=0x03
+            | 0x08..=0x0b
+            | 0x20..=0x23
+            | 0x28..=0x2b
+            | 0x30..=0x33
+            | 0x38..=0x3b
+            | 0x84
+            | 0x85
+            | 0x88..=0x8b
+            | 0xc6
+            | 0xc7, 0..=0xbf, ..]
+            | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
+            [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
+            _ => false,
+        };
     }
     if padding(code) {
         return true;

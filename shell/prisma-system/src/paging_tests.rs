@@ -262,3 +262,47 @@ fn protection_then_page_fault_is_delivered_serially() {
     assert_eq!(m.rip, PF);
     assert_eq!(m.ram.word(0x9000 - 48), Ok(2));
 }
+
+#[test]
+fn upper_half_refetches_code_after_address_space_changes() {
+    const HIGH: u64 = 0xffff_8000_0000_2000;
+    let mut m = guest();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    let mut t = Translator::for_dispatch();
+    // Each PML4 maps the same kernel RIP to a different ADD ECX, imm8.
+    for (ptr, entry) in [
+        (0x800, 0x1003),
+        (0xb010, 0x2003),
+        (0x8800, 0x9003),
+        (0x9000, 0xa003),
+        (0xa000, 0xd003),
+        (0xd010, 0xc003),
+    ] {
+        map(&mut m, ptr, entry);
+    }
+    m.ram.write(0x2000, &[0x83, 0xc1, 1]).unwrap();
+    m.ram.write(0xc000, &[0x83, 0xc1, 2]).unwrap();
+    m.frame.gpr[1] = 0;
+    m.control.paging.write(4, 0xb0).unwrap();
+    for (root, expected) in [(0, 1), (0, 2), (0x8000, 4), (0, 5)] {
+        m.frame.gpr[0] = root;
+        system(&mut m, &[15, 0x22, 0xd8]).unwrap();
+        m.rip = HIGH;
+        let step = m.step(&mut t).unwrap();
+        assert_eq!(step == Step::Translated, !m.interpret_only);
+        assert_eq!((m.rip, m.frame.gpr[1]), (HIGH + 3, expected));
+    }
+    assert_eq!(m.decoded.hits, 1);
+    if !m.interpret_only {
+        assert_eq!((m.cache.hits, m.cache.changes), (1, 2));
+    }
+    // An identical instruction must also fail after losing execute permission.
+    m.control.paging.set_nxe(true);
+    map(&mut m, 0xb010, (1 << 63) | 0x2003);
+    m.rip = HIGH;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(17))
+    );
+    assert_eq!((m.control.cr2, m.rip, m.frame.gpr[1]), (HIGH, HIGH, 5));
+}

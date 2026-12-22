@@ -900,3 +900,63 @@ fn segment_store_checks_linear_page_permissions_before_commit() {
     assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xb000));
     assert_eq!(m.ram.read(0xaffc), Ok(before));
 }
+
+#[test]
+fn gs_relative_sub_drives_both_arms_and_preserves_flags_on_fault() {
+    let code = [0x65, 0x48, 0x2b, 5, 0xf8, 0x1f, 0, 0, 0x74, 5];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gs_base = 0x8000;
+    m.ram.write(0xc000, &42u64.to_le_bytes()).unwrap();
+    for (a, result, cf, pc) in [(42, 0, 0, ENTRY + 15), (41, u64::MAX, 1, ENTRY + 10)] {
+        m.frame.gpr[0] = a;
+        m.rip = ENTRY;
+        m.step(&mut t).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.frame.gpr[0], m.frame.cf, m.rip), (result, cf, pc));
+        assert_eq!(m.frame.rflags & 0x40 != 0, result == 0);
+    }
+    m.rip = ENTRY;
+    m.frame.gs_base = 0xa000;
+    let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+    assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xe000));
+}
+
+#[test]
+fn fs_memory_alu_and_extensions_reuse_the_guest_segment() {
+    let mut t = Translator::for_dispatch();
+    for (op, expected) in [
+        (1, 11),
+        (9, 11),
+        (0x21, 0),
+        (0x29, 5),
+        (0x31, 11),
+        (0x39, 8),
+        (0x85, 8),
+    ] {
+        let mut m = raw(&[0x64, op, 0x03]);
+        m.frame.fs_base = 0xb000;
+        m.frame.gpr[3] = 0x1000;
+        m.frame.gpr[0] = 3;
+        m.ram.write(0xc000, &8u64.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.word(0xc000), Ok(expected));
+        assert_eq!(m.frame.rflags & 64 != 0, matches!(op, 0x21 | 0x85));
+    }
+    let mut m = raw(&[
+        0x64, 0x83, 0x03, 0xff, 0x64, 0x48, 0x0f, 0xbe, 0x03, 0x64, 0x0f, 0xb7, 0x0b,
+    ]);
+    m.frame.fs_base = 0xb000;
+    m.frame.gpr[3] = 0x1000;
+    m.ram.write(0xc000, &0x1281u64.to_le_bytes()).unwrap();
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.frame.gpr[0], m.frame.gpr[1]), ((-128i64) as u64, 0x1280));
+    assert_eq!(m.ram.word(0xc000), Ok(0x1280));
+}
