@@ -98,7 +98,7 @@ parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
    y `git diff --stat` en ambas copias y revisar los archivos sin seguimiento.
    Si hay divergencia, preservarla. Trabajar desde una copia limpia de la
    rama activa en el sistema de archivos nativo de Ubuntu 22.04 WSL2.
-2. Confirmar la reserva de `F3-SYS-000` en el backlog antes de modificar
+2. Confirmar la reserva de la tarea activa en el backlog antes de modificar
    código. Usar una tarea pesada a la vez, sin Actions, sin compilación en
    Windows o `/mnt/c` y sin iniciar trabajo pesado con memoria comprometida
    superior al 85 %. Conservar el primer fallo, comando, versión y código de salida.
@@ -108,14 +108,12 @@ parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
 4. Revisar [desktop.sh](../../tools/android/parrot/desktop.sh),
    [Launch.java](../../tools/android/parrot/Launch.java),
    [DesktopActivity.java](../../tools/android/parrot/DesktopActivity.java) y
-   [WebActivity.java](../../tools/android/parrot/WebActivity.java). Probar el
+   [test_web.py](../../tools/android/parrot/test_web.py). Probar el
    menú, enlaces, terminal, asociaciones persistentes y accesos del lanzador.
    Comprobar error local si Firefox falla. Una salida a Android invalida el caso.
-5. Preparar después la matriz de `F3-SYS-001`. El
-   [decodificador actual](../../core/src/decoder/x86_decoder.cpp) rechaza HLT
-   en modo usuario. Definir y probar el modo privilegiado por separado.
-   Contrastar con el [traductor Rust](../../shell/prisma-translator/) y las
-   pruebas del core. Elegir la ruta del motor mediante resultados del APK.
+5. Ampliar la [matriz de F3-SYS-001](CPU-SM-X910.md). Conservar la
+   separación del modo usuario y repetir en la tableta las pruebas de
+   [CPU en Rust](../../shell/prisma-system/src/cpu.rs).
 6. Antes de cerrar cada tarea, verificar cambios, pruebas y liberación de
    recursos. Actualizar el backlog con SHA y el informe correspondiente.
    Conservar los errores pendientes. Una nueva publicación requiere una
