@@ -226,5 +226,11 @@ mod tests {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
         }
+        if limit >= 1_474_674_046 {
+            assert!(r.steps >= 1_474_674_046, "{r:?}");
+            assert!(r
+                .serial
+                .contains("Trying to unpack rootfs image as initramfs..."));
+        }
     }
 }

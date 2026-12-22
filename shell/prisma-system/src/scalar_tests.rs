@@ -4731,3 +4731,95 @@ fn byte_inc_dec_preserve_aliases_and_carry_with_and_without_rex() {
         }
     }
 }
+
+#[test]
+fn percpu_xadd_uses_the_live_base_then_returns_the_old_value_to_linux() {
+    let mut t = Translator::for_dispatch();
+    // Per-CPU addition in the verified amd64 kernel at 0xffffffff8176dc31.
+    for segment in [0x64, 0x65] {
+        let code = [segment, 0x48, 15, 0xc1, 0x02, 0x48, 0x01, 0xf0];
+        assert!(!crate::scalar::jit_safe(&code[..5], ENTRY));
+        let mut m = raw(&code);
+        m.frame.gpr[2] = 8;
+        let zero = m.ram.word(8).unwrap();
+        for (base, old, add, answer, flags) in [
+            (0xc000, u64::MAX, 1u64, 0, 0x257),
+            (0xd000, i64::MAX as u64, 1, 1 << 63, 0xa96),
+            (0xc000, 10, 20, 30, 0x206),
+        ] {
+            if segment == 0x65 {
+                m.frame.gs_base = base;
+            } else {
+                m.frame.fs_base = base;
+            }
+            m.rip = ENTRY;
+            m.frame.gpr[0] = add;
+            m.frame.gpr[6] = add;
+            m.frame.rflags = 0x247;
+            m.frame.cf = 1;
+            m.ram.write(base + 8, &old.to_le_bytes()).unwrap();
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.rip, m.frame.gpr[0], m.frame.rflags, m.frame.cf),
+                (ENTRY + 5, old, flags, flags & 1)
+            );
+            assert_eq!(m.ram.word(base + 8), Ok(answer));
+            assert_eq!(m.ram.word(8), Ok(zero));
+            m.step(&mut t).unwrap();
+            assert_eq!(m.frame.gpr[0], answer);
+        }
+    }
+}
+
+#[test]
+fn gs_xadd_write_fault_preserves_memory_registers_and_flags_until_retry() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x65, 0x48, 15, 0xc1, 2]);
+    m.frame.gs_base = 0xd000;
+    m.frame.gpr[0] = 1;
+    m.frame.gpr[2] = 0xffc;
+    m.frame.rflags = 0xa46;
+    m.frame.cf = 0;
+    m.ram.write(0xdffc, &[0xff; 4]).unwrap();
+    m.ram.write(0xc000, &[0xff; 4]).unwrap();
+    m.ram.write(0xb070, &0xc001u64.to_le_bytes()).unwrap();
+    let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(3))
+    );
+    assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xe000));
+    assert_eq!(m.ram.read(0xdffc), Ok([0xff; 4]));
+    assert_eq!(m.ram.read(0xc000), Ok([0xff; 4]));
+    assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+    m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[0], m.frame.cf),
+        (ENTRY + 5, u64::MAX, 1)
+    );
+    assert_eq!(m.load::<8>(0xdffc, 0), Ok([0; 8]));
+}
+
+#[test]
+fn fs_gs_byte_xadd_keeps_the_high_byte_alias_and_the_rip_base() {
+    let mut t = Translator::for_dispatch();
+    for (segment, address) in [(0x64, 0xc000u64), (0x65, 0xd000)] {
+        let mut m = raw(&[segment, 15, 0xc0, 0x25, 0xf8, 0xff, 0xff, 0xff]);
+        if segment == 0x64 {
+            m.frame.fs_base = address - ENTRY;
+        } else {
+            m.frame.gs_base = address - ENTRY;
+        }
+        m.ram.write(address, &[1, 0xa5]).unwrap();
+        m.frame.gpr[0] = 0x1234_ff77;
+        let stack = m.frame.gpr[4];
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.ram.read(address)), (ENTRY + 8, Ok([0, 0xa5])));
+        assert_eq!(
+            (m.frame.gpr[0], m.frame.cf, m.frame.gpr[4]),
+            (0x1234_0177, 1, stack)
+        );
+    }
+}

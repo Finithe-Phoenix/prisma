@@ -77,6 +77,13 @@ impl Machine {
             u32::from(self.pics.byte(port, value.map(|b| b as u8))?)
         } else if matches!(port, 0x70 | 0x71) && width == Width::Byte {
             u32::from(self.rtc.byte(port, value.map(|b| b as u8), self.cycles)?)
+        } else if width == Width::Byte && matches!(port, 0x2e | 0x2f | 0x4e | 0x4f) {
+            // No Super I/O chip is attached to either legacy configuration pair.
+            match (port & 1, value) {
+                (0, Some(0xaa | 0x77 | 0xa0 | 0x87 | 0x67 | 0x23)) => 0,
+                (1, None) => 0xff,
+                _ => return Err(Error::Port(port)),
+            }
         } else if port == 0x87 && width == Width::Byte && !write {
             // Linux probes DMA_PAGE_0 to detect the absence of an ISA i8237.
             0xff
@@ -103,6 +110,35 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_super_io_accepts_only_byte_probe_and_never_returns_a_fintek_id() {
+        let mut m = Machine::default();
+        for port in [0x2e, 0x4e] {
+            for key in [0x77, 0xa0, 0x87, 0x67] {
+                for byte in [0xaa, key, key, 0x23] {
+                    m.frame.gpr[0] = 0xa000 | byte;
+                    m.port(port, Width::Byte, true).unwrap();
+                    assert_eq!(m.frame.gpr[0], 0xa000 | byte);
+                }
+                m.port(port + 1, Width::Byte, false).unwrap();
+                assert_eq!(m.frame.gpr[0], 0xa0ff);
+            }
+            for (p, write) in [(port, false), (port, true), (port + 1, true)] {
+                assert_eq!(m.port(p, Width::Byte, write), Err(Error::Port(p)));
+            }
+            m.frame.gpr[0] = 0x87;
+            for (p, write) in [(port, true), (port + 1, false)] {
+                for w in [Width::Word, Width::Dword] {
+                    assert_eq!(m.port(p, w, write), Err(Error::Port(p)));
+                }
+                m.control.cpl = 3;
+                assert_eq!(m.port(p, Width::Byte, write), Err(Error::Privilege));
+                m.control.cpl = 0;
+            }
+            assert_eq!(m.frame.gpr[0], 0x87);
+        }
+    }
 
     #[test]
     fn config_address_is_private_and_only_accepts_dword_access() {

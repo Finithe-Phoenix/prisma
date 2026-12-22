@@ -5853,7 +5853,7 @@ fn decode_xadd(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep.is_some() || prefixes.segment.is_some() {
+    if prefixes.rep.is_some() {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
 
@@ -5863,6 +5863,14 @@ fn decode_xadd(
         operand_size(prefixes, true)
     };
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
+    if let Some(segment) = prefixes.segment {
+        if modrm.mod_ == 3
+            || prefixes.addr_override
+            || !matches!(segment, SegmentReg::Fs | SegmentReg::Gs)
+        {
+            return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+        }
+    }
     let src_reg = map_reg(modrm.reg, &prefixes.rex, true);
     let src = alloc_ref(stmts);
     stmts.push(Stmt::new(
@@ -15974,6 +15982,32 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn xadd_segment_is_an_address_input_for_memory_only() {
+        for (p, seg) in [(0x64, SegmentReg::Fs), (0x65, SegmentReg::Gs)] {
+            for opcode in [0xc0, 0xc1] {
+                let bytes = [p, 0x48, 15, opcode, 2];
+                for n in 0..bytes.len() {
+                    assert!(matches!(
+                        decode_one(&bytes[..n], 0),
+                        Err(crate::DecodeError::Truncated)
+                    ));
+                }
+                let d = decode_one(&bytes, 0).unwrap();
+                assert_eq!(d.bytes_consumed, 5);
+                assert_eq!(
+                    d.stmts
+                        .iter()
+                        .filter(|s| matches!(&s.op, Op::LoadSegBase(x) if x.seg==seg))
+                        .count(),
+                    1
+                );
+                assert!(decode_one(&[p, 15, opcode, 0xc2], 0).is_err());
+                assert!(decode_one(&[p, 0xf3, 15, opcode, 2], 0).is_err());
+            }
+        }
     }
 
     #[test]

@@ -520,6 +520,29 @@ fn trace(
                     assert_eq!(m.frame.gpr[0] as u8, 0xff);
                 }
                 1_474_644_462 => assert_eq!(m.rip, 0xffff_ffff_83ae_5eff),
+                1_520_563_349 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_81d0_1780, 0xc4f8_e802_0bc0_413f)
+                    );
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([0xee, 0x89, 0xe8, 0xee]));
+                    assert_eq!(m.frame.gpr[2] as u16, 0x4e);
+                }
+                1_520_563_350 => assert_eq!(m.rip, 0xffff_ffff_81d0_1781),
+                _ => {}
+            }
+        }
+        #[cfg(test)]
+        if m.interpret_only && !bare_reference && m.profile == super::mmu::Profile::Current {
+            match steps {
+                1_474_674_045 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_8176_dc31, 0x5e7a_265a_6dd8_2798)
+                    );
+                    assert_eq!(m.fetch::<5>(m.rip), Ok([0x65, 0x48, 0x0f, 0xc1, 0x02]));
+                }
+                1_474_674_046 => assert_eq!(m.rip, 0xffff_ffff_8176_dc36),
                 _ => {}
             }
         }
@@ -1024,6 +1047,10 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_520_563_350 {
+                    assert!(r.steps >= 1_520_563_350, "{r:?}");
+                    assert!(r.serial.contains("Serial: 8250/16550 driver"));
+                }
                 if limit >= 1_474_644_462 {
                     assert!(r.steps >= 1_474_644_462, "{r:?}");
                     assert!(r.serial.contains("registered fallback platform RTC device"));
