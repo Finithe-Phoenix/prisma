@@ -2,6 +2,7 @@
 use super::control::Fault;
 use super::events::{Error, Event, Machine};
 use super::mmu::Mode;
+use prisma_decoder::{system_memory64, DecodeError, SystemMemory};
 use prisma_runtime::executor::gpr::RSP;
 use prisma_translator::Translator;
 
@@ -110,20 +111,21 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             return Ok(());
         }
         [0x48, 0xcb, ..] if long => return m.far_return(),
-        [15, 1, kind @ (0x14 | 0x1c), 0x24, ..] if long => {
-            m.load_table(rsp, *kind == 0x1c)?;
-            4
-        }
-        [15, 1, kind @ (0x54 | 0x5c), 0x24, disp, ..] if long => {
-            m.load_table(
-                rsp.wrapping_add_signed(i64::from(*disp as i8)),
-                *kind == 0x5c,
-            )?;
-            5
-        }
-        [15, 1, mr @ (0x10 | 0x18), ..] if long => {
-            m.load_table(m.frame.gpr[0], *mr == 0x18)?;
-            3
+        [15, 1, 0..=0xbf, ..] | [0x40..=0x4f, 15, 1, 0..=0xbf, ..] if long => {
+            let (op, addr, len) =
+                system_memory64(code, pc, &m.frame.gpr).map_err(|_| Error::Unsupported)?;
+            match op {
+                SystemMemory::Invlpg => {
+                    m.privileged()?;
+                    if super::events::canonical(addr).is_ok() {
+                        m.control.paging.flush();
+                    }
+                }
+                SystemMemory::Lgdt | SystemMemory::Lidt => {
+                    m.load_table(addr, op == SystemMemory::Lidt)?
+                }
+            }
+            len as u64
         }
         [op @ (0xe2 | 0xeb), rel, ..] => {
             let next = pc.wrapping_add(2);
@@ -145,14 +147,6 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             super::mmu::cpuid(&mut m.frame);
             2
         }
-        [15, 1, 0x38, ..] => {
-            // INVLPG [rax]
-            m.privileged()?;
-            if super::events::canonical(m.frame.gpr[0]).is_ok() {
-                m.control.paging.flush();
-            }
-            3
-        }
         [0x48, op @ (0xa1 | 0xa3), address @ ..] if address.len() >= 8 => {
             let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
             if *op == 0xa1 {
@@ -164,13 +158,7 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
         [15, 0x30 | 0x32 | 5, ..] | [15, 1, 0xf8, ..] | [0x48, 15, 7, ..] => return m.fast(code),
         [15, 1, kind @ (0x15 | 0x1d), a, b, c, d, ..] => {
-            let displacement = i32::from_le_bytes([*a, *b, *c, *d]);
-            let address = if long {
-                pc.wrapping_add(7)
-                    .wrapping_add_signed(i64::from(displacement))
-            } else {
-                u64::from(displacement as u32)
-            };
+            let address = u64::from(u32::from_le_bytes([*a, *b, *c, *d]));
             m.load_table(address, *kind == 0x1d)?;
             7
         }
@@ -220,9 +208,14 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
         let len = match body {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
+            [15, 1, 0..=0xbf, ..] if long => {
+                match system_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
+                    Ok(_) => return Ok(bytes),
+                    Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                    Err(_) => return Err(Error::Unsupported),
+                }
+            }
             [15, 1, 0x15 | 0x1d, ..] => 7,
-            [15, 1, 0x14 | 0x1c, ..] if long => 4,
-            [15, 1, 0x54 | 0x5c, ..] if long => 5,
             [0xf7, 0x35 | 0x3d, ..] if long => 6,
             [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xaf | 0xbc | 0xbd, ..] => 3,
             [15 | 0xe2 | 0xe4 | 0xe6 | 0xeb, ..] => 2,

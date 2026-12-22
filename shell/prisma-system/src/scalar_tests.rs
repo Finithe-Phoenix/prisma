@@ -960,3 +960,50 @@ fn fs_memory_alu_and_extensions_reuse_the_guest_segment() {
     assert_eq!((m.frame.gpr[0], m.frame.gpr[1]), ((-128i64) as u64, 0x1280));
     assert_eq!(m.ram.word(0xc000), Ok(0x1280));
 }
+
+#[test]
+fn lidt_rdi_updates_exception_target_only_after_a_complete_read() {
+    let mut m = raw(&[15, 1, 0x1f]);
+    let mut t = Translator::for_dispatch();
+    m.load_table(0x2800, false).unwrap();
+    m.ram.write(0x8ff0, &223u16.to_le_bytes()).unwrap();
+    m.ram.write(0x8ff2, &0xc000u64.to_le_bytes()).unwrap();
+    m.ram.write(0xc000 + 13 * 16, &gate(0x2800)).unwrap();
+    m.frame.gpr[7] = 0x8ff0;
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.rip, ENTRY + 3);
+    m.frame.gpr[7] = 0xdff7;
+    assert_eq!(system(&mut m, &[15, 1, 0x1f]), Err(Error::PageFault(0)));
+    assert_eq!((m.rip, m.control.cr2), (ENTRY + 3, 0xe000));
+    m.deliver(Event::GeneralProtection(0)).unwrap();
+    assert_eq!(m.rip, 0x2800);
+}
+
+#[test]
+fn system_operand_fetch_stops_before_an_inaccessible_page() {
+    let mut m = raw(&[]);
+    m.ram.write(0xb018, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    m.rip = 0x2ffd;
+    m.ram.write(m.rip, &[15, 1, 0x1f]).unwrap();
+    assert_eq!(&instruction(&mut m).unwrap()[..3], &[15, 1, 0x1f]);
+    m.ram.write(m.rip, &[15, 1, 0x1c]).unwrap();
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(0)));
+    assert_eq!(m.control.cr2, 0x3000);
+    m.rip = 0x2ffa;
+    m.ram
+        .write(m.rip, &[0x43, 15, 1, 0x54, 0xa5, 0xfc])
+        .unwrap();
+    m.frame.gpr[13] = 0x87f0;
+    m.frame.gpr[12] = 5;
+    m.ram.write(0x8800, &[0; 10]).unwrap();
+    let code = instruction(&mut m).unwrap();
+    system(&mut m, &code).unwrap();
+    assert_eq!(m.rip, 0x3000);
+    m.control.cpl = 3;
+    m.frame.gpr[7] = 0xe000;
+    for mr in [0x17, 0x1f, 0x3f] {
+        assert_eq!(system(&mut m, &[15, 1, mr]), Err(Error::Privilege));
+    }
+    assert_eq!((m.rip, m.control.cr2), (0x3000, 0x3000));
+}
