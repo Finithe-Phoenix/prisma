@@ -178,7 +178,7 @@ fn supported(code: &[u8]) -> bool {
             | 0x84..=0x8b
             | 0xc6
             | 0xc7, 0..=0xbf, ..]
-            | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
+            | [15, 0x40..=0x4f | 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
             [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
             [0xff, ..] => inc_dec_memory(code),
             [0x80 | 0x81 | 0x83, 0..=0xbf, ..] => true,

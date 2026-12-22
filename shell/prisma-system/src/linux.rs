@@ -535,6 +535,15 @@ fn trace(
                     (0xffff_ffff_8133_7faf, 0xbd5f_68f8_9ccb_c858)
                 ),
                 1_061_574_792 => assert_eq!(m.rip, 0xffff_ffff_8133_7fb4),
+                1_061_575_813 => {
+                    assert_eq!(m.rip, 0xffff_ffff_8133_801f);
+                    assert_eq!(m.frame.gpr[1] as u32, 0xc000_0083);
+                    assert_eq!(
+                        (m.frame.gpr[2] << 32) | u64::from(m.frame.gpr[0] as u32),
+                        0xffff_ffff_8100_2170
+                    );
+                }
+                1_061_575_814 => assert_eq!(m.rip, 0xffff_ffff_8133_8021),
                 _ => {}
             }
         }
@@ -699,10 +708,11 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_061_574_792), "{r:?}");
+            assert!(r.steps >= limit.min(1_061_575_814), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
+        assert!(!r.serial.contains("WRMSR to 0xc0000083"));
         if limit >= 1_028_945_432 {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("legacy bootconsole [earlyser0] enabled"));

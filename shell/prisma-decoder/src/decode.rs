@@ -8369,18 +8369,26 @@ fn decode_cmov(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep.is_some() || prefixes.lock || prefixes.segment.is_some() {
+    if prefixes.rep.is_some() || prefixes.lock {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
+    let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
+    if let Some(seg) = prefixes.segment {
+        if !matches!(seg, SegmentReg::Fs | SegmentReg::Gs)
+            || prefixes.addr_override
+            || modrm.mod_ == 3
+        {
+            return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+        }
     }
 
     let condition = opcode & 0x0f;
-    let cc = if matches!(condition, 0x02 | 0x03) {
-        push_carry_jcc_flags(stmts, condition == 0x02)
-    } else {
-        jcc_condition(opcode).ok_or(crate::DecodeError::UnsupportedOpcode(opcode))?
+    let cc = match condition {
+        2 | 3 => push_carry_jcc_flags(stmts, condition == 2),
+        10 | 11 if modrm.mod_ != 3 => push_parity_jcc_flags(stmts, condition == 10),
+        _ => jcc_condition(opcode).ok_or(crate::DecodeError::UnsupportedOpcode(opcode))?,
     };
     let size = operand_size(prefixes, true);
-    let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
     let dst_reg = map_reg(modrm.reg, &prefixes.rex, true);
 
     let false_value = alloc_ref(stmts);

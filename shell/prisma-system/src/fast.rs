@@ -5,6 +5,7 @@ use prisma_runtime::executor::gpr::{R11, RAX, RCX, RDX};
 const EFER: u32 = 0xc000_0080;
 const STAR: u32 = 0xc000_0081;
 const LSTAR: u32 = 0xc000_0082;
+const CSTAR: u32 = 0xc000_0083;
 const FMASK: u32 = 0xc000_0084;
 const FS_BASE: u32 = 0xc000_0100;
 const GS_BASE: u32 = 0xc000_0101;
@@ -19,6 +20,7 @@ pub(super) struct Registers {
     sce: bool,
     star: u64,
     lstar: u64,
+    cstar: u64,
     fmask: u64,
     kernel_gs: u64,
 }
@@ -52,6 +54,7 @@ impl Machine {
             let slot = match index {
                 STAR => &mut msrs.star,
                 LSTAR => &mut msrs.lstar,
+                CSTAR => &mut msrs.cstar,
                 FMASK => &mut msrs.fmask,
                 FS_BASE => &mut frame.fs_base,
                 GS_BASE => &mut frame.gs_base,
@@ -59,8 +62,9 @@ impl Machine {
                 _ => return Err(Error::Privilege),
             };
             if write {
-                if matches!(index, LSTAR | FS_BASE | GS_BASE | KERNEL_GS_BASE) {
-                    canonical(value)?;
+                if matches!(index, LSTAR | CSTAR | FS_BASE | GS_BASE | KERNEL_GS_BASE) {
+                    canonical(value)
+                        .map_err(|_| Error::Control(super::control::Fault::Protection))?;
                 }
                 *slot = value;
             }
@@ -130,7 +134,7 @@ mod tests {
     #[test]
     fn register_io_is_per_cpu_and_uses_dword_halves() {
         let mut m = Machine::default();
-        for index in [STAR, LSTAR, FMASK, FS_BASE, GS_BASE, KERNEL_GS_BASE] {
+        for index in [STAR, LSTAR, CSTAR, FMASK, FS_BASE, GS_BASE, KERNEL_GS_BASE] {
             write(&mut m, index, 0xffff_8000_0123_4567).unwrap();
             m.frame.gpr[RAX] = u64::MAX;
             m.frame.gpr[RDX] = u64::MAX;
@@ -141,13 +145,38 @@ mod tests {
             );
         }
         assert_eq!(Machine::default().msrs.lstar, 0);
-        assert_eq!(write(&mut m, LSTAR, 1 << 48), Err(Error::Address));
+        assert_eq!(
+            write(&mut m, LSTAR, 1 << 48),
+            Err(Error::Control(crate::control::Fault::Protection))
+        );
         assert_eq!(m.msrs.lstar, 0xffff_8000_0123_4567);
         assert_eq!(
             write(&mut m, EFER, 0),
             Err(Error::Control(crate::control::Fault::Protection))
         );
         assert_eq!(write(&mut m, 0, 42), Err(Error::Privilege));
+    }
+
+    #[test]
+    fn compat_target_is_private_and_does_not_redirect_long_mode_syscall() {
+        let mut m = Machine::default();
+        let target = 0xffff_ffff_8100_2170;
+        write(&mut m, EFER, LONG_MODE | 1).unwrap();
+        write(&mut m, LSTAR, 0x2400).unwrap();
+        write(&mut m, CSTAR, target).unwrap();
+        let pc = m.rip;
+        assert_eq!(
+            write(&mut m, CSTAR, 1 << 47),
+            Err(Error::Control(crate::control::Fault::Protection))
+        );
+        assert_eq!((m.rip, m.msrs.cstar), (pc, target));
+        m.control.cpl = 3;
+        assert_eq!(write(&mut m, CSTAR, 0), Err(Error::Privilege));
+        assert_eq!(m.fast(&[15, 50]), Err(Error::Privilege));
+        assert_eq!((m.rip, m.msrs.cstar), (pc, target));
+        m.fast(&[15, 5]).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[RCX]), (0x2400, pc + 2));
+        assert_eq!(Machine::default().msrs.cstar, 0);
     }
 
     #[test]

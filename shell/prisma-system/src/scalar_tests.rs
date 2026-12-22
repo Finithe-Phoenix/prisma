@@ -1614,7 +1614,7 @@ fn kernel_sete_writes_adjacent_bytes_using_live_flags() {
 }
 
 #[test]
-fn setcc_memory_all_conditions_and_flag_combinations() {
+fn setcc_and_fs_cmov_memory_all_conditions_and_flag_combinations() {
     let mut t = Translator::for_dispatch();
     for i in 0..16 {
         // R13 + 2*R9 - 8. REX.W must not widen the store.
@@ -1623,6 +1623,11 @@ fn setcc_memory_all_conditions_and_flag_combinations() {
         m.frame.gpr[13] = 0xc000;
         m.frame.gpr[9] = 5;
         let regs = m.frame.gpr;
+        let mut cmov = raw(&[0x64, 0x4b, 15, 0x40 + i, 0x44, 0x4d, 0xf8]);
+        cmov.frame.fs_base = 0xb000;
+        cmov.frame.gpr[13] = 0x1000;
+        cmov.frame.gpr[9] = 5;
+        cmov.ram.write(0xc002, &1234u64.to_le_bytes()).unwrap();
         for bits in 0..32u8 {
             let [o, s, z, p, c] = [16, 8, 4, 2, 1].map(|mask| bits & mask != 0);
             let expected = [
@@ -1656,6 +1661,17 @@ fn setcc_memory_all_conditions_and_flag_combinations() {
             m.step(&mut t).unwrap();
             let mut after = [0xa5; 10];
             after[2] = u8::from(expected[i as usize]);
+            cmov.rip = ENTRY;
+            cmov.frame.gpr[0] = u64::MAX;
+            cmov.frame.rflags = flags;
+            cmov.frame.cf = flags & 1;
+            cmov.step(&mut t).unwrap();
+            let value = if expected[i as usize] { 1234 } else { u64::MAX };
+            assert_eq!(cmov.frame.gpr[0], value, "CMOV cc={i} flags={flags:x}");
+            assert_eq!(
+                (cmov.rip, cmov.frame.rflags, cmov.frame.cf),
+                (ENTRY + 7, flags, flags & 1)
+            );
             assert_eq!(
                 m.ram.read::<10>(0xc000).unwrap(),
                 after,
@@ -3059,4 +3075,53 @@ fn saved_gdt_restores_the_table_used_by_ltr() {
     assert_eq!(m.rip, ENTRY + 16);
     assert_eq!(m.ram.word(0x8ff8), Ok(GDT));
     assert_eq!(m.ram.word(GDT + 0x40), Ok(available | (2 << 40)));
+}
+
+#[test]
+fn guest_wrmsr_cstar_delivers_gp_without_losing_the_previous_target() {
+    let mut m = raw(&[15, 0x30, 15, 0x30, 15, 0x32]);
+    m.load_table(0x2800, false).unwrap();
+    m.load_table(0x2810, true).unwrap();
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[1] = 0xc000_0083;
+    m.frame.gpr[0] = 0x8100_2170;
+    m.frame.gpr[2] = u64::MAX;
+    m.step(&mut t).unwrap();
+    m.frame.gpr[2] = 0x8000;
+    assert_eq!(
+        m.step(&mut t),
+        Ok(Step::Exception(Event::GeneralProtection(0)))
+    );
+    assert_eq!(m.rip, GP);
+    assert_eq!(m.ram.word(m.frame.gpr[RSP]), Ok(0));
+    assert_eq!(m.ram.word(m.frame.gpr[RSP] + 8), Ok(ENTRY + 2));
+    m.frame.gpr[RSP] += 8;
+    m.iretq().unwrap();
+    assert_eq!(m.rip, ENTRY + 2);
+    m.ram.write(m.rip, &[15, 0x32]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[2], m.frame.gpr[0]), (0xffff_ffff, 0x8100_2170));
+}
+
+#[test]
+fn kernel_gs_cmove_checks_the_source_even_when_zf_is_clear() {
+    let code = [0x65, 0x48, 15, 0x44, 0x1d, 0x87, 0xca, 0xc4, 2];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gs_base = LINEAR.wrapping_sub(ENTRY + 9 + 0x2c4_ca87);
+    m.frame.gpr[3] = 123;
+    m.frame.rflags = 0x202;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(0))
+    );
+    assert_eq!((m.rip, m.control.cr2, m.frame.gpr[3]), (ENTRY, LINEAR, 123));
+    m.ram.write(PTE, &0xc001u64.to_le_bytes()).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[3]), (ENTRY + 9, 123));
+    m.rip = ENTRY;
+    m.frame.rflags |= 64;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[3]), (ENTRY + 9, 41));
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
 }
