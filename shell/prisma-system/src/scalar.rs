@@ -90,6 +90,11 @@ fn flags(op: B, a: u64, b: u64, size: Size) -> Result<u64> {
 // Limit the accepted x86 encodings as well as the generated IR. Empty IR is
 // not sufficient evidence for a NOP (e.g. the process decoder ignores CLD).
 fn padding(mut code: &[u8]) -> bool {
+    // The decoder validates the full memory encoding. Cache hints have no
+    // architectural data access and must never read through a host pointer.
+    if matches!(operands(code), [15, 0x18 | 0x0d, ..]) {
+        return true;
+    }
     while let [0x66 | 0x2e, rest @ ..] = code {
         code = rest;
     }
@@ -501,6 +506,13 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         let prefix = u64::from(second != 15);
         let pc = m.rip.wrapping_add(1 + prefix);
         let [op] = m.fetch::<1>(pc.wrapping_add(1))?;
+        if op == 0x1e && prefix == 0 && m.fetch::<1>(pc.wrapping_add(2))? == [0xfa] {
+            // ENDBR64 has no architectural effect with CET unavailable.
+            m.rip = m.rip.wrapping_add(4);
+            m.control.after_ordinary();
+            m.frame.rflags &= !(1 << 16);
+            return Ok(());
+        }
         if !matches!(op, 0xbc | 0xbd) {
             return Err(Error::Unsupported);
         }
@@ -531,7 +543,9 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         width as i64
     };
     let copy = op == 0xa4 || op == 0xa5;
-    if m.frame.gpr[RCX] > 4_194_304 {
+    // The first PT_LOAD alone copies 4,200,148 qwords. Keep REP bounded
+    // to at most 64 MiB without bypassing per-element fault semantics.
+    if m.frame.gpr[RCX] > 8_388_608 {
         return Err(Error::Limit);
     }
     while m.frame.gpr[RCX] != 0 {

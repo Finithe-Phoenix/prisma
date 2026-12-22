@@ -518,3 +518,105 @@ fn shift_extended_word_and_rotate_do_not_touch_high_bits() {
         (0xabcd_0000, 0x841, ENTRY + 12)
     );
 }
+
+#[test]
+fn prefetch_consumes_displacement_without_loading_guest_data() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[
+        15, 0x18, 0x0a, 15, 0x18, 0x4a, 0x40, 0x41, 15, 0x0d, 0x8c, 0x24, 1, 2, 3, 4,
+    ]);
+    m.frame.gpr[2] = 0x10000;
+    m.frame.gpr[12] = 0x20000;
+    m.frame.rflags = 0x847;
+    let before = m.frame.gpr;
+    for n in [3, 7, 16] {
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.gpr, m.rip, m.frame.rflags, m.control.cr2),
+            (before, ENTRY + n, 0x847, 0)
+        );
+    }
+    for code in [&[15, 0x18, 0xca][..], &[15, 0x18, 0x22], &[15, 0x0d, 0x10]] {
+        let mut m = raw(code);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+    }
+}
+
+#[test]
+fn kernel_stack_gdt_flat_data_and_ss_interrupt_shadow() {
+    let mut m = raw(&[
+        0xf3, 15, 0x1e, 0xfa, 15, 1, 0x54, 0x24, 6, 0x8e, 0xd8, 0x8e, 0xd0, 0x8e, 0xc0,
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = 0x27fa;
+    m.frame.gpr[0] = 24;
+    m.ram
+        .write(GDT + 24, &0x00cf_9300_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    m.frame.rflags = 0x247;
+    for expected in [4, 9, 11, 13, 15] {
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, ENTRY + expected);
+        assert_eq!(m.control.accepts_maskable(&m.frame), expected != 13);
+        assert_eq!(m.frame.rflags, 0x247);
+    }
+    assert_eq!((m.ds, m.ss, m.es), (24, 24, 24));
+    for (sel, err) in [
+        (27, Error::Privilege),
+        (8, Error::Descriptor),
+        (4, Error::Descriptor),
+    ] {
+        assert_eq!(m.load_data_segment(2, sel), Err(err));
+    }
+    m.ram
+        .write(GDT + 24, &0x00cf_9200_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    assert_eq!(m.load_data_segment(2, 24), Err(Error::Unsupported));
+    m.ram
+        .write(GDT + 24, &0x00cf_1300_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    assert_eq!(m.load_data_segment(2, 24), Err(Error::NotPresent));
+    assert_eq!((m.ds, m.ss, m.es), (24, 24, 24));
+    assert!(m.control.accepts_maskable(&m.frame));
+    m.control.cpl = 3;
+    assert_eq!(
+        system(&mut m, &[15, 1, 0x5c, 0x24, 6]),
+        Err(Error::Privilege)
+    );
+}
+
+#[test]
+fn leave_checks_saved_bp_before_moving_stack() {
+    let mut m = raw(&[0xc9]);
+    m.frame.gpr[5] = 0xdffc;
+    let before = m.frame.gpr;
+    assert!(matches!(system(&mut m, &[0xc9]), Err(Error::PageFault(_))));
+    assert_eq!((m.frame.gpr, m.rip, m.control.cr2), (before, ENTRY, 0xe000));
+    m.frame.gpr[5] = 0xce00;
+    m.ram.write(0xce00, &0x1234u64.to_le_bytes()).unwrap();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!(
+        (m.frame.gpr[RSP], m.frame.gpr[5], m.rip),
+        (0xce08, 0x1234, ENTRY + 1)
+    );
+}
+
+#[test]
+fn rep_kernel_segment_length_remains_bounded_and_fault_precise() {
+    let mut m = raw(&[0xf3, 0x48, 0xa5]);
+    m.frame.gpr[6] = 0xc000;
+    m.frame.gpr[7] = 0xdff8;
+    m.frame.gpr[1] = 8_388_609;
+    let before = m.frame.gpr;
+    let original = m.ram.word(0xdff8).unwrap();
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::Limit));
+    assert_eq!(m.frame.gpr, before);
+    assert_eq!(m.ram.word(0xdff8), Ok(original));
+    m.frame.gpr[1] = 0x200b6a0 / 8;
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::PageFault(2)));
+    assert_eq!(m.ram.word(0xdff8), Ok(41));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.gpr[1]),
+        (ENTRY, 0xe000, 4_200_147)
+    );
+}

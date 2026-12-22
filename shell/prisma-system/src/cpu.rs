@@ -44,6 +44,14 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.port((*port).into(), *op == 0xe6)?;
             2
         }
+        [0xc9, ..] if long => {
+            use prisma_runtime::executor::gpr::RBP;
+            let bp = m.frame.gpr[RBP];
+            let saved = u64::from_le_bytes(m.load(bp, m.control.cpl)?);
+            m.frame.gpr[RSP] = bp.wrapping_add(8);
+            m.frame.gpr[RBP] = saved;
+            1
+        }
         [0x9d, ..] if long => {
             m.privileged()?;
             let f = u64::from_le_bytes(m.load(rsp, 0)?);
@@ -60,12 +68,19 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
         [0x8e, mr @ 0xc0..=0xef, ..] if long => {
             let sel = m.frame.gpr[usize::from(mr & 7)] as u16;
-            m.load_null_segment((mr >> 3) & 7, sel)?;
+            m.load_data_segment((mr >> 3) & 7, sel)?;
             m.rip = pc.wrapping_add(2);
             m.frame.rflags &= !(1 << 16);
             return Ok(());
         }
         [0x48, 0xcb, ..] if long => return m.far_return(),
+        [15, 1, kind @ (0x54 | 0x5c), 0x24, disp, ..] if long => {
+            m.load_table(
+                rsp.wrapping_add_signed(i64::from(*disp as i8)),
+                *kind == 0x5c,
+            )?;
+            5
+        }
         [15, 1, mr @ (0x10 | 0x18), ..] if long => {
             m.load_table(m.frame.gpr[0], *mr == 0x18)?;
             3
@@ -166,6 +181,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
+            [15, 1, 0x54 | 0x5c, ..] if long => 5,
             [15, 0 | 1 | 0x20 | 0x22 | 0x40..=0x4f | 0x90..=0x9f | 0xa3 | 0xaf | 0xbc | 0xbd, ..] => {
                 3
             }

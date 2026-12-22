@@ -15,6 +15,7 @@ pub(super) enum Error {
     Address,
     Divide,
     Shutdown,
+    Cancelled,
     Image,
     Port(u16),
     PageFault(u32),
@@ -172,9 +173,35 @@ impl Machine {
         }
     }
 
-    pub(super) fn load_null_segment(&mut self, which: u8, selector: u16) -> Result<()> {
+    pub(super) fn load_data_segment(&mut self, which: u8, selector: u16) -> Result<()> {
         if selector != 0 {
-            return Err(Error::Unsupported);
+            if !matches!(which, 0 | 2 | 3) {
+                return Err(Error::Unsupported);
+            }
+            let ptr = self.gdtr.selector(selector, 8)?;
+            let raw = u64::from_le_bytes(self.load(ptr, 0)?);
+            let dpl = Self::check_segment(raw, false)?;
+            let rpl = (selector & 3) as u8;
+            let cpl = self.control.cpl;
+            let forbidden = if which == 2 {
+                rpl != cpl || dpl != cpl
+            } else {
+                cpl.max(rpl) > dpl
+            };
+            if forbidden {
+                return Err(Error::Privilege);
+            }
+            // Only flat data with the accessed bit already set is in this profile.
+            if raw & !(3u64 << 45) != 0x00cf_9300_0000_ffff {
+                return Err(Error::Unsupported);
+            }
+            match which {
+                0 => self.es = selector,
+                2 => self.ss = selector,
+                _ => self.ds = selector,
+            }
+            self.control.after_segment(which == 2);
+            return Ok(());
         }
         match which {
             0 => self.es = 0,
@@ -291,6 +318,10 @@ impl Machine {
     // Only 64-bit nonconforming code and writable data segments are modeled.
     fn segment(&mut self, sel: u16, code: bool) -> Result<u8> {
         let raw = u64::from_le_bytes(self.load(self.gdtr.selector(sel, 8)?, 0)?);
+        Self::check_segment(raw, code)
+    }
+
+    fn check_segment(raw: u64, code: bool) -> Result<u8> {
         let access = (raw >> 40) as u8;
         let valid = if code {
             access & 0x1c == 0x18 && (raw >> 53) & 3 == 1
