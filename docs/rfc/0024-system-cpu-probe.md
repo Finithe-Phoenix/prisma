@@ -1130,3 +1130,23 @@ casos indefinidos. Compara el destino y las banderas definidas en
 5 184 casos. Las pruebas aisladas incluyen el inmediato del kernel,
 registros extendidos, alias de CL, el límite de captura en página,
 FS y GS con SIB, un fallo de escritura y el reintento correcto.
+
+### Acceso PCI directo y puertos de byte · 0.61
+
+El perfil implementa el mecanismo 1 fijo. El registro de dirección de
+32 bits en 0xCF8 conserva su máscara y estado por máquina. El
+[sondeo de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/pci/direct.c)
+también escribe 1 en 0xCFB antes de probar ese registro. Un bus vacío
+sin información de firmware reciente puede provocar un segundo sondeo.
+La selección por byte de 1 y de 0 en 0xCFB no altera el mecanismo fijo.
+Los puertos de byte del [mecanismo 2](https://wiki.osdev.org/PCI) en
+0xCF8 y 0xCFA se modelan sin dispositivo. Sus lecturas devuelven 0xFF y
+sus escrituras carecen de efecto. El invitado puede reconocer la ausencia
+del segundo mecanismo. Se mantienen los errores en puertos vecinos y
+anchos no admitidos. Las comprobaciones de IOPL preceden al despacho.
+
+La prueba de la secuencia del ELF verifica que el registro de dirección
+se pueda guardar, modificar, leer y restaurar, incluso al ejecutar el
+sondeo de byte posterior. El bus permanece sin dispositivos. No se
+publica un identificador de proveedor ni una clase de puente que no
+tengan un dispositivo implementado.

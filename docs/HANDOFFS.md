@@ -1,5 +1,12 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Sondeo PCI en la SM-X910 · 22 de diciembre de 2026
+
+En la [prueba de 0.61](HANDOFF/CPU-SM-X910.md), Linux terminó el sondeo
+del bus vacío y escribió `vgaarb: loaded`. Seguir con PAUSE en
+0xffffffff814d2a44. Faltan el puente y los dispositivos virtuales.
+La prueba de arranque directo sigue sin initramfs ni disco.
+
 ## F3-SYS-001 · SHRD y devtmpfs en la SM-X910 · 22 de diciembre de 2026
 
 En la [prueba de 0.60](HANDOFF/CPU-SM-X910.md), Linux superó SHRD,

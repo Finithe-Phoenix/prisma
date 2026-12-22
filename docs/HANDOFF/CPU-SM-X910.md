@@ -1,8 +1,89 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-22 de diciembre de 2026 · Avance parcial de F3-SYS-001 ·
+22 de diciembre de 2026 · Avance parcial de F3-SYS-002 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
+
+## Fin del sondeo PCI y llegada a PAUSE · APK 0.61-lab
+
+El kernel amd64 de Parrot 7.5 terminó el sondeo directo de PCI.
+El perfil sigue sin un puente reconocible ni funciones PCI. En COM1 se
+recibieron `PCI: Fatal: No config space access function found` y
+`PCI: System does not support PCI`. La ejecución continuó y el último
+mensaje fue `vgaarb: loaded`. Sigue pendiente un bus que permita enumerar
+los dispositivos del invitado. Todavía no hay pantalla del invitado,
+terminal interactiva, initramfs ni disco.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos | 1 429 754 397 |
+| Huella de RIP y registros generales | `90a6be5174736780` |
+| JIT ARM64 | 620 781 946 instrucciones y 619 956 621 aciertos |
+| Reutilizaciones de IR | 1 297 811 681 |
+| IRQ0 | 751, primer retorno verificado en 1 179 603 260 |
+| INT3 y retorno a 0xffffffff83ae39da | Pasos 1 183 143 228 y 1 183 143 682 |
+| Barreras | 947, primera LFENCE en 0xffffffff81001d51 |
+| Última instrucción completada | 0xffffffff814d2a40 · ENDBR64 |
+| RIP pendiente | 0xffffffff814d2a44 · F3 90 · PAUSE |
+| SHA-256 del APK instalado | `05ac94243081f7d27edc1630c17af995367d66935ec7e710077e96f216286f57` |
+| SHA-256 del informe | `f3f63ed0011b39f0ccdfee007efa06eea28120c8050d7919a718af21e95718ff` |
+
+### Qué cambió en los puertos
+
+La prueba extensa comprueba los registros DX y AL en la parada de 0.60,
+la huella anterior, el byte EE y la siguiente dirección. La
+[implementación Rust](../rfc/0024-system-cpu-probe.md) deja intacto
+el registro de dirección de 32 bits al sondear los puertos de byte.
+Las pruebas aisladas comprueban los dos mecanismos con los bytes del
+ELF y verifican los permisos de E/S. La ejecución completa en la tableta
+avanzó 94 301 473 pasos respecto a 0.60.
+
+### Siguiente instrucción
+
+El decodificador ya reconoce [PAUSE](https://www.felixcloutier.com/x86/pause).
+La CPU de sistema envía F3 a la rutina de cadenas repetidas. Probar el
+límite exacto de captura de dos bytes, los registros y las banderas.
+El ELF contiene E9 después de PAUSE. En la ejecución se lee C3 CC.
+Comprobar el retorno real a través de la pila y la invalidación de
+traducciones cuando Linux modifica el código.
+
+### Validación de 0.61
+
+Los tres informes extensos de la tableta coinciden en SHA-256. El
+intérprete de WSL reproduce la huella, los pasos, los RIP, la FPU,
+IRQ, INT3, las barreras y los 9 942 caracteres de COM1. Se verificaron
+tres pruebas cortas, tres controles de CPU, la imagen privada, el APK y
+el marcador de datos ARM64. Se conservaron las referencias anteriores
+de 0.57 y 0.58 en WSL.
+
+Pasaron 233 pruebas de sistema en WSL y 223 en ARM64. Las tres pruebas
+de imagen se excluyen del binario auxiliar de Android. El APK utiliza
+el kernel privado con el perfil actual. Pasaron 150 pruebas del backend
+y dos de integración, 308 del decodificador y cinco de integración,
+formato, Clippy en ambos destinos, ASan con detección de fugas, 22
+pruebas locales de Android y 1 188 de CTest. Registros `sys001bc*`,
+`sys001iEntryBC` y `fluidSys001bc`. Capturas `sys001bc_ex-done.png`
+y `sys001bc_ex-tail.png`.
+
+### Cancelación y reinicio de la prueba en 0.61
+
+Se pulsó **Detener** en otra prueba extensa. La interfaz confirmó la
+cancelación tras 121 634 816 pasos. Android conservó el proceso 25657.
+Se contó el hilo `prisma-kernel` mediante `ps -T`. Los valores en KiB
+proceden de `dumpsys meminfo` y corresponden al proceso completo.
+
+| Momento | Hilos de kernel de Prisma | Heap nativo asignado | PSS total |
+| --- | --- | --- | --- |
+| Antes | 0 | 18 043 | 254 408 |
+| Durante | 1 | 133 023 | 282 308 |
+| Tras cancelar | 0 | 16 853 | 282 441 |
+| Tras repetir la prueba corta | 0 | 17 161 | 251 261 |
+
+Los informes breves anteriores y posteriores coincidieron en SHA-256.
+La memoria asignada bajó en la cancelación y el PSS bajó después.
+Es un ciclo del diagnóstico dentro del APK. Faltan reinicio del invitado
+completo y pruebas prolongadas. Evidencias locales
+`sys001bc-resources.txt` y `sys001bc-cancelled.png`.
 
 ## Linux inicializa devtmpfs y consulta PCI · APK 0.60-lab
 
@@ -1627,6 +1708,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | LDMXCSR y STMXCSR | Control de la FPU | Máscara y alineación | `mxcsr_roundtrips_without_16byte_alignment_and_rejects_reserved_bits` |
 | BTS con DS | Actualización de memoria | REX e invalidación del código parcheado | `kernel_lock_to_ds_patch_keeps_the_rex_index_and_invalidates_cached_bytes` y 0.59 |
 | SHLD y SHRD | Intérprete de sistema, registros y MMU | Comparación con x86, límites de página, FS, GS y reintento | `differential_double_shifts_against_native_x86_64` y 0.60 |
+| Sondeo PCI directo | Puertos virtuales 0xCFB, 0xCF8 y 0xCFA | Privilegios, anchos y registro de dirección | `linux_pci_probe_preserves_the_address_and_the_legacy_probe_finds_no_bus` y 0.61 |
 | VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 

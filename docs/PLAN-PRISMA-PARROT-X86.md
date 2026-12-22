@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.60](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.61](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -12,7 +12,7 @@ Superó la consulta de máscaras del 8259A y leyó el reloj CMOS.
 Linux activó ttyS0, recibió IRQ0 en modo PIC y completó la calibración.
 Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE. VFS registró el montaje
 inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó devtmpfs.
-Retomar F3-SYS-002 en el sondeo de PCI por el puerto 0xCFB.
+Linux completó el sondeo del bus vacío. Retomar PAUSE en 0xffffffff814d2a44.
 Faltan la terminal interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -179,9 +179,11 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 
 ### 2. Máquina mínima · F3-SYS-002
 
-- [ ] Atender el sondeo directo de PCI a partir de 0xCFB y conservar
+- [x] Atender el sondeo directo de PCI a partir de 0xCFB y conservar
   el registro de dirección de 32 bits. Verificar el bus vacío y la
   ausencia del mecanismo 2 antes de añadir dispositivos.
+- [ ] Ejecutar PAUSE sin cambiar RCX ni acceder a datos y conservar la
+  entrega de interrupciones. Verificar el código modificado por Linux.
 
 - [x] Probar RAM física acotada, tablas de cuatro niveles, permisos,
   fallos de página, cruce de páginas y vaciado de TLB con CR3 e INVLPG.
@@ -213,8 +215,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.
-- [ ] Ampliar el arranque directo y la consola de diagnóstico. Añadir
-  cancelación, reinicio y liberación de memoria, mapas, descriptores e hilos.
+- [x] Cancelar una prueba extensa desde el APK, comprobar que termina
+  el hilo y repetir la prueba corta en el mismo proceso en la tableta.
+- [ ] Verificar el reinicio del invitado y la liberación de memoria,
+  mapas, descriptores e hilos en sesiones prolongadas.
 
 **Salida.** Un kernel Linux x86-64 mínimo escribe en la consola serie en la
 SM-X910, recibe interrupciones y se reinicia limpiamente. El primer hito
