@@ -2,7 +2,7 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.64-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.65-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
 primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
@@ -14,8 +14,8 @@ Para probar el ramdisk desde **Kernel amd64** pulsar **Probar con
 initramfs** tras el resultado corto. Conservar la copia privada de
 BusyBox amd64. Linux liberó el initrd tras el anuncio de extracción.
 Ambos controles detectaron ttyS0 y llegaron a IN AL, DX en
-0xffffffff81cf973c, puerto 0x2F9. Retomar la detección de las UART
-ausentes. Siguen pendientes PID 1 y el puente PCI.
+0xffffffff81df9e6e, puerto 0x64, tras superar el sondeo de las UART.
+Retomar la detección directa del i8042. Siguen pendientes PID 1 y PCI.
 La cobertura del perfil SSE/SSE2 es parcial.
 Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.

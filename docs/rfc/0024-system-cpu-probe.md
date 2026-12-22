@@ -1256,3 +1256,20 @@ la selección de 0x23, la salida, los anchos y los privilegios.
 El control sin ramdisk comprueba el primer OUT en 0xffffffff81d01780.
 El mensaje de detección de ttyS0 identifica el UART existente en 0x3F8.
 La recepción interactiva y las interrupciones de ese UART siguen pendientes.
+
+### Consulta de UART adicionales · 0.65
+
+El perfil solo ofrece COM1. El [mapa x86 de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/serial.h)
+asigna las bases 0x2F8, 0x3E8 y 0x2E8 a las tres UART siguientes.
+El [controlador 8250](https://github.com/torvalds/linux/blob/master/drivers/tty/serial/8250/8250_port.c)
+guarda el registro de interrupciones, prueba si se conservan dos
+patrones de bits y lo restaura. Los puertos de un byte 0x2F9, 0x3E9 y
+0x2E9 devuelven 0xFF e ignoran escrituras, de modo que el controlador
+detecta que faltan estos dispositivos.
+
+Las pruebas comprueban la secuencia completa en las cuatro direcciones,
+la conservación de los demás bits de RAX, el aislamiento de COM1, IOPL,
+anchos y puertos vecinos. La prueba con la imagen de Parrot exige que
+ambas rutas lleguen al mismo IN AL, DX con la huella ya observada en
+la SM-X910 y completen la lectura. El control con initramfs también
+comprueba que Linux liberó el initrd sin registrar fallo de extracción.

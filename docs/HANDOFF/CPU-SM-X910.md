@@ -4,6 +4,58 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux completa el sondeo serie · APK 0.65-lab
+
+Las dos rutas de **Kernel amd64** superaron el sondeo de las UART
+ausentes. El kernel mantuvo la consola ttyS0 y anunció que iba a buscar
+el controlador PS/2 por sus puertos. En **Probar con initramfs** sigue
+registrándose la liberación de los 2 148 KiB de la imagen inicial.
+No se ha visto la ejecución de /init.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 1 532 096 302 | `571e485586077957` | 1 057 |
+| Sin ramdisk | 1 524 499 164 | `79ca5d35317e6090` | 1 035 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 671 791 285 | 669 959 415 | 1 390 701 310 |
+| Sin ramdisk | 668 772 934 | 667 040 807 | 1 383 879 957 |
+
+En ambas rutas la última instrucción completada está en 0xffffffff81df9e6b.
+El siguiente IN AL, DX en 0xffffffff81df9e6e consulta el estado por 0x64.
+El [controlador i8042 de Linux](https://github.com/torvalds/linux/blob/master/drivers/input/serio/i8042.c)
+intenta vaciar el búfer con un número limitado de lecturas. Retomar
+los puertos de estado y datos del controlador ausente sin alterar COM1.
+La futura entrada del teclado requiere un dispositivo funcional.
+
+### Validación de 0.65
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `02843808c96f4b888b9726350309db9032383be829ccb299dac435b7041dd428` |
+| Informe con initramfs | `9e31174ba508e54463759c49df98b6c8bd4e0d4c1cdc2c335187a6889ef6d7d5` |
+| Informe sin ramdisk | `ed3b0d394ff59046a5ab65c1ab864a6e2c227e59d8d98c5e3bdfa99a2a3be137` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 12 380 y 12 220 caracteres respectivamente.
+
+En la primera ejecución con ramdisk la vista de progreso indicó
+1 min 36 s a las 08:24:56. El muestreo de las 08:25:15 ya mostró el
+resultado. El intervalo aproximado de 96 a 115 s mide la llegada a
+esta parada en el APK de diagnóstico. Incluye la traza de registros y
+la verificación del ELF. Sigue sin medirse un arranque completo.
+
+Pasaron 246 pruebas de sistema en WSL y 235 en ARM64. Las cuatro de
+imagen quedan fuera del auxiliar ARM64. Las dos rutas actuales se
+ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 309 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bg*`, `sys001iEntryBG`,
+`fluidSys001bg`. Capturas `sys001bg_init-tail.png` y `sys001bg_ex-tail.png`.
+
 ## Linux libera el initrd y detecta ttyS0 · APK 0.64-lab
 
 En **Kernel amd64** elegir **Probar con initramfs** tras el resultado

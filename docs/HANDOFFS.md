@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Sondeo de PS/2 · 22 de diciembre de 2026
+
+La [prueba de 0.65](HANDOFF/CPU-SM-X910.md) completó el sondeo de
+los puertos serie con y sin initramfs. El siguiente paso es la consulta
+directa de los puertos del i8042. Sigue pendiente PID 1.
+
 ## F3-SYS-002 · Detección de ttyS0 · 22 de diciembre de 2026
 
 La [prueba de 0.64](HANDOFF/CPU-SM-X910.md) registró la liberación
