@@ -3,6 +3,7 @@
 
 mod control;
 mod events;
+mod fast;
 mod scenario;
 use control::{Control, Fault};
 use prisma_runtime::executor::{execute_block, CpuStateFrame, EXIT_NORMAL};
@@ -124,7 +125,9 @@ pub fn diagnostic() -> String {
     let mut cpu = Cpu::default();
     let stop = cpu.run(true);
     let events = scenario::run();
-    let passed = events.is_ok()
+    let call = scenario::fast_call();
+    let passed = call.is_ok()
+        && events.is_ok()
         && blocked
         && protection
         && stop.is_ok()
@@ -147,6 +150,12 @@ pub fn diagnostic() -> String {
     } else {
         "fallo de control"
     };
+    let syscall = call.map_or_else(
+        |err| format!("SYSCALL · fallo {err:?}"),
+        |(entry, target, count)| {
+            format!("SYSCALL {entry:#x} → SYSRETQ {target:#x} · JIT × {count}")
+        },
+    );
     let detail = events.map_or_else(
         |err| format!("Eventos · fallo {err:?}"),
         |r| {
@@ -162,7 +171,7 @@ pub fn diagnostic() -> String {
         },
     );
     format!(
-        "{result} · CPU x86-64 de prueba\n\nControl de privilegios\nCPL 0  {} · RIP {:#x} · RAX={}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nInterrupciones y retorno\n{}\n\nPrueba aislada sin kernel ni disco.\n\nTraza inicial\n{}",
+        "{result} · CPU x86-64 de prueba\n\nControl de privilegios\nCPL 0  {} · RIP {:#x} · RAX={}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nInterrupciones y retorno\n{}\n\n{syscall}\n\nPrueba aislada sin kernel ni disco.\n\nTraza inicial\n{}",
         kernel_exit, BASE + cpu.offset as u64, cpu.frame.gpr[0],
         fault, BASE + user.offset as u64, gate, detail, cpu.trace
     )

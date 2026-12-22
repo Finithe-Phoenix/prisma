@@ -155,8 +155,5 @@ fn restricted_jit_accepts_no_memory_operands() {
     assert_eq!(jit_len(&[0xb8, 1, 2, 3]), None);
     assert_eq!(jit_len(&[0x0f, 0x05]), None);
     let mut m = configured();
-    assert_eq!(
-        system(&mut m, &[0x0f, 0x05]),
-        Err(Error::Control(Fault::Unsupported))
-    );
+    assert_eq!(system(&mut m, &[0x0f, 0x05]), Err(Error::Unsupported));
 }

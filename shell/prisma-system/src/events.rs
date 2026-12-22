@@ -26,7 +26,7 @@ pub(super) enum Error {
 type Result<T> = std::result::Result<T, Error>;
 
 // Flat 48-bit addressing only. No cast of a guest address to a host pointer.
-fn canonical(value: u64) -> Result<u64> {
+pub(super) fn canonical(value: u64) -> Result<u64> {
     match value >> 47 {
         0 | 0x1ffff => Ok(value),
         _ => Err(Error::Address),
@@ -101,6 +101,7 @@ pub(super) struct Machine {
     pub(super) rip: u64,
     pub(super) cs: u16,
     pub(super) ss: u16,
+    pub(super) msrs: super::fast::Registers,
     gdtr: Table,
     idtr: Table,
     task: Option<Table>,
@@ -116,7 +117,7 @@ impl Machine {
         }
     }
 
-    fn privileged(&self) -> Result<()> {
+    pub(super) fn privileged(&self) -> Result<()> {
         if self.control.cpl == 0 {
             Ok(())
         } else {
