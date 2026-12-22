@@ -1,8 +1,9 @@
 //! Bounded direct Linux entry. Only the independently verified lab kernel is admitted.
 //! No initrd, disk, network, host syscall forwarding or external CPU engine.
 use super::{
+    control::Fault,
     cpu::Step,
-    events::{Error, Machine},
+    events::{Error, Event, Machine},
 };
 use prisma_cache::sha256::{sha256, to_hex};
 use prisma_runtime::executor::gpr::RSI;
@@ -127,6 +128,52 @@ fn load(image: &[u8]) -> Result<Machine> {
     Ok(m)
 }
 
+#[derive(Default, Debug)]
+struct StopContext {
+    // Keep only recent non-sequential high-half transfers. This is not a call stack.
+    transfers: [(u64, u64); 12],
+    next: usize,
+    exception: Option<(Event, u64, usize, u64)>,
+    maskable: bool,
+}
+
+impl StopContext {
+    fn observe(&mut self, pc: u64, target: u64) {
+        if pc >= 0xffff_8000_0000_0000 && !(1..=15).contains(&target.wrapping_sub(pc)) {
+            self.transfers[self.next] = (pc, target);
+            self.next = (self.next + 1) % self.transfers.len();
+        }
+    }
+
+    fn halt_summary(&self) -> String {
+        let irq = if self.maskable {
+            "IRQ habilitadas"
+        } else {
+            "IRQ enmascaradas"
+        };
+        let mut result = format!("HLT · {irq}");
+        if let Some((event, pc, step, cr2)) = self.exception {
+            result.push_str(&format!(
+                "\nÚltima excepción {event:?} en {pc:#x} · paso {step}"
+            ));
+            if matches!(event, Event::PageFault(_)) {
+                result.push_str(&format!(" · CR2 {cr2:#x}"));
+            }
+        }
+        for &(from, to) in self.transfers[self.next..]
+            .iter()
+            .chain(&self.transfers[..self.next])
+            .rev()
+            .take(3)
+        {
+            if from != 0 {
+                result.push_str(&format!("\nSalto {from:#x} → {to:#x}"));
+            }
+        }
+        result
+    }
+}
+
 #[derive(Debug)]
 struct Report {
     steps: usize,
@@ -143,6 +190,7 @@ struct Report {
     serial: String,
     dropped: usize,
     output: String,
+    context: StopContext,
     check: OutputCheck,
 }
 
@@ -279,6 +327,7 @@ fn trace(
     limit: usize,
     mut progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
 ) -> Report {
+    let mut context = StopContext::default();
     let mut output_check = OutputCheck::default();
     let mut t = Translator::for_dispatch();
     let entry = m.rip;
@@ -300,7 +349,9 @@ fn trace(
         }
         let pc = m.rip;
         match m.step(&mut t) {
-            Ok(Step::Exception(_)) => {}
+            Ok(Step::Exception(event)) => {
+                context.exception = Some((event, pc, steps + 1, m.control.cr2))
+            }
             Ok(step) => {
                 if step == Step::Translated {
                     jit += 1;
@@ -311,6 +362,7 @@ fn trace(
             }
             Err(e) => break e,
         }
+        context.observe(pc, m.rip);
         // Compare paths with the test-only scalar run, including all GPRs.
         path = path.rotate_left(7) ^ pc;
         for word in m.frame.gpr {
@@ -389,12 +441,23 @@ fn trace(
             assert_eq!(path, 0x4112_f0e9_d647_0b5f);
             assert_eq!(m.rip, 0xffff_ffff_81a7_4e21);
         }
+        #[cfg(test)]
+        if steps == 983_951_098 && m.interpret_only {
+            assert_eq!(path, 0x5834_46b9_ed07_f49a);
+            assert_eq!(pc, 0xffff_ffff_8133_7add);
+            assert_eq!(m.rip, 0xffff_ffff_8133_7ade);
+            assert!(m.control.halted);
+        }
         if steps > LIMIT && steps & 1023 == 0 {
             if let Err(e) = output_check.observe(&m, entry - 512, steps) {
                 break e;
             }
         }
         last = pc;
+        if m.control.halted {
+            context.maskable = m.control.accepts_maskable(&m.frame);
+            break Error::Control(Fault::Halted);
+        }
     };
     let output = m
         .ram
@@ -402,6 +465,7 @@ fn trace(
         .map(|data| to_hex(sha256(data)))
         .unwrap_or_default();
     Report {
+        context,
         check: output_check,
         output,
         path,
@@ -413,7 +477,11 @@ fn trace(
         entry,
         last,
         pc: m.rip,
-        op: m.fetch(m.rip).unwrap_or_default(),
+        op: if m.control.halted {
+            [0; 4]
+        } else {
+            m.fetch(m.rip).unwrap_or_default()
+        },
         reason,
         serial: String::from_utf8_lossy(&m.serial.tx).into_owned(),
         dropped: m.serial.dropped,
@@ -435,11 +503,20 @@ fn run(
     };
     let r = trace(m, limit, progress);
     let reason = match r.reason {
+        Error::Control(Fault::Halted) => r.context.halt_summary(),
         Error::Cancelled => "Prueba detenida".into(),
         Error::Unsupported => "Instrucción pendiente".into(),
         Error::Limit if r.steps >= limit => "Límite de instrucciones".into(),
         Error::Port(port) => format!("Puerto pendiente {port:#x}"),
         other => format!("{other:?}"),
+    };
+    let stop = if r.reason == Error::Control(Fault::Halted) {
+        format!(
+            "Detenido en {:#x} · {reason}\nReanudación en {:#x}",
+            r.last, r.pc
+        )
+    } else {
+        format!("Detenido en {:#x} · {:02x?} · {reason}", r.pc, r.op)
     };
     let jump = match r.check.entry {
         None => String::new(),
@@ -462,7 +539,7 @@ fn run(
          Instrucciones {} · JIT {} · aciertos {}\n\
          IR reutilizado {} · Primer salto fuera {:#x}\n\
          Traza {:016x}\nÚltima {:#x}\n\
-         Detenido en {:#x} · {:02x?} · {}\n\
+         {stop}\n\
          SHA-256 de {name}\n{digest}\n\
          {jump}Sin initrd ni disco. Arranque incompleto.\n\
          COM1 · {} bytes omitidos\n{}",
@@ -474,9 +551,6 @@ fn run(
         r.moved.unwrap_or_default(),
         r.path,
         r.last,
-        r.pc,
-        r.op,
-        reason,
         r.dropped,
         r.serial
     )
@@ -535,7 +609,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_154 {
-            assert!(r.steps >= limit.min(983_950_139), "{r:?}");
+            assert!(r.steps >= limit.min(983_951_098), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
@@ -598,6 +672,46 @@ mod tests {
             (calls, r.steps, r.pc, r.reason),
             (1, 0, 0x1200, Error::Cancelled)
         );
+    }
+
+    #[test]
+    fn halt_reports_retired_pc_and_interrupt_state_before_the_limit() {
+        for enabled in [false, true] {
+            let mut m = Machine::new(2 << 20);
+            for (addr, pte) in [(0, 0x1007u64), (0x1000, 0x6007), (0x6000, 0x87)] {
+                m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+            }
+            m.rip = 0x2000;
+            m.frame.rflags = if enabled { 0x202 } else { 2 };
+            m.ram.write(m.rip, &[0xf4, 0xe9, 1, 2, 3, 4]).unwrap();
+            let r = trace(m, 1, |_, _, _, _| Ok(true));
+            assert_eq!(
+                (r.last, r.pc, r.steps, r.reason),
+                (0x2000, 0x2001, 1, Error::Control(Fault::Halted))
+            );
+            assert_eq!(r.context.maskable, enabled);
+            assert_eq!(r.op, [0; 4]);
+            assert!(!r.context.halt_summary().contains("Salto"));
+        }
+    }
+    #[test]
+    fn transfer_history_is_bounded_and_newest_first() {
+        let mut context = StopContext::default();
+        context.observe(0x1000, 0x2000);
+        for i in 0..15 {
+            let pc = 0xffff_ffff_8100_0000 + i;
+            context.observe(pc, pc + 0x1000);
+            context.observe(pc, pc + 15);
+        }
+        assert_eq!(context.next, 3);
+        let summary = context.halt_summary();
+        assert_eq!(summary.matches("Salto").count(), 3);
+        assert!(summary
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("0xffffffff8100000e"));
+        assert!(!summary.contains("0xffffffff8100000b"));
     }
 
     #[test]
