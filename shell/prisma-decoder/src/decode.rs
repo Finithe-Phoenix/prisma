@@ -1202,7 +1202,9 @@ fn decode_two_byte(
             decode_double_shift_imm(prefixes, op2, bytes, start, stmts)
         }
         tables::TwoByteOpcode::BtRmReg => decode_bt_rm_reg(prefixes, op2, bytes, start, stmts),
-        tables::TwoByteOpcode::BtGroup => decode_bt_group_imm8(prefixes, op2, bytes, start, stmts),
+        tables::TwoByteOpcode::BtGroup => {
+            decode_bt_group_imm8(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::Bswap => decode_bswap(prefixes, op2, stmts),
         tables::TwoByteOpcode::Cmpxchg => decode_cmpxchg(prefixes, op2, bytes, start, stmts),
         tables::TwoByteOpcode::Cmpxchg8b16b => {
@@ -8791,25 +8793,21 @@ fn decode_bsf_bsr(
     Ok(1 + used)
 }
 
-// BT/BTS/BTR/BTC r/m64, imm8 (0F BA /4../7), always 64-bit.
-//   ModRM.reg selects: 4=BT, 5=BTS, 6=BTR, 7=BTC.
-//   mask   = 1 << (imm8 & 63)
-//   memory address += (imm8 / 64) * 8
-//   oldbit = src & mask                       (the tested bit)
-//   BTS: src |= mask; BTR: src &= ~mask; BTC: src ^= mask  (BT has no store)
-//   bit    = oldbit != 0
-//   StoreCarry(bit), then CmpFlags(bit, 1) publishes transient ARM C=bit for
-//   immediate carry-conditional consumers until the full persistent-flags model
-//   restores NZCV from RFLAGS at every flag read.
+// An assembler can fold high bit offsets into the displacement. The CPU
+// masks the encoded immediate within the addressed operand.
 fn decode_bt_group_imm8(
     prefixes: &PrefixSet,
     op2: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
-    let size = OpSize::I64;
+    if prefixes.lock || prefixes.rep.is_some() || modrm.reg < 4 {
+        return Err(crate::DecodeError::UnsupportedOpcode(op2));
+    }
+    let size = operand_size(prefixes, true);
     let (src, reg, addr, used, imm) = if modrm.mod_ == 3 {
         let reg = map_reg(modrm.rm, &prefixes.rex, false);
         let used = 1;
@@ -8818,35 +8816,16 @@ fn decode_bt_group_imm8(
         stmts.push(Stmt::new(Some(src), Op::LoadReg(LoadReg { reg, size })));
         (src, Some(reg), None, used, imm)
     } else {
-        let (mut addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(3 + len as u64);
+        let (addr, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         let imm = read_imm(bytes, cursor + 1 + used, 1)?;
-        let qword_offset = (imm / 64) * 8;
-        if qword_offset != 0 {
-            let offset = alloc_ref(stmts);
-            stmts.push(Stmt::new(
-                Some(offset),
-                Op::Constant(Constant {
-                    value: qword_offset,
-                    size,
-                }),
-            ));
-            let adjusted = alloc_ref(stmts);
-            stmts.push(Stmt::new(
-                Some(adjusted),
-                Op::BinOp(BinOp {
-                    op: BinOpKind::Add,
-                    lhs: addr,
-                    rhs: offset,
-                    size,
-                }),
-            ));
-            addr = adjusted;
-        }
         let src = alloc_ref(stmts);
         stmts.push(Stmt::new(Some(src), Op::LoadMem(LoadMem { addr, size })));
         (src, None, Some(addr), used, imm)
     };
-    let bit_index = imm & 63;
+    let bit_index = imm & u64::from(size.bit_width() - 1);
 
     let shift = alloc_ref(stmts);
     stmts.push(Stmt::new(
@@ -19744,9 +19723,9 @@ mod tests {
 
     #[test]
     fn decode_bt_rm64_imm8_no_store() {
-        // BT rcx, 4 -> 0F BA E1 04 (modrm 0xE1 = 11 100 001: reg=4(BT), rm=1(rcx)).
-        let d = decode_one(b"\x0F\xBA\xE1\x04", 0).unwrap();
-        assert_eq!(d.bytes_consumed, 4);
+        // BT rcx, 4 -> 48 0F BA E1 04 (modrm 0xE1 = 11 100 001: reg=4(BT), rm=1(rcx)).
+        let d = decode_one(b"\x48\x0F\xBA\xE1\x04", 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
         assert_eq!(
             d.stmts,
             vec![
@@ -19820,9 +19799,9 @@ mod tests {
 
     #[test]
     fn decode_bts_rm64_imm8_stores_or() {
-        // BTS rcx, 4 -> 0F BA E9 04 (modrm 0xE9 = 11 101 001: reg=5(BTS), rm=1).
-        let d = decode_one(b"\x0F\xBA\xE9\x04", 0).unwrap();
-        assert_eq!(d.bytes_consumed, 4);
+        // BTS rcx, 4 -> 48 0F BA E9 04 (modrm 0xE9 = 11 101 001: reg=5(BTS), rm=1).
+        let d = decode_one(b"\x48\x0F\xBA\xE9\x04", 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
         // newval = src | mask, stored back to rcx.
         assert_eq!(
             d.stmts[5],
@@ -19864,9 +19843,9 @@ mod tests {
 
     #[test]
     fn decode_btr_rm64_imm8_stores_and_not() {
-        // BTR rcx, 4 -> 0F BA F1 04 (modrm 0xF1 = 11 110 001: reg=6(BTR), rm=1).
-        let d = decode_one(b"\x0F\xBA\xF1\x04", 0).unwrap();
-        assert_eq!(d.bytes_consumed, 4);
+        // BTR rcx, 4 -> 48 0F BA F1 04 (modrm 0xF1 = 11 110 001: reg=6(BTR), rm=1).
+        let d = decode_one(b"\x48\x0F\xBA\xF1\x04", 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
         // all_ones (5), inv_mask = mask ^ all_ones (6), newval = src & inv_mask (7).
         assert_eq!(
             d.stmts[5],
@@ -19917,9 +19896,9 @@ mod tests {
 
     #[test]
     fn decode_btc_rm64_imm8_stores_xor() {
-        // BTC rcx, 4 -> 0F BA F9 04 (modrm 0xF9 = 11 111 001: reg=7(BTC), rm=1).
-        let d = decode_one(b"\x0F\xBA\xF9\x04", 0).unwrap();
-        assert_eq!(d.bytes_consumed, 4);
+        // BTC rcx, 4 -> 48 0F BA F9 04 (modrm 0xF9 = 11 111 001: reg=7(BTC), rm=1).
+        let d = decode_one(b"\x48\x0F\xBA\xF9\x04", 0).unwrap();
+        assert_eq!(d.bytes_consumed, 5);
         assert_eq!(
             d.stmts[5],
             Stmt::new(
@@ -19967,7 +19946,7 @@ mod tests {
                 s.op,
                 Op::BinOp(BinOp {
                     op: actual,
-                    size: OpSize::I64,
+                    size: OpSize::I32,
                     ..
                 }) if actual == op
             )));
@@ -19978,63 +19957,32 @@ mod tests {
     }
 
     #[test]
-    fn decode_bt_group_memory_imm8_uses_qword_offset_and_masked_bit() {
-        let bt = decode_one(b"\x0F\xBA\x21\x43", 0).unwrap();
-        assert_eq!(bt.bytes_consumed, 4);
-        assert!(bt.stmts.iter().any(|s| matches!(
-            s.op,
-            Op::Constant(Constant {
-                value: 8,
-                size: OpSize::I64
-            })
-        )));
-        assert!(bt.stmts.iter().any(|s| matches!(
-            s.op,
-            Op::Constant(Constant {
-                value: 3,
-                size: OpSize::I64
-            })
-        )));
-        let bt_addr = bt
-            .stmts
-            .iter()
-            .find_map(|s| match &s.op {
-                Op::BinOp(BinOp {
-                    op: BinOpKind::Add,
-                    size: OpSize::I64,
-                    ..
-                }) => s.result,
-                _ => None,
-            })
-            .expect("BT memory immediate should adjust the address");
-        assert!(bt.stmts.iter().any(|s| matches!(
-            s.op,
-            Op::LoadMem(LoadMem {
-                addr,
-                size: OpSize::I64
-            }) if addr == bt_addr
-        )));
-
-        let bts = decode_one(b"\x0F\xBA\x29\x43", 0).unwrap();
-        let bts_addr = bts
-            .stmts
-            .iter()
-            .find_map(|s| match &s.op {
-                Op::BinOp(BinOp {
-                    op: BinOpKind::Add,
-                    size: OpSize::I64,
-                    ..
-                }) => s.result,
-                _ => None,
-            })
-            .expect("BTS memory immediate should adjust the address");
-        assert!(bts.stmts.iter().any(|s| matches!(
-            s.op,
-            Op::StoreMem(StoreMem {
-                addr,
-                size: OpSize::I64,
-                ..
-            }) if addr == bts_addr
-        )));
+    fn decode_bt_group_immediate_masks_by_operand_and_leaves_displacement_intact() {
+        for (prefix, size) in [
+            (&[0x66][..], OpSize::I16),
+            (&[][..], OpSize::I32),
+            (&[0x48][..], OpSize::I64),
+        ] {
+            for mr in [0x21, 0x29, 0x31, 0x39, 0xe1, 0xe9, 0xf1, 0xf9] {
+                let bytes = [prefix, &[15, 0xba, mr, 0x43]].concat();
+                let mut masked = bytes.clone();
+                *masked.last_mut().unwrap() = 3;
+                let d = decode_one(&bytes, 0).unwrap();
+                assert_eq!(d.bytes_consumed, bytes.len());
+                assert_eq!(d.stmts, decode_one(&masked, 0).unwrap().stmts);
+                assert!(d.stmts.iter().any(|s| match s.op {
+                    Op::LoadMem(LoadMem { size: actual, .. }) if mr < 0xc0 => actual == size,
+                    Op::LoadReg(LoadReg { size: actual, .. }) if mr >= 0xc0 => actual == size,
+                    _ => false,
+                }));
+            }
+        }
+        for invalid in [
+            &[0xf0, 15, 0xba, 0x29, 0][..],
+            &[0xf3, 15, 0xba, 0xe1, 0],
+            &[15, 0xba, 0xd9, 0],
+        ] {
+            assert!(decode_one(invalid, 0).is_err());
+        }
     }
 }

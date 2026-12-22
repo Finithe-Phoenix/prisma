@@ -307,7 +307,7 @@ pub enum TwoByteOpcode {
     Cmpxchg,
     /// CMPXCHG8B/CMPXCHG16B memory group (0F C7 /1).
     Cmpxchg8b16b,
-    /// BT/BTS/BTR/BTC r/m64, imm8 group (0F BA /4../7).
+    /// BT/BTS/BTR/BTC r/m16|r/m32|r/m64, imm8 group (0F BA /4../7).
     BtGroup,
     /// Three-byte 0F 38 escape map.
     ThreeByte0F38,

@@ -1326,32 +1326,32 @@ const FIXTURES: &[SmokeFixture] = &[
         rust_words: None,
     },
     SmokeFixture {
-        name: "bt_m64_imm8",
+        name: "bt_m32_imm8",
         guest_bytes: &[0x0F, 0xBA, 0x21, 0x04],
         rust_words: None,
     },
     SmokeFixture {
-        name: "bt_m64_imm8_qword_offset",
+        name: "bt_m32_imm8_masked",
         guest_bytes: &[0x0F, 0xBA, 0x21, 0x43],
         rust_words: None,
     },
     SmokeFixture {
-        name: "bts_m64_imm8",
+        name: "bts_m32_imm8",
         guest_bytes: &[0x0F, 0xBA, 0x29, 0x04],
         rust_words: None,
     },
     SmokeFixture {
-        name: "bts_m64_imm8_qword_offset",
+        name: "bts_m32_imm8_masked",
         guest_bytes: &[0x0F, 0xBA, 0x29, 0x43],
         rust_words: None,
     },
     SmokeFixture {
-        name: "btr_m64_imm8",
+        name: "btr_m32_imm8",
         guest_bytes: &[0x0F, 0xBA, 0x31, 0x04],
         rust_words: None,
     },
     SmokeFixture {
-        name: "btc_m64_imm8",
+        name: "btc_m32_imm8",
         guest_bytes: &[0x0F, 0xBA, 0x39, 0x04],
         rust_words: None,
     },
