@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.49 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.51 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -21,8 +21,9 @@ sobre posible inestabilidad. Linux informó que faltan tablas ACPI válidas,
 deshabilitó APIC y asignó 63 páginas por CPU. Linux anunció las cachés de
 directorios e inodos. Linux configuró CSTAR, invalidó la LDT y escribió DR7.
 Tras LOCK XADD, Linux informó de 24 478 páginas y de la política DMA32.
-La vCPU ejecutó CMPXCHG con GS y se detuvo tras 1 062 864 058 pasos
-en BSWAP RSI en 0xffffffff8171574e.
+Tras BSWAP, Linux anunció SLUB y el aislamiento de tablas de páginas.
+La vCPU se detuvo tras 1 124 106 328 pasos en OUT 0x43,AL en
+0xffffffff82172007. Falta implementar el temporizador i8254.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

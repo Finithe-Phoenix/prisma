@@ -4,6 +4,120 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Parrot solicita el temporizador i8254 · APK 0.51-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+El kernel de Parrot 7.5, ejecutado directamente por Prisma, completó
+BSWAP RSI, anunció la configuración de SLUB y activó el aislamiento de
+tablas de páginas. La consola termina con `Poking KASLR using i8254`.
+El puerto de control 0x43 todavía no tiene un temporizador conectado.
+
+El perfil tiene una vCPU y 96 MiB de RAM. Se ejecuta el kernel extraído
+de la ISO. No se ha conectado el initramfs ni el disco. Faltan el espacio
+de usuario, la terminal y el escritorio. Persisten los avisos de CPU
+genérica, ACPI ausente y APIC deshabilitado.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 124 106 328 |
+| Avance desde 0.49 | 61 242 270 pasos |
+| Huella de RIP y registros generales | `1f54002dc15417ee` |
+| JIT en la SM-X910 | 490 760 433 instrucciones y 490 630 108 aciertos |
+| Reutilizaciones de IR | 1 017 201 798 |
+| Última instrucción completada | 0xffffffff82172005 |
+| Acceso pendiente | OUT 0x43,AL en 0xffffffff82172007 |
+| SHA-256 del APK instalado | `8386e4907b720853fa1abcd418fb9a3f549fb439baad362b121ff8abd9ac021d` |
+| SHA-256 del informe extenso | `c2336804a413c0a222c73bf35d77a1130799d64884000b1dc8be60a516811980` |
+
+### BSWAP y caché de traducciones
+
+La 0.50 (`594b2109`) habilitó BSWAP en el JIT y el intérprete.
+Se usó una ejecución extensa en la SM-X910 como referencia para 0.51
+(`e4706f66`). En ambas coinciden los pasos, la huella, la última
+instrucción, la parada, el ELF, las instrucciones JIT y el texto de COM1.
+
+| APK | Ejecuciones JIT sin acierto | PSS de muestra en KiB | Intervalo observado en s |
+| --- | --- | --- | --- |
+| 0.50 | 23 438 045 | 269 877 | 292 |
+| 0.51 | 130 325 | 287 748 | 78 · 78 · 61 |
+
+El cambio de capacidad redujo un 99,4 % los accesos JIT sin acierto.
+La PSS aumentó unos 17,5 MiB entre muestras cercanas a los 1 093
+millones de pasos. La tabla usa la diferencia de hora de escritura
+entre la captura de progreso y el informe completo. Incluye la espera
+del sondeo por ADB, de unos 15 a 20 s, y solo hay una referencia de 0.50.
+No se ha medido el rendimiento de un escritorio.
+
+- APK 0.50 de referencia, SHA-256
+  `ac988ccc2f467ef90dbcff5359cd28aad8b6430fb285681f8fb6074fe5557473`.
+- Informe 0.50 de referencia, SHA-256
+  `677cffe1ebc8fdd8d503a26ba032de60126908b2400a6d2af1370544eda1384f`.
+
+### Validación de 0.50 y 0.51
+
+Pasaron 175 y 176 pruebas de sistema en WSL, 170 y 171 en la tableta,
+respectivamente. Ambas versiones pasaron 305 pruebas del decodificador,
+cinco de integración, 22 de Android locales y 1 188 de CTest. También
+pasaron formato, Clippy en host y ARM64 y ASan de Rust con detección de
+fugas. El objetivo general de CMake intentó configurar Wine y falló por
+falta de flex (`sys001asSanBuild.log`, código 1). Para el núcleo C++
+usar `cmake --build "$dst" --target prisma_core_tests --parallel 5`,
+con `dst=$HOME/prisma-local-artifacts/sys001as-core-asan`. Quedan los
+registros `sys001asSanConfig`, `sys001asSanBuildCore` y
+`sys001asSanCTest` para la validación adicional con ASan y UBSan.
+Las 1 188 pruebas pasaron también con ambos sanitizadores activos.
+
+En 0.51 se repitieron el control de CPU y los dos recorridos del
+kernel tres veces cada uno. Los informes de cada grupo fueron idénticos.
+WSL verificó cinco muestras del ELF y coincidió con la SM-X910 en
+los 4 448 caracteres de COM1, huella, pasos, entrada, hash del ELF y parada.
+
+Procedimiento de 0.36. Prefijos de los registros para 0.50 y 0.51
+`sys001ar` y `sys001as`, `fluidSys001ar` y `fluidSys001as`,
+`sys001iEntryAR` y `sys001iEntryAS`. Capturas de la última versión en
+`sys001as_ex-done.png` y `sys001as_ex-tail.png`, informe de la pantalla en
+`sys001as_ex-full.txt`.
+
+### Alcance del control de CPU
+
+En la 0.51, **CPU x86-64** muestra HLT en CPL 0 con RAX=42,
+#GP(0) en CPL 3 y bloqueo con el JIT desactivado. La secuencia de
+interrupción incluye IRQ 32, tres IRETQ y cuatro ejecuciones JIT.
+El cambio de 32 a 64 bits llega a #PF(4), INVLPG y reintento con
+dato 42. Los tres controles tienen SHA-256
+`6da094b1e6ecfb86a8e67024281e9b44cbbf5a7c12ca81e5391961f47a715bca`.
+
+Tras construir el APK, la prueba complementaria de `9b8e73d3` elevó
+los recuentos a 177 en WSL y 172 en ARM64. En la tableta se excluyó
+`verified_lab_image` del binario auxiliar porque la imagen privada se
+prueba desde el APK. La prueba complementaria confirmó que
+el perfil de CPUID no anuncia x87, SSE2, AVX ni AVX2. Para FLD1,
+PXOR XMM0,XMM0, VADDPS y VPADDD de la [matriz de usuario](#matriz-de-la-ruta-de-usuario)
+se comprobó el rechazo en CPL 0 y 3 sin avanzar RIP ni alterar GPR,
+XMM0 o banderas. La parada Unsupported del laboratorio no implementa
+la entrega de #UD. Prueba de WSL y ARM64 en `sys001asProfile` y
+matriz de usuario en `sys001asCoverage.log`.
+
+El control cumple la prueba de salida del programa privilegiado mínimo
+de F3-SYS-001. Sigue abierta la [matriz de ejecución de sistema](#matriz-parcial-de-ejecución-de-sistema).
+No atribuir al sistema la cobertura SIMD del traductor de usuario.
+Mantener el perfil de [CPUID](../../shell/prisma-system/src/mmu.rs) y
+verificar cada ampliación con estado y excepciones del invitado.
+La siguiente dependencia del kernel es un dispositivo de F3-SYS-002.
+
+### Siguiente operación en Rust
+
+La instrucción E6 43 envía 0xC2 al puerto de control. Siguen tres
+lecturas del canal 0 en 0x40. El kernel comprueba el bit 6 del estado y
+repite si la cuenta aún no se cargó. Modelar el reloj del invitado,
+la programación del contador y las lecturas de estado y cuenta retenidos
+según el [manual del 8254](https://www.cs.umb.edu/cs341/Intel8254/I8254PIT.pdf#page=8).
+Probar el avance del reloj entre lecturas, las órdenes repetidas antes
+de consumir un valor, el orden de los bytes, el reinicio y los permisos de
+E/S. Para el canal 0 y la futura entrega de IRQ0, consultar también
+[Intel, temporizadores del PCH, sección 11.1](https://cdrdv2-public.intel.com/334658/7th-gen-core-family-mobile-u-y-processor-lines-i-o-datasheet-vol-1.pdf#page=88).
+Conservar la huella en la primera escritura. Evitar respuestas constantes y la redirección a puertos reales.
+
 ## Despacho de la vCPU y CMPXCHG con GS · APK 0.49-lab
 
 La **Prueba extensa** de **Kernel amd64** en la SM-X910 completó
@@ -64,7 +178,7 @@ BA y AB. Los seis informes de IR fueron idénticos, con huella
 5,79 s. Los de B (0.49) fueron 8,03, 8,46 y 3,88 s. La variación es alta.
 Se conservan los registros con prefijo `sys001PerfAQ`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.50
 
 El ELF contiene 48 0F CE y dos XOR antes de escribir en [RAX].
 El decodificador produce Op::Bswap y el backend ya emite REV.
@@ -1089,6 +1203,8 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | XADD con y sin LOCK | IR escalar y MMU de una vCPU | Cuatro anchos, alias, RIP, #PF y reintento | `kernel_locked_xadd_returns_the_old_qword_to_the_following_test` y 0.47 |
 | SAR, SHR, SHL, ROL y ROR en memoria | vCPU de sistema y MMU | Cuatro anchos, CL, inmediato, FS, GS y #PF | `differential_memory_shifts_against_native_x86_64` y 0.48 |
 | CMPXCHG por FS o GS | AtomicCmpxchg en la MMU | Base por CPU, JNE, RIP y #PF | `kernel_gs_compare_exchange_reloads_the_per_cpu_base_before_jne` y 0.49 |
+| BSWAP de 32 y 64 bits | Op::Bswap, intérprete y REV W/X | Banderas, 16 registros y extensión a cero | `bswap_all_registers_preserves_flags_and_zero_extends_dwords` y 0.50 |
+| FLD1, PXOR, VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

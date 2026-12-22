@@ -2,13 +2,13 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.49](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.51](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
-Linux anunció 24 478 páginas y la política DMA32. Se detuvo en
-BSWAP RSI en 0xffffffff8171574e. Faltan la terminal
+Linux anunció SLUB y el aislamiento de tablas de páginas. Se detuvo al
+escribir al puerto 0x43 del i8254 en 0xffffffff82172007. Faltan la terminal
 interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -144,6 +144,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   900 casos con x86-64 y verificar el reintento tras fallo de escritura.
 - [x] Probar CMPXCHG con base de segmento dinámica y comprobar la caché de
   IR con sustitución de código, revocación de permisos y cambio de modo.
+- [x] Contrastar BSWAP en el intérprete y el JIT ARM64. Comparar la
+  reutilización de traducciones hasta la primera consulta al i8254.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.
@@ -151,6 +153,9 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [x] Elegir una única ruta de CPU para el APK y demostrar que el código de
   diagnóstico x86 pasa por ella. Comparar registros, memoria y excepciones
   con resultados de referencia y rechazar instrucciones desconocidas.
+
+**Control mínimo verificado en la [SM-X910](HANDOFF/CPU-SM-X910.md#alcance-del-control-de-cpu).**
+La matriz de ISA y excepciones sigue abierta.
 
 **Salida.** Un programa privilegiado mínimo en la tableta produce la salida
 esperada y deja trazas acotadas de bloques traducidos y ejecutados por Prisma.
@@ -174,6 +179,8 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   kernel principal en la SM-X910 con la imagen de laboratorio de Parrot 7.5.
 - [x] Verificar la salida del kernel principal por `earlyser0` en COM1
   con la versión, el mapa E820, NX y los diagnósticos de CPU y ACPI.
+- [ ] Implementar el canal 0 del i8254 con estado por máquina. Probar el
+  comando 0xC2 y las tres lecturas de Linux antes de conectar IRQ0.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

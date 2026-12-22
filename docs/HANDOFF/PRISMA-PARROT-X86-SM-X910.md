@@ -2,10 +2,12 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.49-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.51-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 062 864 058 pasos en BSWAP RSI, 0xffffffff8171574e.
+parada tras 1 124 106 328 pasos en OUT 0x43,AL, 0xffffffff82172007.
+Linux anunció SLUB y el aislamiento de tablas. Sigue el i8254, con
+estado por máquina, comando 0xC2 y tres lecturas del puerto 0x40.
 El kernel anunció 24 478 páginas y política DMA32.
 Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
@@ -14,7 +16,9 @@ El perfil admite la consulta de configuración de un bus PCI vacío.
 No se ha alcanzado una terminal.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
-Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva
+El control privilegiado mínimo de F3-SYS-001 pasó. La cobertura de ISA
+sigue incompleta. Para continuar el arranque, pasar el trabajo activo al
+reloj de F3-SYS-002 y conservar las pruebas de CPU. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
 con copia local y respaldo en la rama de archivo. Quedan dos archivos previos
 del diagnóstico de banderas en WSL. No incluirlos en commits ajenos.

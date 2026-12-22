@@ -835,3 +835,39 @@ y el mismo RIP. Para FS se prueban los cuatro anchos relativos a RIP,
 página de solo lectura y reintento. Las pruebas de caché cubren pérdida
 de permisos, una sustitución por CLI al final de una página, cambio de
 modo y conservación de las cuatro vías en caso de fallo de búsqueda.
+
+### Inversión del orden de los bytes en registros · 0.50
+
+El núcleo de sistema admite los opcodes 0F C8 a 0F CF ya representados
+por Op::Bswap en el decodificador de Prisma. La ruta de referencia usa
+swap_bytes para u32 o u64 y la ruta traducida usa el emisor existente
+REV W o REV X. La escritura de 32 bits pone a cero la parte alta.
+El cálculo conserva las banderas. La operación no realiza accesos a datos
+en memoria y se admite en la lista de IR del JIT.
+
+Se prueban los 16 registros con dos anchos y dos entradas en cada ruta
+sobre ARM64. Se verifica el conjunto de registros, las banderas, el avance
+de RIP y la reutilización. Se reproduce la secuencia observada en el
+kernel con RSI, dos XOR y un almacenamiento que pasa por la MMU.
+El final de página y el rechazo de formas con 66, LOCK, REP o GS se
+verifican también de forma aislada.
+
+### Tamaño de la caché de la vCPU · 0.51
+
+La 0.50 alcanzó la escritura de Linux al puerto 0x43 pero requirió
+23 438 045 instalaciones para 490 760 433 instrucciones JIT. Para
+reducir las expulsiones se mantienen cuatro vías LRU y se aumenta el
+número de conjuntos de 128 a 1 024 en código y de 512 a 2 048 en IR.
+El límite por vCPU es de 4 096 traducciones y 8 192 entradas de IR.
+El límite es de entradas. Una página por traducción equivale a 16 MiB
+de código a plena ocupación en la SM-X910 con páginas de 4 KiB. Hay
+que medir por separado equipos con páginas mayores, el IR y los metadatos.
+
+Se mantiene la asignación bajo demanda de cada bloque, su liberación al
+reemplazarlo y la comprobación del RIP, modo y bytes. En una segunda
+vuelta sobre 1 024 direcciones diferentes se requieren 1 024 aciertos.
+Al vaciar la caché se destruyen sus entradas y el siguiente acceso es
+frío. La prueba de ocupación llena las 4 096 vías y verifica el vaciado.
+La comparación con el mismo kernel obliga a conservar la huella al llegar
+al puerto 0x43, los mensajes de SLUB y de aislamiento de tablas y el
+primer acceso al i8254.
