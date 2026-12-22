@@ -4,6 +4,43 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Parrot activa ttyS0 y permanece en modo PIC · APK 0.55-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+Parrot 7.5 completó REP STOSW y avanzó otros 1 620 723 pasos.
+El kernel anunció una consola de texto provisional de 80 × 25,
+activó ttyS0 y desactivó earlyser0. Los avisos de cambio de consola
+aparecen dos veces en COM1. A continuación anunció APIC deshabilitado y
+`APIC: Keep in PIC mode(8259)`. Faltan la entrega verificada de IRQ0 en
+Linux, el initramfs, el disco, la terminal interactiva y el escritorio.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 179 599 282 |
+| Huella de RIP y registros generales | `c6e2a849e2da72a9` |
+| JIT en la SM-X910 | 512 847 019 instrucciones y 512 657 483 aciertos |
+| Reutilizaciones de IR | 1 067 741 431 |
+| Última instrucción completada | 0xffffffff81484924 |
+| Instrucción pendiente | BSR R13,[RIP+0x2b6c9f0] en 0xffffffff81484928 |
+| SHA-256 del APK instalado | `8fb9b5601643018a3d2d2e71827e556429a57c6b9e1cfb4b8a32903bcb483260` |
+| SHA-256 del informe extenso | `9bf19c56155b60076ab27e776ca8b88ccd4b483df016bc72b28c6a8b4dc47974` |
+
+El ELF muestra BSR RBX,R14 seguido por BSR R13 con fuente de 64 bits en
+0xffffffff83ff1320. Probar el cálculo con RIP de la instrucción siguiente
+y la conservación del destino y ZF si falla la lectura de memoria.
+
+El primer ensayo `sys001awtest` salió con 101 por exigir el bit de
+captura de instrucción con NX desactivado. La prueba ahora comprueba
+ambos modos. Se conservó el registro original y se repitieron las pruebas
+y Clippy con el prefijo `sys001awRetry`. Pasaron 191 pruebas de sistema
+en WSL, 186 en la tableta, 305 del decodificador, cinco de integración,
+22 de Android locales y 1 188 de CTest. Formato, Clippy en host y ARM64
+y ASan de Rust pasaron. La imagen privada se probó desde la aplicación.
+Se compararon tres informes por grupo del control de CPU, recorrido
+corto y recorrido extenso. Coincidieron con WSL los pasos, huella, ELF,
+parada y COM1 del recorrido extenso. Ver `sys001aw*`, `fluidSys001aw`,
+`sys001iEntryAW`, `sys001aw_ex-done.png` y `sys001aw_ex-tail.png`.
+
 ## Parrot lee el reloj CMOS · APK 0.54-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.

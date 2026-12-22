@@ -2,15 +2,15 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.54](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.55](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
 Linux anunció SLUB, el aislamiento de tablas de páginas, ftrace y RCU.
 Superó la consulta de máscaras del 8259A y leyó el reloj CMOS.
-La parada está en REP STOSW. Faltan la terminal interactiva, el initramfs
-y el disco.
+Linux activó ttyS0 y mantuvo el modo PIC. La parada está en BSR con
+memoria. Faltan la terminal interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -186,6 +186,8 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   y su inicialización. Conectar IRQ0 y comprobar su entrega y reconocimiento
   mediante un manejador de prueba en WSL y en la SM-X910.
 - [x] Leer el reloj CMOS de laboratorio desde el kernel en la SM-X910.
+- [x] Verificar el traspaso de earlyser0 a ttyS0 y la salida por COM1
+  después de desactivar la consola temprana.
 - [ ] Verificar IRQ0 dentro del kernel invitado. Integrar hora real
   y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,

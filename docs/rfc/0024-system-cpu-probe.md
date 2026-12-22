@@ -934,3 +934,20 @@ medianoche y periodicidad a 1 024 Hz. D indica alimentación válida.
 La RAM CMOS general es privada de la sesión. Se rechazan cambios de
 modo y ajuste de fecha o alarma. IRQ8 sigue deshabilitada.
 Referencia de registros, [DS12885 y DS12C887A](https://www.analog.com/media/en/technical-documentation/data-sheets/DS12885-DS12C887A.pdf#page=13).
+
+### Orden de prefijos de REP MOVS y REP STOS · 0.55
+
+Parrot utiliza 66 F3 AB para llenar una región con AX. El despachador
+acepta los prefijos F3 y 66 en ambos órdenes para A4, A5, AA y AB.
+A4 y AA mantienen un elemento de un byte. A5 y AB usan dos bytes con
+66 y conservan la semántica previa con F3 48. Los prefijos no habilitan
+otras instrucciones. Se reutiliza la operación por elemento, limitada
+a 8 388 608 iteraciones. Sigue pendiente interrumpir una repetición larga
+en un límite de elemento para entregar IRQ durante la instrucción.
+
+Las pruebas cubren 16 combinaciones de orden, operación y dirección.
+Un STOSW que cruza una página ausente debe conservar los dos bytes de
+esa palabra y las escrituras de los elementos anteriores. La prueba
+cambia AX y mapea la página antes del reintento para comprobar que
+solo se escribe la palabra restante. Con RCX cero se comprueba la
+lectura del opcode y su fallo con NX activado y desactivado.

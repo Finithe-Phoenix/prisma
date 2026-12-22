@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.54 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.55 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -26,8 +26,9 @@ El i8254 en modo 2 respondió a Linux, que inició ftrace y RCU.
 Linux consultó el 8259A y anunció 32 IRQ. El manejador de prueba recibió
 IRQ0 dos veces. Su entrega al kernel aún no está verificada.
 Linux leyó el reloj CMOS de laboratorio y anunció jiffies.
-La vCPU se detuvo tras 1 177 978 559 pasos en REP STOSW en
-0xffffffff81ce36fb.
+Linux activó ttyS0 y desactivó earlyser0. Continuó en modo PIC.
+La vCPU se detuvo tras 1 179 599 282 pasos en BSR con memoria en
+0xffffffff81484928.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
