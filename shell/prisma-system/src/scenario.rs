@@ -195,9 +195,77 @@ fn paged_image() -> Result<Machine> {
     Ok(m)
 }
 
-pub(super) fn paging() -> Result<(u64, u64, u64)> {
+// Enter with cached flat 32-bit segments, as for a protected-mode loader.
+// GDT, CR4.PAE, CR3, EFER.LME and CR0.PG are set by guest instructions.
+const BOOT: u64 = 0x8100;
+const ROOT: u64 = 0xd000;
+fn bootstrap() -> Result<Machine> {
     let mut m = paged_image()?;
+    m.control.paging = super::mmu::Paging::protected();
+    m.cs = 56;
+    m.rip = BOOT;
+    m.ram
+        .write(GDT + 56, &0x00cf_9b00_0000_ffffu64.to_le_bytes())?;
+    m.ram.write(0x8200, &63u16.to_le_bytes())?;
+    m.ram.write(0x8202, &(GDT as u32).to_le_bytes())?;
+    m.ram.write(ROOT, &0x1007u64.to_le_bytes())?;
+    // Leave the default root invalid to catch any ignored CR3 write.
+    m.ram.write(0, &[0; 8])?;
+    let mut code = vec![15, 1, 0x15, 0, 0x82, 0, 0];
+    for (op, word, tail) in [
+        (0xb8, 0x20u32, &[15, 0x22, 0xe0][..]),
+        (0xb8, ROOT as u32, &[15, 0x22, 0xd8]),
+        (0xb9, 0xc000_0080, &[]),
+        (0xba, 0, &[]),
+        (0xb8, 0x900, &[15, 0x30, 15, 0x32]),
+        (0xb8, 0x8001_0011, &[15, 0x22, 0xc0]),
+    ] {
+        code.push(op);
+        code.extend(word.to_le_bytes());
+        code.extend(tail);
+    }
+    code.push(0xea);
+    code.extend((ENTRY as u32).to_le_bytes());
+    code.extend(8u16.to_le_bytes());
+    m.ram.write(BOOT, &code)?;
+    Ok(m)
+}
+
+fn enter_long(m: &mut Machine, translator: &mut Translator) -> Result<usize> {
+    use super::mmu::Mode;
+    let mut blocks = 0;
+    for _ in 0..16 {
+        let before = m.control.paging.mode;
+        match m.step(translator)? {
+            Step::Translated => blocks += 1,
+            Step::System => {}
+            _ => return Err(Error::Execution),
+        }
+        if m.control.paging.mode == Mode::Long64 {
+            if before != Mode::Compatibility32
+                || m.rip != ENTRY
+                || m.cs != 8
+                || blocks != 6
+                || m.control.paging.read(3) != ROOT
+                || !m.control.paging.nxe()
+                || m.ram.word(ROOT)? & 32 == 0
+            {
+                return Err(Error::Execution);
+            }
+            return Ok(blocks);
+        }
+    }
+    Err(Error::Execution)
+}
+
+#[cfg(test)]
+#[path = "boot_tests.rs"]
+mod boot_tests;
+
+pub(super) fn paging() -> Result<(u64, u64, u64, usize)> {
+    let mut m = bootstrap()?;
     let mut translator = Translator::for_dispatch();
+    let blocks = enter_long(&mut m, &mut translator)?;
     let mut fault = None;
     for _ in 0..40 {
         if m.rip == USER + 23 {
@@ -211,7 +279,7 @@ pub(super) fn paging() -> Result<(u64, u64, u64)> {
                 && m.control.cpl == 3
                 && m.frame.gpr[RSP] == USTACK
             {
-                return Ok((m.control.cr2, PHYSICAL, result));
+                return Ok((m.control.cr2, PHYSICAL, result, blocks));
             }
             return Err(Error::Execution);
         }

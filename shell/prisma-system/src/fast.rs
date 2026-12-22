@@ -9,7 +9,9 @@ const FMASK: u32 = 0xc000_0084;
 const FS_BASE: u32 = 0xc000_0100;
 const GS_BASE: u32 = 0xc000_0101;
 const KERNEL_GS_BASE: u32 = 0xc000_0102;
-const LONG_MODE: u64 = (1 << 8) | (1 << 10);
+const LME: u64 = 1 << 8;
+const LMA: u64 = 1 << 10;
+const LONG_MODE: u64 = LME | LMA;
 const RF: u64 = 1 << 16;
 
 #[derive(Default)]
@@ -31,13 +33,21 @@ impl Machine {
         let result = if index == EFER {
             const NXE: u64 = 1 << 11;
             if write {
-                if value & !(1 | NXE) != LONG_MODE {
+                if value & !(LONG_MODE | 1 | NXE) != 0 {
                     return Err(Error::Unsupported);
                 }
+                self.control
+                    .paging
+                    .request_long_mode(value & LME != 0)
+                    .map_err(Error::Control)?;
                 msrs.sce = value & 1 != 0;
                 self.control.paging.set_nxe(value & NXE != 0);
             }
-            LONG_MODE | u64::from(msrs.sce) | (u64::from(self.control.paging.nxe()) << 11)
+            let active = self.control.paging.mode != super::mmu::Mode::Protected32;
+            (u64::from(self.control.paging.lme()) << 8)
+                | (u64::from(active) << 10)
+                | u64::from(msrs.sce)
+                | (u64::from(self.control.paging.nxe()) << 11)
         } else {
             let slot = match index {
                 STAR => &mut msrs.star,
@@ -133,7 +143,10 @@ mod tests {
         assert_eq!(Machine::default().msrs.lstar, 0);
         assert_eq!(write(&mut m, LSTAR, 1 << 48), Err(Error::Address));
         assert_eq!(m.msrs.lstar, 0xffff_8000_0123_4567);
-        assert_eq!(write(&mut m, EFER, 0), Err(Error::Unsupported));
+        assert_eq!(
+            write(&mut m, EFER, 0),
+            Err(Error::Control(crate::control::Fault::Protection))
+        );
         assert_eq!(write(&mut m, 0, 42), Err(Error::Privilege));
     }
 

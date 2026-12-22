@@ -1,6 +1,7 @@
 //! Guest CPU dispatch shared by the fixed images. Only register operations enter the JIT.
 use super::control::Fault;
 use super::events::{Error, Event, Machine};
+use super::mmu::Mode;
 use prisma_runtime::executor::{execute_block, gpr::RSP, EXIT_NORMAL};
 use prisma_translator::Translator;
 
@@ -10,6 +11,21 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
     let rsp = m.frame.gpr[RSP];
     if m.control.halted {
         return Err(Error::Control(Fault::Halted));
+    }
+    let long = m.control.paging.mode == Mode::Long64;
+    if !long {
+        match code {
+            [0xea, a, b, c, d, s, t, ..] => {
+                return m.jump64(
+                    u16::from_le_bytes([*s, *t]),
+                    u32::from_le_bytes([*a, *b, *c, *d]),
+                )
+            }
+            [15, 0x20 | 0x22 | 0x30 | 0x32 | 0xa2, ..]
+            | [15, 1, 0x15 | 0x1d, ..]
+            | [0xf4 | 0xfa | 0xfb, ..] => {}
+            _ => return Err(Error::Unsupported),
+        }
     }
     let len = match code {
         [15, 0xa2, ..] => {
@@ -36,9 +52,12 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         [15, 0x30 | 0x32 | 5, ..] | [15, 1, 0xf8, ..] | [0x48, 15, 7, ..] => return m.fast(code),
         [15, 1, kind @ (0x15 | 0x1d), a, b, c, d, ..] => {
             let displacement = i32::from_le_bytes([*a, *b, *c, *d]);
-            let address = pc
-                .wrapping_add(7)
-                .wrapping_add_signed(i64::from(displacement));
+            let address = if long {
+                pc.wrapping_add(7)
+                    .wrapping_add_signed(i64::from(displacement))
+            } else {
+                u64::from(displacement as u32)
+            };
             m.load_table(address, *kind == 0x1d)?;
             7
         }
@@ -75,23 +94,25 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
 // Decode only the byte count needed by the accepted subset. In particular, a
 // one-byte HLT at the end of a page must not fetch from the following page.
 pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
+    let long = m.control.paging.mode == Mode::Long64;
     let mut bytes = [0u8; 15];
     let mut n = 0;
     loop {
         bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
         n += 1;
         let (rex, body) = match &bytes[..n] {
-            [0x40..=0x4f, rest @ ..] => (1, rest),
+            [0x40..=0x4f, rest @ ..] if long => (1, rest),
             other => (0, other),
         };
         let len = match body {
             [] | [15] | [15, 1] => continue,
+            [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
             [15, 0 | 1 | 0x20 | 0x22, ..] => 3,
             [15, ..] => 2,
             [0x83, ..] => 3,
             [0xb8..=0xba, ..] => 5,
-            [0xa1 | 0xa3, ..] if bytes[0] == 0x48 => 9,
+            [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
             _ => 1,
         } + rex;
         if n >= len {
@@ -173,6 +194,11 @@ impl Machine {
 
     fn retire(&mut self, translator: &mut Translator) -> Result<Step> {
         let code = instruction(self)?;
+        // 32-bit MOV r32,imm32 has identical effects in our zero-extended bootstrap.
+        if self.control.paging.mode != Mode::Long64 && !matches!(code[0], 0xb8..=0xba) {
+            system(self, &code)?;
+            return Ok(Step::System);
+        }
         if let Some(len) = jit_len(&code) {
             execute(self, translator, &code[..len])?;
             return Ok(Step::Translated);

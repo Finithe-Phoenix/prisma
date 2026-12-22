@@ -155,7 +155,7 @@ pub fn diagnostic() -> String {
         "fallo de control"
     };
     let paging=pages.map_or_else(|err|format!("MMU · fallo {err:?}"),
-      |(linear,physical,result)|format!("CPUID · #PF(4) · CR2={linear:#x}\nINVLPG · {linear:#x} → {physical:#x} · dato={result}"));
+      |(linear,physical,result,blocks)|format!("32 bits → 64 bits · JIT × {blocks}\nCPUID · #PF(4) · CR2={linear:#x}\nINVLPG · {linear:#x} → {physical:#x} · dato={result}"));
     let syscall = call.map_or_else(
         |err| format!("SYSCALL · fallo {err:?}"),
         |(entry, target, count)| {

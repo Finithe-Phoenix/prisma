@@ -29,7 +29,16 @@ struct Entry {
     permissions: u64,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub(super) enum Mode {
+    Protected32,
+    Compatibility32,
+    Long64,
+}
+
 pub(super) struct Paging {
+    pub(super) mode: Mode,
+    lme: bool,
     cr0: u64,
     cr3: u64,
     cr4: u64,
@@ -40,6 +49,8 @@ pub(super) struct Paging {
 impl Default for Paging {
     fn default() -> Self {
         Self {
+            mode: Mode::Long64,
+            lme: true,
             cr0: PG | WP | 0x11,
             cr3: 0,
             cr4: PAE,
@@ -50,6 +61,25 @@ impl Default for Paging {
 }
 
 impl Paging {
+    pub(super) fn protected() -> Self {
+        Self {
+            cr0: 0x11,
+            cr4: 0,
+            mode: Mode::Protected32,
+            lme: false,
+            ..Self::default()
+        }
+    }
+    pub(super) fn lme(&self) -> bool {
+        self.lme
+    }
+    pub(super) fn request_long_mode(&mut self, enable: bool) -> Result<(), Fault> {
+        if self.cr0 & PG != 0 && self.lme != enable {
+            return Err(Fault::Protection);
+        }
+        self.lme = enable;
+        Ok(())
+    }
     pub(super) fn read(&self, index: u8) -> u64 {
         match index {
             0 => self.cr0,
@@ -60,16 +90,30 @@ impl Paging {
     }
 
     pub(super) fn write(&mut self, index: u8, value: u64) -> Result<(), Fault> {
-        // Active long mode only. Reject transitions until a compatibility CS exists.
+        // Flat protected bootstrap only. Legacy paging and leaving IA-32e are unsupported.
         match index {
-            0 if value & (PG | 1) == PG | 1
+            0 if value & 1 != 0
                 && value & !0xe005_003f == 0
                 && value & 0x6000_0000 != 0x2000_0000 =>
             {
+                if value & PG != 0 {
+                    if !self.lme || self.cr4 & PAE == 0 {
+                        return Err(Fault::Protection);
+                    }
+                    if self.mode == Mode::Protected32 {
+                        self.mode = Mode::Compatibility32;
+                    }
+                } else if self.mode != Mode::Protected32 {
+                    return Err(Fault::Protection);
+                }
                 self.cr0 = value | 16
             }
             3 if value & !PHYS == 0 => self.cr3 = value & (TABLE | 0x18),
-            4 if value & PAE != 0 && value & !(PAE | 16) == 0 => self.cr4 = value,
+            4 if (self.mode == Mode::Protected32 || value & PAE != 0)
+                && value & !(PAE | 16) == 0 =>
+            {
+                self.cr4 = value
+            }
             _ => return Err(Fault::Protection),
         }
         self.flush();
@@ -119,6 +163,11 @@ enum Access {
 
 impl Machine {
     fn translate(&mut self, addr: u64, access: Access, cpl: u8) -> Result<u64, Error> {
+        if self.control.paging.mode == Mode::Protected32 {
+            return u32::try_from(addr)
+                .map(u64::from)
+                .map_err(|_| Error::Address);
+        }
         let page = canonical(addr)? & !OFFSET;
         let slot = ((page >> 12) as usize) % SLOTS;
         let write = access == Access::Write;

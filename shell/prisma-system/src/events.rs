@@ -144,12 +144,33 @@ impl Machine {
         }
     }
 
-    // LGDT and LIDT in long mode read a 10-byte pseudo-descriptor.
+    pub(super) fn jump64(&mut self, selector: u16, offset: u32) -> Result<()> {
+        use super::mmu::Mode;
+        self.privileged()?;
+        if self.control.paging.mode != Mode::Compatibility32 {
+            return Err(Error::Unsupported);
+        }
+        if selector & 3 != 0 || self.segment(selector, true)? != 0 {
+            return Err(Error::Privilege);
+        }
+        self.control.paging.mode = Mode::Long64;
+        self.cs = selector;
+        self.rip = u64::from(offset);
+        self.control.after_ordinary();
+        self.frame.rflags &= !RF;
+        Ok(())
+    }
+
+    // LGDT and LIDT have a 32-bit base until CS.L becomes active.
     pub(super) fn load_table(&mut self, addr: u64, idt: bool) -> Result<()> {
         self.privileged()?;
         let value = u128::from_le_bytes({
             let mut buf = [0; 16];
-            buf[..10].copy_from_slice(&self.load::<10>(addr, 0)?);
+            if self.control.paging.mode == super::mmu::Mode::Long64 {
+                buf[..10].copy_from_slice(&self.load::<10>(addr, 0)?);
+            } else {
+                buf[..6].copy_from_slice(&self.load::<6>(addr, 0)?);
+            }
             buf
         });
         let table = Table {
@@ -211,6 +232,9 @@ impl Machine {
     }
 
     pub(super) fn deliver(&mut self, event: Event) -> Result<()> {
+        if self.control.paging.mode != super::mmu::Mode::Long64 {
+            return Err(Error::Unsupported);
+        }
         let (vector, error) = match event {
             Event::DoubleFault => (8, Some(0)),
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
