@@ -8290,15 +8290,16 @@ fn decode_movsxd(
         return Ok(1 + modrm_bytes);
     }
 
-    if prefixes.rep.is_some()
-        || prefixes.lock
-        || prefixes.segment.is_some()
-        || prefixes.addr_override
-    {
+    if prefixes.rep.is_some() || prefixes.lock || prefixes.addr_override {
         return Err(crate::DecodeError::UnsupportedOpcode(0x63));
     }
 
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
+    if let Some(seg) = prefixes.segment {
+        if modrm.mod_ == 3 || !matches!(seg, SegmentReg::Fs | SegmentReg::Gs) {
+            return Err(crate::DecodeError::UnsupportedOpcode(0x63));
+        }
+    }
     let dst_reg = map_reg(modrm.reg, &prefixes.rex, true);
     let (src, used) = if modrm.mod_ == 3 {
         let src_reg = map_reg(modrm.rm, &prefixes.rex, false);
@@ -16160,6 +16161,49 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn movsxd_per_cpu_load_uses_the_end_of_the_prefixed_instruction() {
+        let code = [0x65, 0x4c, 0x63, 0x35, 0x92, 0x23, 0xc3, 0x02];
+        let pc = 0xffff_ffff_812f_ec9a;
+        for i in 0..code.len() {
+            assert_eq!(
+                decode_one_at(&code[..i], 0, pc),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let d = decode_one_at(&code, 0, pc).unwrap();
+        assert_eq!(d.bytes_consumed, code.len());
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::Constant(Constant {
+                value: 0xffff_ffff_83f3_1034,
+                ..
+            })
+        )));
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::LoadSegBase(LoadSegBase {
+                seg: SegmentReg::Gs
+            })
+        )));
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::LoadMem(LoadMem {
+                size: OpSize::I32,
+                ..
+            })
+        )));
+        for code in [
+            &[0x65, 0x48, 0x63, 0xc0][..],
+            &[0x2e, 0x48, 0x63, 0],
+            &[0x64, 0x67, 0x63, 0],
+            &[0x65, 0xf0, 0x63, 0],
+            &[0x64, 0xf3, 0x63, 0],
+        ] {
+            assert!(decode_one_at(code, 0, pc).is_err());
+        }
     }
 
     #[test]

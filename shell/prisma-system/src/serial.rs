@@ -6,7 +6,7 @@ pub(super) fn handles(port: u16) -> bool {
 }
 
 const BASE: u16 = 0x3f8;
-const CAP: usize = 4096;
+const CAP: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(super) struct Serial {
@@ -95,7 +95,10 @@ mod tests {
             s.byte(BASE, Some(b'A')).unwrap();
         }
         assert_eq!((s.tx.len(), s.dropped), (CAP, 3));
-        assert!(Serial::default().tx.is_empty());
+        assert_eq!(s.tx[4096], b'A');
+        assert_eq!(s.tx.last(), Some(&b'A'));
+        let next = Serial::default();
+        assert_eq!((next.tx.capacity(), next.dropped), (0, 0));
     }
 
     #[test]

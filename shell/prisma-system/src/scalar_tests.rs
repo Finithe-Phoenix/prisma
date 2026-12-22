@@ -2933,3 +2933,47 @@ fn immediate_accumulator_carry_respects_sign_extension_and_high_bytes() {
         );
     }
 }
+
+#[test]
+fn kernel_movsxd_reads_live_per_cpu_dword_on_every_hit() {
+    let code = [0x65, 0x4c, 0x63, 0x35, 0x92, 0x23, 0xc3, 0x02];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    for (addr, value) in [(0xc000u64, i32::MIN), (0xc004, i32::MAX), (0xdffc, -1)] {
+        m.frame.gs_base = addr.wrapping_sub(ENTRY + 8 + 0x2c3_2392);
+        m.ram.write(addr, &value.to_le_bytes()).unwrap();
+        m.rip = ENTRY;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[14]), (ENTRY + 8, value as u64));
+        assert_eq!((m.frame.rflags, m.frame.cf), (0xad7, 1));
+    }
+    assert_eq!(m.decoded.hits, 2);
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
+}
+
+#[test]
+fn fs_movsxd_sib_retries_a_split_read_before_replacing_the_index() {
+    for (rex, expected) in [(0x4f, 0xffff_ffff_8000_1234), (0x47, 0x8000_1234)] {
+        // FS:[R11 + R9*4 - 2] crosses a page. R9 is also the destination.
+        let mut m = raw(&[0x64, rex, 0x63, 0x4c, 0x8b, 0xfe]);
+        let mut t = Translator::for_dispatch();
+        m.frame.fs_base = 0xd000;
+        m.frame.gpr[11] = 0xff8;
+        m.frame.gpr[9] = 2;
+        m.ram.write(0xdffe, &[0x34, 0x12]).unwrap();
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(0))
+        );
+        assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xe000));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        m.ram.write(0xb070, &0xc001u64.to_le_bytes()).unwrap();
+        m.ram.write(0xc000, &[0, 0x80]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[9]), (ENTRY + 6, expected));
+        assert_eq!(m.decoded.hits, 1);
+    }
+}
