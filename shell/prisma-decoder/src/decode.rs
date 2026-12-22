@@ -1146,7 +1146,9 @@ fn decode_two_byte(
         tables::TwoByteOpcode::Endbr => decode_endbr(prefixes, op2, bytes, start),
         tables::TwoByteOpcode::NopRm => decode_nop_rm(op2, bytes, start),
         tables::TwoByteOpcode::Rdtsc => decode_rdtsc(prefixes, op2, stmts),
-        tables::TwoByteOpcode::Cmov => decode_cmov(prefixes, op2, bytes, start, stmts),
+        tables::TwoByteOpcode::Cmov => {
+            decode_cmov(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::MovzxI8 => {
             decode_movzx(prefixes, bytes, start, opcode_guest_pc, stmts, OpSize::I8)
         }
@@ -8373,6 +8375,7 @@ fn decode_cmov(
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     if prefixes.rep.is_some() || prefixes.lock || prefixes.segment.is_some() {
@@ -8404,7 +8407,15 @@ fn decode_cmov(
         ));
         (r, 1)
     } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let length = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let (addr_ref, used) = emit_addr_with_size_at(
+            modrm,
+            prefixes,
+            bytes,
+            cursor + 1,
+            opcode_guest_pc.wrapping_add(2 + length as u64),
+            stmts,
+        )?;
         let r = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(r),
@@ -9601,6 +9612,9 @@ fn bytes_for_modrm(
             2 => total += 4,
             _ => {}
         }
+    }
+    if bytes.len().saturating_sub(cursor) < total {
+        return Err(crate::DecodeError::Truncated);
     }
     Ok(total)
 }
@@ -16129,6 +16143,28 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn nop_sib_needs_the_entire_displacement() {
+        let bytes = [15, 31, 132, 0, 0, 0, 0, 0];
+        for n in 0..bytes.len() {
+            assert_eq!(
+                decode_one(&bytes[..n], 0),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        assert_eq!(decode_one(&bytes, 0).unwrap().bytes_consumed, bytes.len());
+    }
+
+    #[test]
+    fn cmov_rip_relative_uses_next_pc_before_select() {
+        let d = decode_one_at(&[0x48, 0x0f, 0x44, 5, 0x30, 0xa7, 2, 0], 0, 0x00d8_48d8).unwrap();
+        assert_eq!(d.bytes_consumed, 8);
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(&s.op, Op::Constant(c) if c.value==0x00da_f010)));
     }
 
     #[test]
