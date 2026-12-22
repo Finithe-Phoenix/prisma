@@ -1,0 +1,242 @@
+//! Four-level guest translation. The TLB owns guest page numbers, never host pointers.
+use super::control::Fault;
+use super::events::{canonical, Error, Machine};
+use prisma_runtime::executor::{
+    gpr::{RAX, RBX, RCX, RDX},
+    CpuStateFrame,
+};
+
+const PHYS_BITS: u32 = 40;
+const PHYS: u64 = (1 << PHYS_BITS) - 1;
+const OFFSET: u64 = 4095;
+const TABLE: u64 = PHYS & !OFFSET;
+const PRESENT: u64 = 1;
+const RW: u64 = 2;
+const USER: u64 = 4;
+const ACCESSED: u64 = 32;
+const DIRTY: u64 = 64;
+const LARGE: u64 = 128;
+const NX: u64 = 1 << 63;
+const WP: u64 = 1 << 16;
+const PG: u64 = 1 << 31;
+const PAE: u64 = 1 << 5;
+const SLOTS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    page: u64,
+    physical: u64,
+    permissions: u64,
+}
+
+pub(super) struct Paging {
+    cr0: u64,
+    cr3: u64,
+    cr4: u64,
+    nxe: bool,
+    cache: [Option<Entry>; SLOTS],
+}
+
+impl Default for Paging {
+    fn default() -> Self {
+        Self {
+            cr0: PG | WP | 0x11,
+            cr3: 0,
+            cr4: PAE,
+            nxe: false,
+            cache: [None; SLOTS],
+        }
+    }
+}
+
+impl Paging {
+    pub(super) fn read(&self, index: u8) -> u64 {
+        match index {
+            0 => self.cr0,
+            3 => self.cr3,
+            4 => self.cr4,
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn write(&mut self, index: u8, value: u64) -> Result<(), Fault> {
+        // Active long mode only. Reject transitions until a compatibility CS exists.
+        match index {
+            0 if value & (PG | 1) == PG | 1
+                && value & !0xe005_003f == 0
+                && value & 0x6000_0000 != 0x2000_0000 =>
+            {
+                self.cr0 = value | 16
+            }
+            3 if value & !PHYS == 0 => self.cr3 = value & (TABLE | 0x18),
+            4 if value & PAE != 0 && value & !(PAE | 16) == 0 => self.cr4 = value,
+            _ => return Err(Fault::Protection),
+        }
+        self.flush();
+        Ok(())
+    }
+
+    pub(super) fn nxe(&self) -> bool {
+        self.nxe
+    }
+    pub(super) fn set_nxe(&mut self, enabled: bool) {
+        if self.nxe != enabled {
+            self.nxe = enabled;
+            self.flush();
+        }
+    }
+    // Invalidating more than one entry also handles aliased subpages of a huge leaf.
+    pub(super) fn flush(&mut self) {
+        self.cache.fill(None);
+    }
+}
+
+pub(super) fn cpuid(frame: &mut CpuStateFrame) {
+    let result: [u32; 4] = match frame.gpr[RAX] as u32 {
+        0 => [
+            1,
+            u32::from_le_bytes(*b"Pris"),
+            u32::from_le_bytes(*b" CPU"),
+            u32::from_le_bytes(*b"ma64"),
+        ],
+        1 => [0x600, 0, 0, (1 << 5) | (1 << 6)], // MSR and PAE
+        0x8000_0000 => [0x8000_0008, 0, 0, 0],
+        0x8000_0001 => [0, 0, 0, (1 << 11) | (1 << 20) | (1 << 26) | (1 << 29)],
+        0x8000_0008 => [48 << 8 | PHYS_BITS, 0, 0, 0],
+        _ => [0; 4],
+    };
+    for (reg, value) in [RAX, RBX, RCX, RDX].into_iter().zip(result) {
+        frame.gpr[reg] = value.into();
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+    Fetch,
+}
+
+impl Machine {
+    fn translate(&mut self, addr: u64, access: Access, cpl: u8) -> Result<u64, Error> {
+        let page = canonical(addr)? & !OFFSET;
+        let slot = ((page >> 12) as usize) % SLOTS;
+        let write = access == Access::Write;
+        let fetch = access == Access::Fetch;
+        let user = cpl == 3;
+        let mmu = &mut self.control.paging;
+        let code =
+            (u32::from(write) << 1) | (u32::from(user) << 2) | (u32::from(fetch && mmu.nxe) << 4);
+        let fault = |cr2: &mut u64, reason: u32| {
+            *cr2 = addr;
+            Error::PageFault(code | reason)
+        };
+        let denied = |flags: u64| {
+            (user && flags & USER == 0)
+                || (write && (user || mmu.cr0 & WP != 0) && flags & RW == 0)
+                || (fetch && flags & NX != 0)
+        };
+        if let Some(e) = mmu.cache[slot] {
+            if e.page == page && (!write || e.permissions & DIRTY != 0) {
+                if denied(e.permissions) {
+                    return Err(fault(&mut self.control.cr2, 1));
+                }
+                return Ok(e.physical | (addr & OFFSET));
+            }
+        }
+        let mut table = mmu.cr3 & TABLE;
+        let mut flags = RW | USER;
+        for shift in [39, 30, 21, 12] {
+            let ptr = table + ((addr >> shift) & 511) * 8;
+            let raw = self.ram.word(ptr)?;
+            if raw & PRESENT == 0 {
+                return Err(fault(&mut self.control.cr2, 0));
+            }
+            let huge = shift != 12 && raw & LARGE != 0;
+            let offset = (1u64 << shift) - 1;
+            // Bit 12 is PAT for large pages, bit 7 for 4 KiB pages.
+            if (raw & 0x000f_ffff_ffff_ffff & !PHYS != 0)
+                || (raw & NX != 0 && !mmu.nxe)
+                || (huge && (shift == 39 || raw & offset & !0x1fff != 0))
+            {
+                return Err(fault(&mut self.control.cr2, 9));
+            }
+            flags &= raw | !(USER | RW);
+            flags |= raw & NX;
+            table = raw & TABLE;
+            let leaf = shift == 12 || huge;
+            if leaf && denied(flags) {
+                return Err(fault(&mut self.control.cr2, 1));
+            }
+            let updated = raw | ACCESSED | if leaf && write { DIRTY } else { 0 };
+            if updated != raw {
+                self.ram.write(ptr, &updated.to_le_bytes())?;
+            }
+            if leaf {
+                let physical = (table & !offset) | (addr & offset);
+                mmu.cache[slot] = Some(Entry {
+                    page,
+                    physical: physical & !OFFSET,
+                    permissions: flags | (updated & DIRTY),
+                });
+                return Ok(physical);
+            }
+        }
+        unreachable!()
+    }
+
+    // All current architectural operands are at most one page in length.
+    // Resolve both fragments before writing the first guest byte.
+    fn fragments(
+        &mut self,
+        addr: u64,
+        len: usize,
+        access: Access,
+        cpl: u8,
+    ) -> Result<(u64, usize, Option<u64>), Error> {
+        if len == 0 || len > 4096 {
+            return Err(Error::Unsupported);
+        }
+        canonical(addr.checked_add(len as u64 - 1).ok_or(Error::Address)?)?;
+        let split = len.min(4096 - (addr & OFFSET) as usize);
+        let first = self.translate(addr, access, cpl)?;
+        self.ram.check(first, split)?;
+        let second = if split < len {
+            let next = self.translate(addr + split as u64, access, cpl)?;
+            self.ram.check(next, len - split)?;
+            Some(next)
+        } else {
+            None
+        };
+        Ok((first, split, second))
+    }
+
+    fn copy_in<const N: usize>(
+        &mut self,
+        addr: u64,
+        access: Access,
+        cpl: u8,
+    ) -> Result<[u8; N], Error> {
+        let (first, split, second) = self.fragments(addr, N, access, cpl)?;
+        let mut data = [0; N];
+        self.ram.copy_into(first, &mut data[..split])?;
+        if let Some(next) = second {
+            self.ram.copy_into(next, &mut data[split..])?;
+        }
+        Ok(data)
+    }
+    pub(super) fn fetch<const N: usize>(&mut self, addr: u64) -> Result<[u8; N], Error> {
+        self.copy_in(addr, Access::Fetch, self.control.cpl)
+    }
+    pub(super) fn load<const N: usize>(&mut self, addr: u64, cpl: u8) -> Result<[u8; N], Error> {
+        self.copy_in(addr, Access::Read, cpl)
+    }
+    pub(super) fn store(&mut self, addr: u64, data: &[u8], cpl: u8) -> Result<(), Error> {
+        let (first, split, second) = self.fragments(addr, data.len(), Access::Write, cpl)?;
+        self.ram.write(first, &data[..split])?;
+        if let Some(next) = second {
+            self.ram.write(next, &data[split..])?;
+        }
+        Ok(())
+    }
+}

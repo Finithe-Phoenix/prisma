@@ -29,14 +29,15 @@ impl Machine {
         let value = (frame.gpr[RDX] << 32) | u64::from(frame.gpr[RAX] as u32);
         let msrs = &mut self.msrs;
         let result = if index == EFER {
-            // This model always runs in active long mode. Only SCE can change.
+            const NXE: u64 = 1 << 11;
             if write {
-                if value & !1 != LONG_MODE {
+                if value & !(1 | NXE) != LONG_MODE {
                     return Err(Error::Unsupported);
                 }
                 msrs.sce = value & 1 != 0;
+                self.control.paging.set_nxe(value & NXE != 0);
             }
-            LONG_MODE | u64::from(msrs.sce)
+            LONG_MODE | u64::from(msrs.sce) | (u64::from(self.control.paging.nxe()) << 11)
         } else {
             let slot = match index {
                 STAR => &mut msrs.star,

@@ -1,4 +1,4 @@
-//! Long-mode interrupt and trap gates with bounded linear guest RAM.
+//! Long-mode interrupt and trap gates with paged guest RAM.
 //! Table and stack failures return to the caller before guest state is committed.
 use super::control::{Control, Fault};
 use prisma_runtime::executor::{gpr::RSP, CpuStateFrame};
@@ -13,6 +13,7 @@ const TF: u64 = 1 << 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Error {
     Address,
+    PageFault(u32),
     Limit,
     Descriptor,
     NotPresent,
@@ -47,6 +48,20 @@ impl Ram {
         Self(vec![0; size].into_boxed_slice())
     }
 
+    pub(super) fn check(&self, addr: u64, len: usize) -> Result<()> {
+        self.0
+            .get(range(addr, len)?)
+            .map(|_| ())
+            .ok_or(Error::Address)
+    }
+    pub(super) fn copy_into(&self, addr: u64, target: &mut [u8]) -> Result<()> {
+        target.copy_from_slice(
+            self.0
+                .get(range(addr, target.len())?)
+                .ok_or(Error::Address)?,
+        );
+        Ok(())
+    }
     pub(super) fn read<const N: usize>(&self, addr: u64) -> Result<[u8; N]> {
         let data = self.0.get(range(addr, N)?).ok_or(Error::Address)?;
         data.try_into().map_err(|_| Error::Address)
@@ -91,6 +106,7 @@ impl Table {
 pub(super) enum Event {
     Interrupt(u8),
     GeneralProtection(u32),
+    PageFault(u32),
 }
 
 #[derive(Default)]
@@ -130,7 +146,7 @@ impl Machine {
         self.privileged()?;
         let value = u128::from_le_bytes({
             let mut buf = [0; 16];
-            buf[..10].copy_from_slice(&self.ram.read::<10>(addr)?);
+            buf[..10].copy_from_slice(&self.load::<10>(addr, 0)?);
             buf
         });
         let table = Table {
@@ -149,7 +165,7 @@ impl Machine {
     pub(super) fn load_task(&mut self, sel: u16) -> Result<()> {
         self.privileged()?;
         let ptr = self.gdtr.selector(sel, 16)?;
-        let raw = u128::from_le_bytes(self.ram.read(ptr)?);
+        let raw = u128::from_le_bytes(self.load(ptr, 0)?);
         let access = (raw >> 40) as u8;
         if access & 0x1f != 9 || raw >> 96 != 0 {
             return Err(Error::Descriptor);
@@ -168,14 +184,14 @@ impl Machine {
         if task.limit < 103 {
             return Err(Error::Limit);
         }
-        self.ram.write(ptr, &(raw | (2 << 40)).to_le_bytes())?;
+        self.store(ptr, &(raw | (2 << 40)).to_le_bytes(), 0)?;
         self.task = Some(task);
         Ok(())
     }
 
     // Only 64-bit nonconforming code and writable data segments are modeled.
-    fn segment(&self, sel: u16, code: bool) -> Result<u8> {
-        let raw = self.ram.word(self.gdtr.selector(sel, 8)?)?;
+    fn segment(&mut self, sel: u16, code: bool) -> Result<u8> {
+        let raw = u64::from_le_bytes(self.load(self.gdtr.selector(sel, 8)?, 0)?);
         let access = (raw >> 40) as u8;
         let valid = if code {
             access & 0x1c == 0x18 && (raw >> 53) & 3 == 1
@@ -196,10 +212,9 @@ impl Machine {
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
             Event::Interrupt(_) => return Err(Error::Masked),
             Event::GeneralProtection(code) => (13, Some(code)),
+            Event::PageFault(code) => (14, Some(code)),
         };
-        let gate = self
-            .ram
-            .read::<16>(self.idtr.address(u16::from(vector) * 16, 16)?)?;
+        let gate = self.load::<16>(self.idtr.address(u16::from(vector) * 16, 16)?, 0)?;
         if !matches!(gate[5] & 0x1f, 14 | 15) || gate[4] & 0xf8 != 0 || gate[12..] != [0; 4] {
             return Err(Error::Descriptor);
         }
@@ -223,8 +238,9 @@ impl Machine {
             } else {
                 36 + 8 * (ist - 1)
             };
-            self.ram
-                .word(self.task.ok_or(Error::Descriptor)?.address(offset, 8)?)?
+            u64::from_le_bytes(
+                self.load(self.task.ok_or(Error::Descriptor)?.address(offset, 8)?, 0)?,
+            )
         } else {
             old_rsp
         };
@@ -246,7 +262,7 @@ impl Machine {
         let rsp = (canonical(stack)? & !15)
             .checked_sub(data.len() as u64)
             .ok_or(Error::Address)?;
-        self.ram.write(rsp, data)?;
+        self.store(rsp, data, dpl)?;
         self.frame.gpr[RSP] = rsp;
         self.frame.rflags &= !(TF | NT | RF | VM);
         if gate[5] & 15 == 14 {
@@ -269,7 +285,7 @@ impl Machine {
         if old & NT != 0 {
             return Err(Error::Unsupported);
         }
-        let data = self.ram.read::<40>(self.frame.gpr[RSP])?;
+        let data = self.load::<40>(self.frame.gpr[RSP], self.control.cpl)?;
         let mut words = [0u64; 5];
         for (i, word) in words.iter_mut().enumerate() {
             *word = u64::from_le_bytes(

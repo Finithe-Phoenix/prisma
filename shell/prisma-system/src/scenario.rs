@@ -28,7 +28,15 @@ fn gate(handler: u64) -> [u8; 16] {
 }
 
 fn image() -> Result<Machine> {
-    let mut m = Machine::new(0xb000);
+    image_with_size(0xb000)
+}
+
+fn image_with_size(size: usize) -> Result<Machine> {
+    let mut m = Machine::new(size);
+    // Identity map the existing diagnostic images with a 2 MiB leaf.
+    for (ptr, value) in [(0, 0x1007u64), (0x1000, 0x6007), (0x6000, 0x87)] {
+        m.ram.write(ptr, &value.to_le_bytes())?;
+    }
     m.rip = ENTRY;
     m.frame.gpr[RSP] = RETURN;
     // Far return frame for entering the user part of the test.
@@ -78,7 +86,31 @@ fn image() -> Result<Machine> {
 fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
     let pc = m.rip;
     let rsp = m.frame.gpr[RSP];
+    if m.control.halted {
+        return Err(Error::Control(Fault::Halted));
+    }
     let len = match code {
+        [15, 0xa2, ..] => {
+            super::mmu::cpuid(&mut m.frame);
+            2
+        }
+        [15, 1, 0x38, ..] => {
+            // INVLPG [rax]
+            m.privileged()?;
+            if super::events::canonical(m.frame.gpr[0]).is_ok() {
+                m.control.paging.flush();
+            }
+            3
+        }
+        [0x48, op @ (0xa1 | 0xa3), address @ ..] if address.len() >= 8 => {
+            let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
+            if *op == 0xa1 {
+                m.frame.gpr[0] = u64::from_le_bytes(m.load(addr, m.control.cpl)?);
+            } else {
+                m.store(addr, &m.frame.gpr[0].to_le_bytes(), m.control.cpl)?;
+            }
+            10
+        }
         [15, 0x30 | 0x32 | 5, ..] | [15, 1, 0xf8, ..] | [0x48, 15, 7, ..] => return m.fast(code),
         [15, 1, kind @ (0x15 | 0x1d), a, b, c, d, ..] => {
             let displacement = i32::from_le_bytes([*a, *b, *c, *d]);
@@ -94,28 +126,56 @@ fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
         [0x48, 0xcf, ..] => return m.iretq(),
         [pop @ (0x59 | 0x5a), ..] => {
-            let value = m.ram.word(rsp)?;
+            let value = u64::from_le_bytes(m.load(rsp, m.control.cpl)?);
             m.frame.gpr[usize::from(*pop - 0x58)] = value;
-            m.frame.gpr[RSP] = rsp + 8;
+            m.frame.gpr[RSP] = rsp.wrapping_add(8);
             1
         }
         [0x52, ..] => {
             let addr = rsp.checked_sub(8).ok_or(Error::Address)?;
-            m.ram.write(addr, &m.frame.gpr[2].to_le_bytes())?;
+            m.store(addr, &m.frame.gpr[2].to_le_bytes(), m.control.cpl)?;
             m.frame.gpr[RSP] = addr;
             1
         }
         _ => {
             let (_, len) = m.control.step(&mut m.frame, code).map_err(Error::Control)?;
-            m.rip += len as u64;
+            m.rip = pc.wrapping_add(len as u64);
             m.frame.rflags &= !(1 << 16);
             return Ok(());
         }
     };
     m.control.after_ordinary();
     m.frame.rflags &= !(1 << 16);
-    m.rip += len;
+    m.rip = pc.wrapping_add(len);
     Ok(())
+}
+
+// Decode only the byte count needed by the accepted subset. In particular, a
+// one-byte HLT at the end of a page must not fetch from the following page.
+fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
+    let mut bytes = [0u8; 15];
+    let mut n = 0;
+    loop {
+        bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
+        n += 1;
+        let (rex, body) = match &bytes[..n] {
+            [0x40..=0x4f, rest @ ..] => (1, rest),
+            other => (0, other),
+        };
+        let len = match body {
+            [] | [15] | [15, 1] => continue,
+            [15, 1, 0x15 | 0x1d, ..] => 7,
+            [15, 0 | 1 | 0x20 | 0x22, ..] => 3,
+            [15, ..] => 2,
+            [0x83, ..] => 3,
+            [0xb8..=0xba, ..] => 5,
+            [0xa1 | 0xa3, ..] if bytes[0] == 0x48 => 9,
+            _ => 1,
+        } + rex;
+        if n >= len {
+            return Ok(bytes);
+        }
+    }
 }
 
 fn jit_len(code: &[u8]) -> Option<usize> {
@@ -141,7 +201,7 @@ fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]) -> Result
     }
     m.control.after_ordinary();
     m.frame.rflags &= !(1 << 16);
-    m.rip += block.guest_bytes as u64;
+    m.rip = m.rip.wrapping_add(block.guest_bytes as u64);
     Ok(())
 }
 
@@ -191,7 +251,7 @@ pub(super) fn run() -> Result<Report> {
             }
             return Err(Error::Execution);
         }
-        let bytes = m.ram.read::<15>(m.rip)?;
+        let bytes = instruction(&mut m)?;
         if let Some(len) = jit_len(&bytes) {
             execute(&mut m, &mut translator, &bytes[..len])?;
             report.blocks += 1;
@@ -223,6 +283,87 @@ pub(super) fn run() -> Result<Report> {
     Err(Error::Execution)
 }
 
+// The fault handler installs a non-identity user mapping with a guest MOV.
+// No host repair or guest RIP adjustment is allowed between fault and retry.
+const LINEAR: u64 = 0x10000;
+const PHYSICAL: u64 = 0xc000;
+const PTE: u64 = 0xb000 + (LINEAR >> 12) * 8;
+const PF: u64 = 0x2500;
+fn paged_image() -> Result<Machine> {
+    let mut m = image_with_size(0xe000)?;
+    m.ram.write(0x6000, &0xb007u64.to_le_bytes())?;
+    for i in 0..14 {
+        let value = (i << 12) | if i == 2 || i == 10 { 7u64 } else { 3 };
+        m.ram.write(0xb000 + i * 8, &value.to_le_bytes())?;
+    }
+    m.ram.write(IDT + 14 * 16, &gate(PF))?;
+    m.ram.write(PHYSICAL, &41u64.to_le_bytes())?;
+    // Read address widths, enable CR0.WP and reload CR3 through the guest.
+    let mut setup = vec![
+        0xb8, 8, 0, 0, 0x80, 15, 0xa2, 15, 0x20, 0xc1, 15, 0x22, 0xc1, 15, 0x20, 0xe1, 15, 0x22,
+        0xe1, 15, 0x20, 0xd9, 15, 0x22, 0xd9, 0x48, 0xcf,
+    ];
+    m.ram.write(ENTRY + 22, &setup)?;
+    setup.clear();
+    setup.extend([0x48, 0xa1]);
+    setup.extend(LINEAR.to_le_bytes());
+    setup.extend([0x83, 0xc0, 1, 0x48, 0xa3]);
+    setup.extend(LINEAR.to_le_bytes());
+    m.ram.write(USER, &setup)?;
+    let mut handler = vec![0x59, 15, 0x20, 0xd2, 0xb8];
+    handler.extend(((PHYSICAL | 7) as u32).to_le_bytes());
+    handler.extend([0x48, 0xa3]);
+    handler.extend(PTE.to_le_bytes());
+    handler.extend([15, 0x20, 0xd0, 15, 1, 0x38, 0x48, 0xcf]);
+    m.ram.write(PF, &handler)?;
+    Ok(m)
+}
+
+pub(super) fn paging() -> Result<(u64, u64, u64)> {
+    let mut m = paged_image()?;
+    let mut translator = Translator::for_dispatch();
+    let mut fault = None;
+    for _ in 0..40 {
+        if m.rip == USER + 23 {
+            let result = m.ram.word(PHYSICAL)?;
+            if fault == Some(USER)
+                && result == 42
+                && m.ram.word(PTE)? == PHYSICAL | 0x67
+                && m.frame.gpr[1] == 4
+                && m.frame.gpr[2] == LINEAR
+                && m.control.cr2 == LINEAR
+                && m.control.cpl == 3
+                && m.frame.gpr[RSP] == USTACK
+            {
+                return Ok((m.control.cr2, PHYSICAL, result));
+            }
+            return Err(Error::Execution);
+        }
+        let bytes = instruction(&mut m)?;
+        if let Some(len) = jit_len(&bytes) {
+            execute(&mut m, &mut translator, &bytes[..len])?;
+        } else if let Err(e) = system(&mut m, &bytes) {
+            if e != Error::PageFault(4)
+                || m.rip != USER
+                || m.control.cr2 != LINEAR
+                || fault.is_some()
+                || m.frame.gpr[0] != 0x3028
+            {
+                return Err(e);
+            }
+            fault = Some(m.rip);
+            m.deliver(Event::PageFault(4))?;
+            if m.rip != PF || m.control.cpl != 0 || m.ram.word(KSTACK - 40)? != USER {
+                return Err(Error::Execution);
+            }
+        }
+    }
+    Err(Error::Execution)
+}
+
+#[cfg(test)]
+#[path = "paging_tests.rs"]
+mod paging_tests;
 #[cfg(test)]
 #[path = "scenario_tests.rs"]
 mod tests;
@@ -313,7 +454,7 @@ pub(super) fn fast_call() -> Result<(u64, u64, usize)> {
             }
             resume = Some(m.rip);
         }
-        let bytes = m.ram.read::<15>(m.rip)?;
+        let bytes = instruction(&mut m)?;
         if let Some(len) = jit_len(&bytes) {
             execute(&mut m, &mut translator, &bytes[..len])?;
             blocks += 1;

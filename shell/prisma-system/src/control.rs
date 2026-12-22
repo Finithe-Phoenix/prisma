@@ -12,6 +12,8 @@ pub(super) enum Fault {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Instruction {
+    Read(u8, usize),
+    Write(u8, usize),
     Hlt,
     Cli,
     Sti,
@@ -41,6 +43,21 @@ fn decode(bytes: &[u8]) -> Result<(Instruction, usize), Fault> {
                 3,
             )
         }
+        [0x0f, dir @ (0x20 | 0x22), mr @ 0xc0..=0xe7, ..] if rex & 4 == 0 => {
+            let cr = (mr >> 3) & 7;
+            if !matches!(cr, 0 | 3 | 4) {
+                return Err(Fault::Unsupported);
+            }
+            let reg = usize::from((mr & 7) | ((rex & 1) << 3));
+            (
+                if *dir == 0x22 {
+                    Instruction::Write(cr, reg)
+                } else {
+                    Instruction::Read(cr, reg)
+                },
+                3,
+            )
+        }
         _ => return Err(Fault::Unsupported),
     };
     Ok((op, width + usize::from(rex != 0)))
@@ -51,6 +68,7 @@ pub(super) struct Control {
     pub(super) cpl: u8,
     pub(super) cr2: u64,
     pub(super) halted: bool,
+    pub(super) paging: super::mmu::Paging,
     shadow: bool,
 }
 
@@ -86,10 +104,15 @@ impl Control {
         if !allowed {
             return Err(Fault::Protection);
         }
+        if let Instruction::Write(index, reg) = op {
+            self.paging.write(index, frame.gpr[reg])?;
+        }
         // STI only inhibits recognition through the following instruction
         // if it actually changed IF from zero to one.
         self.shadow = matches!(op, Instruction::Sti) && frame.rflags & IF == 0;
         match op {
+            Instruction::Write(..) => {}
+            Instruction::Read(index, reg) => frame.gpr[reg] = self.paging.read(index),
             Instruction::Hlt => self.halted = true,
             Instruction::Cli => frame.rflags &= !IF,
             Instruction::Sti => frame.rflags |= IF,
