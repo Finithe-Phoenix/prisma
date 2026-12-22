@@ -1519,3 +1519,67 @@ fn segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip() 
     assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 8, 0x286, 0));
     assert_eq!(m.ram.word(0x3ffc), Ok(1 << 63));
 }
+
+#[test]
+fn gs_kernel_counter_roundtrips_across_call_and_drives_je() {
+    // Same displacements as the kernel, with a local RET as the callee.
+    let code = [
+        0x65, 0xff, 5, 0, 0xe4, 0xb1, 2, 0xe8, 0x14, 0, 0, 0, 0x65, 0xff, 0x0d, 0xf4, 0xe3, 0xb1,
+        2, 0x74, 5,
+    ];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = 0xd000;
+    m.ram.write(ENTRY + 32, &[0xc3]).unwrap();
+    m.frame.cf = 1;
+    m.frame.rflags = 0x203;
+    for (addr, init, pc) in [(0xc000u64, 0u64, ENTRY + 26), (0xc010, 42, ENTRY + 21)] {
+        m.rip = ENTRY;
+        m.frame.gs_base = addr.wrapping_sub(ENTRY + 7 + 0x2b1_e400);
+        m.ram.write(addr, &init.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.ram.word(addr), m.rip), (Ok(init + 1), ENTRY + 7));
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, ENTRY + 32);
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, ENTRY + 12);
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.ram.word(addr), m.frame.cf, m.frame.rflags & 1),
+            (Ok(init), 1, 1)
+        );
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[RSP]), (pc, 0xd000));
+    }
+    assert_eq!(m.ram.word(0xc000), Ok(0));
+    assert!(m.decoded.hits >= 5);
+}
+
+#[test]
+fn fs_inc_checks_both_pages_and_excludes_indirect_control_flow() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x64, 0x48, 0xff, 3]);
+    m.frame.fs_base = 0x3000;
+    m.frame.gpr[3] = 0xffc;
+    m.ram.write(0x3ffc, &[0xff; 8]).unwrap();
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.frame.rflags = 0x203;
+    m.frame.cf = 1;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(3))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+        (ENTRY, 0x4000, 0x203, 1)
+    );
+    assert_eq!(m.ram.word(0x3ffc), Ok(u64::MAX));
+    for mr in [0xc3, 0xcb, 0x13, 0x23, 0x33] {
+        let mut bad = raw(&[0x65, 0xff, mr]);
+        assert_eq!(
+            crate::scalar::step(&mut bad, &mut t),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(bad.rip, ENTRY);
+    }
+}

@@ -444,6 +444,10 @@ fn trace(
                     (m.rip, path),
                     (0xffff_ffff_8143_0937, 0xe50a_a774_71f4_a05e)
                 ),
+                983_950_042 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8141_2c29, 0x6133_e939_f4f5_23d4)
+                ),
                 _ => {}
             }
         }
@@ -608,7 +612,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(983_950_019), "{r:?}");
+            assert!(r.steps >= limit.min(983_950_043), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);
