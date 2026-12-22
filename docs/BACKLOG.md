@@ -42,7 +42,7 @@ Una sola tarea activa a la vez. Las etapas numeradas en el
 Conservar el entorno ARM64 de referencia. Wine, Windows y DeX en pausa.
 
 - [x] (32df7e12) F3-SYS-000: Verificar respaldo y rutas de apertura. Eliminar sustituciones externas y comprobar el error local de Firefox.
-- [ ] F3-SYS-001: Auditar la CPU y ejecutar un diagnóstico privilegiado mediante Prisma Core en el APK.
+- [~|codex] F3-SYS-001: Auditar la CPU y ejecutar un diagnóstico privilegiado mediante Prisma Core en el APK.
 - [ ] F3-SYS-002: Integrar MMU, RAM, reloj e interrupciones y alcanzar la consola del kernel mínimo.
 - [ ] F3-SYS-003: Pasar de BusyBox amd64 al kernel oficial y al cargador de la ISO con pruebas separadas.
 - [ ] F3-SYS-004: Arrancar Live, instalar ParrotOS amd64 y reiniciar desde su disco sin PC ni ISO.
