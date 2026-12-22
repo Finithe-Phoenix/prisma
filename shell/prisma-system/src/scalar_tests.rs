@@ -1821,13 +1821,15 @@ fn alu_memory_checks_write_before_read_and_retries_without_partial_commit() {
 }
 
 #[test]
-fn lock_alu_excludes_register_destinations_compares_and_carry_inputs() {
+fn lock_alu_excludes_register_destinations_compares_and_read_only_sources() {
     let mut t = Translator::for_dispatch();
     for body in [
         [0x80, 0xc8, 1],
         [0x83, 0x3b, 1],
-        [0x83, 0x13, 1],
-        [0x83, 0x1b, 1],
+        [0x83, 0xd3, 1],
+        [0x83, 0xdb, 1],
+        [0x13, 3, 0],
+        [0x1b, 3, 0],
         [0x39, 3, 0],
         [0x03, 3, 0],
         [0x08, 0xc0, 0],
@@ -1852,30 +1854,34 @@ fn differential_locked_alu_against_native_x86_64() {
         (&[][..], 32),
         (&[0x48][..], 64),
     ] {
-        for op in [0, 8, 0x20, 0x28, 0x30] {
-            let code = [&[0xf0][..], prefix, &[op + u8::from(width != 8), 0x0b]].concat();
-            let mut m = raw(&code);
-            m.frame.gpr[3] = 0xc000;
-            for (old, src) in [
-                (u64::MAX, 1),
-                (0, 1),
-                ((1u64 << (width - 1)) - 1, 1),
-                (0x5a5a_a5a5_ffff_7272, 0x8181),
-            ] {
-                m.rip = ENTRY;
-                m.frame.gpr[1] = src;
-                m.ram.write(0xc000, &old.to_le_bytes()).unwrap();
-                m.step(&mut t).unwrap();
-                let mut data = old;
-                macro_rules! reference {
+        for op in [0, 8, 0x10, 0x18, 0x20, 0x28, 0x30] {
+            for cf in 0..=u64::from(matches!(op, 0x10 | 0x18)) {
+                let code = [&[0xf0][..], prefix, &[op + u8::from(width != 8), 0x0b]].concat();
+                let mut m = raw(&code);
+                m.frame.gpr[3] = 0xc000;
+                for (old, src) in [
+                    (u64::MAX, 1),
+                    (0, 1),
+                    ((1u64 << (width - 1)) - 1, 1),
+                    (0x5a5a_a5a5_ffff_7272, 0x8181),
+                ] {
+                    m.rip = ENTRY;
+                    m.frame.rflags = 0x202 | cf;
+                    m.frame.cf = cf;
+                    m.frame.gpr[1] = src;
+                    m.ram.write(0xc000, &old.to_le_bytes()).unwrap();
+                    m.step(&mut t).unwrap();
+                    let mut data = old;
+                    macro_rules! reference {
                     ($name:literal, $len:literal, $fmt:literal) => {{
                         let flags:u64;
                         // SAFETY: the aligned exclusive u64 contains each narrower operand.
                         // PUSHFQ and POP balance the stack and expose only status bits below.
                         unsafe { core::arch::asm!(
+                            "bt {carry},0",
                             concat!("lock ",$name," ",$len," ptr [{dst}], {src:",$fmt,"}"),
                             "pushfq","pop {flags}",
-                            dst=in(reg) &mut data,src=in(reg) src,flags=lateout(reg) flags
+                            carry=in(reg) cf,dst=in(reg) &mut data,src=in(reg) src,flags=lateout(reg) flags
                         ); }
                         flags
                     }};
@@ -1888,19 +1894,26 @@ fn differential_locked_alu_against_native_x86_64() {
                         }
                     };
                 }
-                let flags = match op {
-                    0 => reference!("add"),
-                    8 => reference!("or"),
-                    0x20 => reference!("and"),
-                    0x28 => reference!("sub"),
-                    _ => reference!("xor"),
-                };
-                // Logical instructions leave AF undefined.
-                let mask = if matches!(op, 0 | 0x28) { 0x8d5 } else { 0x8c5 };
-                assert_eq!(m.ram.word(0xc000), Ok(data), "{code:02x?}");
-                assert_eq!(m.frame.rflags & mask, flags & mask, "{code:02x?}");
-                assert_eq!(m.frame.cf, flags & 1);
-                assert_eq!(m.frame.gpr[1], src);
+                    let flags = match op {
+                        0 => reference!("add"),
+                        8 => reference!("or"),
+                        0x10 => reference!("adc"),
+                        0x18 => reference!("sbb"),
+                        0x20 => reference!("and"),
+                        0x28 => reference!("sub"),
+                        _ => reference!("xor"),
+                    };
+                    // Logical instructions leave AF undefined.
+                    let mask = if matches!(op, 0 | 0x10 | 0x18 | 0x28) {
+                        0x8d5
+                    } else {
+                        0x8c5
+                    };
+                    assert_eq!(m.ram.word(0xc000), Ok(data), "{code:02x?}");
+                    assert_eq!(m.frame.rflags & mask, flags & mask, "{code:02x?}");
+                    assert_eq!(m.frame.cf, flags & 1);
+                    assert_eq!(m.frame.gpr[1], src);
+                }
             }
         }
     }
@@ -2792,6 +2805,131 @@ fn indexed_idiv_uses_segment_base_and_signed_displacement() {
         assert_eq!(
             (m.rip, m.frame.gpr[0], m.frame.gpr[2]),
             (ENTRY + code.len() as u64, (-3i64) as u64, (-2i64) as u64)
+        );
+    }
+}
+
+#[test]
+fn kernel_adc_consumes_the_preceding_cmp_and_writes_only_the_stack_dword() {
+    let code = [
+        0x41, 0x39, 0xc0, 0x83, 0x54, 0x24, 0x48, 0, 0x8b, 0x44, 0x24, 0x48,
+    ];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = 0xc000;
+    assert!(!crate::scalar::jit_safe(&code[3..8], ENTRY + 3));
+    for (r8, old, result, flags) in [
+        (1, 0xffff_ffffu32, 0u32, 0x55),
+        (2, 0xffff_ffff, u32::MAX, 0x84),
+        (1, 0x7fff_ffff, 0x8000_0000, 0x894),
+    ] {
+        m.rip = ENTRY;
+        m.frame.gpr[0] = 2;
+        m.frame.gpr[8] = r8;
+        m.ram
+            .write(
+                0xc048,
+                &(0x1234_5678_0000_0000u64 | u64::from(old)).to_le_bytes(),
+            )
+            .unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.cf, u64::from(r8 < 2));
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.rflags & 0x8d5, m.frame.cf),
+            (ENTRY + 8, flags, flags & 1)
+        );
+        assert_eq!(
+            m.ram.word(0xc048),
+            Ok(0x1234_5678_0000_0000 | u64::from(result))
+        );
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[0], u64::from(result));
+    }
+}
+
+#[test]
+fn carry_memory_write_fault_retries_without_consuming_input_cf() {
+    let mut t = Translator::for_dispatch();
+    for code in [
+        &[0x83, 0x13, 0][..],
+        &[0xf0, 0x83, 0x13, 0],
+        &[0x83, 0x1b, 0],
+        &[0xf0, 0x83, 0x1b, 0],
+    ] {
+        let mut m = raw(code);
+        m.frame.gpr[3] = 0x3ffe;
+        m.frame.rflags = 0xad7;
+        m.frame.cf = 1;
+        m.ram.write(0x3ffe, &[0; 4]).unwrap();
+        m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(3))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+            (ENTRY, 0x4000, 0xad7, 1)
+        );
+        assert_eq!(m.ram.read::<4>(0x3ffe), Ok([0; 4]));
+        m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        let sub = code.contains(&0x1b);
+        assert_eq!(
+            m.ram.read::<4>(0x3ffe),
+            Ok(if sub { [0xff; 4] } else { [1, 0, 0, 0] })
+        );
+        assert_eq!(m.frame.rflags & 0x8d5, if sub { 0x95 } else { 0 });
+    }
+}
+
+#[test]
+fn carry_uses_both_rip_relative_directions_and_high_byte_aliases() {
+    let mut t = Translator::for_dispatch();
+    // ADC byte [RIP+disp32],AH then SBB AH,[RIP+disp32] through GS.
+    let mut m = raw(&[
+        0x65, 0x10, 0x25, 0xf9, 0xff, 0xff, 0xff, 0x65, 0x1a, 0x25, 0xf2, 0xff, 0xff, 0xff,
+    ]);
+    m.frame.gpr[0] = 0xfeed_0180;
+    m.frame.rflags = 0x203;
+    m.frame.cf = 1;
+    m.frame.gs_base = 0xc000 - ENTRY;
+    m.ram.write(0xc000, &[0xff]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.ram.read::<1>(0xc000), m.frame.cf, m.rip),
+        (Ok([1]), 1, ENTRY + 7)
+    );
+    m.ram.write(0xb060, &0xc001u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[0], m.frame.cf, m.rip),
+        (0xfeed_ff80, 1, ENTRY + 14)
+    );
+}
+
+#[test]
+fn immediate_accumulator_carry_respects_sign_extension_and_high_bytes() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[
+        0x14, 0x7f, 0x1c, 0x80, 0x48, 0x15, 0xff, 0xff, 0xff, 0xff, 0x66, 0x1d, 1, 0,
+    ]);
+    m.frame.gpr[0] = 0;
+    m.frame.rflags = 0x203;
+    m.frame.cf = 1;
+    for (a, flags) in [
+        (0x80, 0x890),
+        (0, 0x44),
+        (u64::MAX, 0x84),
+        (u64::MAX - 1, 0x80),
+    ] {
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.gpr[0], m.frame.rflags & 0x8d5, m.frame.cf),
+            (a, flags, flags & 1)
         );
     }
 }

@@ -140,8 +140,9 @@ fn inc_dec_memory(code: &[u8]) -> bool {
 
 fn alu_update_memory(code: &[u8]) -> bool {
     match operands(code) {
-        [0x00 | 0x01 | 0x08 | 0x09 | 0x20 | 0x21 | 0x28 | 0x29 | 0x30 | 0x31, 0..=0xbf, ..] => true,
-        [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6),
+        [0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19 | 0x20 | 0x21 | 0x28 | 0x29
+        | 0x30 | 0x31, 0..=0xbf, ..] => true,
+        [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => (m >> 3) & 7 != 7,
         _ => false,
     }
 }
@@ -167,6 +168,8 @@ fn supported(code: &[u8]) -> bool {
         return match operands(code) {
             [0x00..=0x03
             | 0x08..=0x0b
+            | 0x10..=0x13
+            | 0x18..=0x1b
             | 0x20..=0x23
             | 0x28..=0x2b
             | 0x30..=0x33
@@ -177,7 +180,7 @@ fn supported(code: &[u8]) -> bool {
             | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
             [0xf6 | 0xf7, m @ 0..=0xbf, ..] => (m >> 3) & 7 == 0 || pair_mul_signed(code).is_some(),
             [0xff, ..] => inc_dec_memory(code),
-            [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
+            [0x80 | 0x81 | 0x83, 0..=0xbf, ..] => true,
             _ => false,
         };
     }
@@ -198,6 +201,8 @@ fn supported(code: &[u8]) -> bool {
     match operands(code) {
         [0x00..=0x05
         | 0x08..=0x0d
+        | 0x10..=0x15
+        | 0x18..=0x1d
         | 0x20..=0x25
         | 0x28..=0x2d
         | 0x30..=0x35
@@ -218,7 +223,7 @@ fn supported(code: &[u8]) -> bool {
         | 0xe8
         | 0xe9
         | 0xeb, ..] => true,
-        [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
+        [0x80 | 0x81 | 0x83, _, ..] => true,
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => {
             matches!((m >> 3) & 7, 0 | 2 | 3) || pair_mul_signed(code).is_some()
@@ -441,6 +446,24 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 x.cc,
                 flags(B::Sub, get(x.lhs)?, get(x.rhs)?, x.size, arch)?,
             )),
+            Op::LoadCarry(_) => arch & CF,
+            Op::WriteFlags(x) => flags(x.op, get(x.lhs)?, get(x.rhs)?, x.size, arch)?,
+            // WriteFlags already stores the x86 borrow polarity on subtraction.
+            Op::ReadCarryOut(x) => get(x.flags)? & CF,
+            Op::StoreRflagsFromBits(x) => {
+                for (bit, source) in [
+                    (PF, x.pf),
+                    (AF, x.af),
+                    (ZF, Some(x.zf)),
+                    (SF, Some(x.sf)),
+                    (OF, Some(x.of)),
+                ] {
+                    if let Some(id) = source {
+                        arch = (arch & !bit) | ((get(id)? & 1) * bit);
+                    }
+                }
+                continue;
+            }
             Op::StoreCarry(x) => {
                 arch = (arch & !CF) | (get(x.value)? & CF);
                 continue;

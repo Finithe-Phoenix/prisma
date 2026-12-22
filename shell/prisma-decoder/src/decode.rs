@@ -116,45 +116,73 @@ pub fn decode_one_at(
             &prefixes,
             bytes,
             cursor,
+            opcode_guest_pc,
             operand_size(&prefixes, true),
             &mut stmts,
         )?,
-        tables::OneByteOpcode::AdcRmR8 => {
-            decode_adc_sbb_rm_r(false, &prefixes, bytes, cursor, OpSize::I8, &mut stmts)?
-        }
+        tables::OneByteOpcode::AdcRmR8 => decode_adc_sbb_rm_r(
+            false,
+            &prefixes,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            OpSize::I8,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::SbbRmR => decode_adc_sbb_rm_r(
             true,
             &prefixes,
             bytes,
             cursor,
+            opcode_guest_pc,
             operand_size(&prefixes, true),
             &mut stmts,
         )?,
-        tables::OneByteOpcode::SbbRmR8 => {
-            decode_adc_sbb_rm_r(true, &prefixes, bytes, cursor, OpSize::I8, &mut stmts)?
-        }
+        tables::OneByteOpcode::SbbRmR8 => decode_adc_sbb_rm_r(
+            true,
+            &prefixes,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            OpSize::I8,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::AdcRRm => decode_adc_sbb_r_rm(
             false,
             &prefixes,
             bytes,
             cursor,
+            opcode_guest_pc,
             operand_size(&prefixes, true),
             &mut stmts,
         )?,
-        tables::OneByteOpcode::AdcR8Rm => {
-            decode_adc_sbb_r_rm(false, &prefixes, bytes, cursor, OpSize::I8, &mut stmts)?
-        }
+        tables::OneByteOpcode::AdcR8Rm => decode_adc_sbb_r_rm(
+            false,
+            &prefixes,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            OpSize::I8,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::SbbRRm => decode_adc_sbb_r_rm(
             true,
             &prefixes,
             bytes,
             cursor,
+            opcode_guest_pc,
             operand_size(&prefixes, true),
             &mut stmts,
         )?,
-        tables::OneByteOpcode::SbbR8Rm => {
-            decode_adc_sbb_r_rm(true, &prefixes, bytes, cursor, OpSize::I8, &mut stmts)?
-        }
+        tables::OneByteOpcode::SbbR8Rm => decode_adc_sbb_r_rm(
+            true,
+            &prefixes,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            OpSize::I8,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::AddR8Rm => decode_binop_r_rm_with_size(
             BinOpKind::Add,
             &prefixes,
@@ -5506,6 +5534,7 @@ fn decode_adc_sbb_rm_r(
     prefixes: &PrefixSet,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     size: OpSize,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
@@ -5527,7 +5556,10 @@ fn decode_adc_sbb_rm_r(
         emit_adc_sbb(stmts, is_sbb, dst, src, dst_reg, size);
         Ok(2)
     } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(1 + len as u64);
+        let (addr_ref, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         let dst = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(dst),
@@ -5707,6 +5739,7 @@ fn decode_adc_sbb_r_rm(
     prefixes: &PrefixSet,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     size: OpSize,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
@@ -5727,7 +5760,10 @@ fn decode_adc_sbb_r_rm(
         ));
         (src, 1)
     } else {
-        let (addr_ref, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(1 + len as u64);
+        let (addr_ref, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         let src = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(src),
