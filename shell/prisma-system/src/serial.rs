@@ -24,6 +24,7 @@ pub(super) struct Serial {
     timeout: Option<u64>,
     timed_out: bool,
     irq_high: bool,
+    thre_pending: bool,
     pub(super) tx: Vec<u8>,
     pub(super) dropped: usize,
 }
@@ -32,12 +33,12 @@ impl Serial {
     fn cause(&self) -> u8 {
         if self.overrun && self.ier & 4 != 0 {
             6
-        } else if self.ier & 1 == 0 || self.rx.is_empty() {
-            1
-        } else if self.rx.len() >= usize::from(self.trigger.max(1)) {
+        } else if self.ier & 1 != 0 && self.rx.len() >= usize::from(self.trigger.max(1)) {
             4
-        } else if self.timed_out {
+        } else if self.ier & 1 != 0 && self.timed_out {
             12
+        } else if self.ier & 2 != 0 && self.thre_pending {
+            2
         } else {
             1
         }
@@ -86,6 +87,13 @@ impl Serial {
         }
     }
 
+    pub(super) fn input_room(&self) -> usize {
+        if self.mcr & 16 != 0 {
+            return 0;
+        }
+        (if self.fifo { 16 } else { 1 }) - self.rx.len()
+    }
+
     pub(super) fn receive(&mut self, byte: u8, now: u64, pics: &mut Pics) {
         if self.rx.len() == if self.fifo { 16 } else { 1 } {
             self.overrun = true;
@@ -128,7 +136,12 @@ impl Serial {
                 0 if self.mcr & 16 != 0 => self.receive(v, now, pics),
                 0 if self.tx.len() < CAP => self.tx.push(v),
                 0 => self.dropped = self.dropped.saturating_add(1),
-                1 => self.ier = v & 15,
+                1 => {
+                    if (self.ier ^ v) & 2 != 0 {
+                        self.thre_pending = v & 2 != 0;
+                    }
+                    self.ier = v & 15;
+                }
                 2 => {
                     let enabled = v & 1 != 0;
                     if self.fifo != enabled || v & 2 != 0 {
@@ -148,6 +161,13 @@ impl Serial {
                 7 => self.scratch = v,
                 _ => {}
             }
+            // The console drains synchronously. A write consumes the old
+            // THRE indication, then the empty transmitter can interrupt again.
+            if reg == 0 {
+                self.thre_pending = false;
+                self.signal(pics);
+                self.thre_pending = true;
+            }
             self.signal(pics);
             return Ok(0);
         }
@@ -158,7 +178,13 @@ impl Serial {
                 byte
             }
             1 => self.ier,
-            2 => self.cause() | if self.fifo { 0xc0 } else { 0 },
+            2 => {
+                let cause = self.cause();
+                if cause == 2 {
+                    self.thre_pending = false;
+                }
+                cause | if self.fifo { 0xc0 } else { 0 }
+            }
             3 => self.lcr,
             4 => self.mcr,
             5 => {
@@ -181,6 +207,63 @@ impl Serial {
 mod tests {
     use super::*;
     use crate::{events::Machine, io::Width};
+
+    #[test]
+    fn tx_empty_rearms_on_write_but_not_on_poll_or_divisor_change() {
+        let mut s = Serial::default();
+        let mut pics = Pics::default();
+        for (port, value) in [
+            (0x20, 0x11),
+            (0x21, 0x30),
+            (0x21, 4),
+            (0x21, 1),
+            (0x21, 0xef),
+        ] {
+            pics.byte(port, Some(value)).unwrap();
+        }
+        s.access(BASE + 2, Some(1), 0, &mut pics).unwrap();
+        s.access(BASE + 1, Some(2), 0, &mut pics).unwrap();
+        assert_eq!(pics.acknowledge(), None);
+        s.access(BASE + 4, Some(8), 0, &mut pics).unwrap();
+        for i in 0..3 {
+            assert_eq!(pics.acknowledge(), Some(0x34));
+            assert_eq!(s.access(BASE + 5, None, 0, &mut pics), Ok(0x60));
+            assert_eq!(s.access(BASE + 2, None, 0, &mut pics), Ok(0xc2));
+            assert_eq!(s.access(BASE + 2, None, 0, &mut pics), Ok(0xc1));
+            pics.byte(0x20, Some(0x64)).unwrap();
+            assert_eq!(pics.acknowledge(), None);
+            for (reg, v) in [(1, 2), (3, 0x83), (0, 1), (1, 0), (3, 3)] {
+                s.access(BASE + reg, Some(v), 0, &mut pics).unwrap();
+            }
+            assert_eq!(pics.acknowledge(), None);
+            if i < 2 {
+                for v in 0..16 {
+                    s.access(BASE, Some(v), 0, &mut pics).unwrap();
+                }
+            }
+        }
+        assert_eq!(s.tx.len(), 32);
+        assert_eq!(s.dropped, 0);
+    }
+
+    #[test]
+    fn iir_only_clears_thre_when_it_is_the_reported_cause() {
+        let mut s = Serial::default();
+        for (reg, v) in [(1, 7), (4, 16), (0, b'x'), (0, b'y')] {
+            s.byte(BASE + reg, Some(v)).unwrap();
+        }
+        assert_eq!(s.byte(BASE + 2, None), Ok(6));
+        assert_eq!(s.byte(BASE + 5, None), Ok(0x63));
+        assert_eq!(s.byte(BASE + 2, None), Ok(4));
+        assert_eq!(s.byte(BASE, None), Ok(b'x'));
+        assert_eq!(s.byte(BASE + 2, None), Ok(2));
+        assert_eq!(s.byte(BASE + 2, None), Ok(1));
+        s.byte(BASE + 1, Some(5)).unwrap();
+        assert_eq!(s.byte(BASE + 2, None), Ok(1));
+        s.byte(BASE + 1, Some(7)).unwrap();
+        assert_eq!(s.byte(BASE + 2, None), Ok(2));
+        assert!(s.tx.is_empty());
+    }
 
     #[test]
     fn linux_ier_probe_finds_only_com1_and_cannot_change_it_via_absent_uarts() {

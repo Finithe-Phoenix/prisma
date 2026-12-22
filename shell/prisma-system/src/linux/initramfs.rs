@@ -5,14 +5,15 @@ use std::io::Write;
 pub(super) const BUSYBOX_SIZE: usize = 2_193_272;
 const BUSYBOX_HASH: &str = "b3c1009e1b5c927e537487c80639cdf404f69e3eb49371d9be5d841672be3ff9";
 const INIT: &[u8] = br#"#!/bin/sh
-export PATH=/bin
-/bin/busybox mount -t devtmpfs devtmpfs /dev
-/bin/busybox mount -t proc proc /proc
-/bin/busybox mount -t sysfs sysfs /sys
-/bin/busybox uname -a
+export PATH=/bin PS1='prisma # '
+echo "PID=$$"
+busybox mount -t devtmpfs devtmpfs /dev
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sysfs /sys
+busybox uname -a
 while true; do
-    /bin/busybox setsid /bin/busybox cttyhack /bin/sh -i
-    /bin/busybox sleep 1
+    busybox setsid /bin/busybox cttyhack /bin/sh -i
+    busybox sleep 1
 done
 "#;
 
@@ -165,6 +166,11 @@ mod tests {
         );
         assert!(start >= 0x4e4a000 && start + size as u64 <= RAM as u64);
         let data = m.ram.region(start, size).unwrap();
+        // Bind the register-path checkpoints to the exact diagnostic script and ELF.
+        assert_eq!(
+            to_hex(sha256(data)),
+            "6c1ba3538bb335e296c1517579490c76d9deed1e4a979e93ec456b20e203391d"
+        );
         let mut at = 0;
         let mut entries = std::collections::BTreeMap::new();
         loop {
@@ -227,15 +233,32 @@ mod tests {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
         }
-        if limit >= 3_188_375_533 {
+        if limit >= 3_188_375_534 {
             assert_eq!(
                 r.context.first_user,
-                Some((3_188_375_533, 0x40b300, 0x40b304))
+                Some((3_188_375_534, 0x40b300, 0x40b304))
             );
-            assert!(r.steps >= limit.min(3_188_615_859), "{r:?}");
+            assert!(r.steps >= limit.min(3_188_665_036), "{r:?}");
         }
-        if limit >= 3_188_359_916 {
-            assert!(r.steps >= 3_188_359_916, "{r:?}");
+        if limit >= super::super::EXTENDED {
+            assert!(r.serial.lines().any(|s| s == "PID=1"), "{r:?}");
+            assert_eq!(r.context.serial_irqs, 25);
+            assert!(r.serial.contains("7.2.11+parrot7.1-amd64 #1 SMP"));
+            assert!(r.serial.contains("x86_64 GNU/Linux"));
+            assert!(r.serial.contains("built-in shell (ash)"));
+            assert!(super::super::has_shell_prompt(r.serial.as_bytes()));
+            assert_eq!(
+                (r.steps, r.pc, r.path, r.reason),
+                (
+                    super::super::EXTENDED,
+                    0xffff_ffff_8100_1935,
+                    0x4647_dd41_eda2_30d9,
+                    Error::Limit
+                )
+            );
+        }
+        if limit >= 3_188_359_917 {
+            assert!(r.steps >= 3_188_359_917, "{r:?}");
             assert!(r.serial.contains("Run /init as init process"));
         }
         if limit >= 1_975_661_727 {
@@ -460,6 +483,71 @@ fn verified_lab_image_busybox_memset() {
             );
         }
     }
+}
+
+#[test]
+fn verified_lab_image_busybox_save_context() {
+    use prisma_runtime::executor::gpr::{RBP, RBX, RDI, RSI};
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let mut m = busybox_before_syscall(&std::fs::read(binary).unwrap());
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    let base = 0x710000;
+    m.frame.gpr[RDI] = base;
+    m.frame.gpr[RSI] = 0;
+    m.frame.gpr[RBX] = 0x12345678;
+    m.frame.gpr[RBP] = 0xaaaa;
+    m.frame.fs_base = 0x720000;
+    m.ram.write(base, &[0x55; 96]).unwrap();
+    // Entry with save-mask disabled returns without issuing a syscall.
+    assert_eq!(invoke_guest(&mut m, &mut t, 0x414250), 0);
+    assert_eq!(m.ram.word(base), Ok(0x12345678));
+    assert_eq!(m.ram.word(base + 8), Ok(0xaaaau64.rotate_left(17)));
+    assert_eq!(m.ram.read::<4>(base + 64), Ok([0; 4]));
+    assert_eq!(m.ram.word(base + 88), Ok(0));
+}
+
+#[test]
+fn verified_lab_image_busybox_packed_mask() {
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let mut m = busybox_before_syscall(&std::fs::read(binary).unwrap());
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    m.rip = 0x4edd5c;
+    m.frame.set_xmm(0, [0x81; 16]);
+    // PCMPEQD xmm0,xmm0 followed by MOVAPS [RIP+disp32],xmm0.
+    m.ram.write(0x613c9f, &[0x11; 18]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.xmm(0), Some([255; 16]));
+    assert_eq!(m.rip, 0x4edd60);
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, 0x4edd67);
+    let mut expected = [0x11; 18];
+    expected[1..17].fill(255);
+    assert_eq!(m.ram.read::<18>(0x613c9f), Ok(expected));
+
+    // A second basic block in the callee mixes two qwords and writes
+    // the modular sum to an unaligned pointer. Supply entry registers.
+    m.rip = 0x4ed916;
+    m.frame.gpr[0] = 0x710000;
+    m.frame.gpr[2] = 0x720003;
+    m.frame.gpr[6] = 7;
+    m.frame.set_xmm(1, 3u128.to_le_bytes());
+    for (i, word) in [u64::MAX, 0xaa, 0xbb, 0x1234].into_iter().enumerate() {
+        m.ram
+            .write(0x710010 + i as u64 * 8, &word.to_le_bytes())
+            .unwrap();
+    }
+    for _ in 0..7 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.rip, 0x4ed935);
+    assert_eq!(m.ram.word(0x720003), Ok(2));
+    assert_eq!(m.ram.word(0x72000b), Ok(0x123b));
 }
 
 #[test]

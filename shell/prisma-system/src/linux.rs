@@ -139,6 +139,7 @@ struct StopContext {
     first_user: Option<(usize, u64, u64)>,
     first_syscall: Option<(usize, u64, u64)>,
     first_sysret: Option<(usize, u64, u64)>,
+    serial_irqs: usize,
     irq_count: usize,
     first_irq: Option<(u8, usize, u64, u64)>,
     breakpoint: Option<(usize, u64, u64)>,
@@ -162,10 +163,17 @@ impl StopContext {
             || "retorno pendiente".to_owned(),
             |n| format!("IRETQ verificado en {n}"),
         );
-        format!(
+        let mut summary = format!(
             "IRQ de reloj {} · vector {vector:#x} · primera en {step} · RIP {pc:#x} · {resume}\n",
             self.irq_count
-        )
+        );
+        if self.serial_irqs != 0 {
+            summary.push_str(&format!(
+                "IRQ4 de COM1 {} · vector 0x34\n",
+                self.serial_irqs
+            ));
+        }
+        summary
     }
 
     fn halt_summary(&self) -> String {
@@ -369,13 +377,36 @@ fn trace(
     limit: usize,
     mut progress: impl FnMut(usize, u64, usize, usize) -> Result<bool>,
 ) -> Report {
-    trace_console(m, limit, |n, pc, jit, size, _| progress(n, pc, jit, size))
+    trace_console(m, limit, |n, pc, jit, size, _, _| {
+        progress(n, pc, jit, size).map(|ok| ok.then_some(0))
+    })
+}
+
+#[inline]
+fn poll_interval(limit: usize, user_started: bool) -> usize {
+    // Only the console exceeds the fixed diagnostic budget. No change to
+    // the deterministic stop points of the two probes.
+    if user_started && limit > u32::MAX as usize {
+        SHORT_RUN / 16
+    } else {
+        SHORT_RUN
+    }
+}
+
+#[test]
+fn faster_uart_polling_only_after_userspace_in_the_interactive_profile() {
+    assert_eq!(poll_interval(EXTENDED, true), SHORT_RUN);
+    assert_eq!(poll_interval(LIMIT, true), SHORT_RUN);
+    if let Some(limit) = boot_budget(true, true, true) {
+        assert_eq!(poll_interval(limit, false), SHORT_RUN);
+        assert_eq!(poll_interval(limit, true), 65_536);
+    }
 }
 
 fn trace_console(
     mut m: Machine,
     limit: usize,
-    mut progress: impl FnMut(usize, u64, usize, usize, &[u8]) -> Result<bool>,
+    mut progress: impl FnMut(usize, u64, usize, usize, &[u8], &mut [u8]) -> Result<Option<usize>>,
 ) -> Report {
     // The initrd changes the memory map and control flow. The reference
     // addresses below belong to a cold boot with no ramdisk.
@@ -391,14 +422,30 @@ fn trace_console(
     let mut moved = None;
     let mut jit = 0;
     let mut serial_len = 0;
+    let mut poll_mask = SHORT_RUN - 1;
     let reason = loop {
         if steps >= limit {
             break Error::Limit;
         }
-        if steps & (SHORT_RUN - 1) == 0 {
-            match progress(steps, m.rip, jit, output_check.size, &m.serial.tx) {
-                Ok(true) => {}
-                Ok(false) => break Error::Cancelled,
+        if steps & poll_mask == 0 {
+            poll_mask = poll_interval(limit, context.first_user.is_some()) - 1;
+            let mut buf = [0u8; 16];
+            let room = m.serial.input_room();
+            match progress(
+                steps,
+                m.rip,
+                jit,
+                output_check.size,
+                &m.serial.tx,
+                &mut buf[..room],
+            ) {
+                Ok(Some(n)) if n <= room => {
+                    for byte in &buf[..n] {
+                        m.serial.receive(*byte, m.cycles, &mut m.pics);
+                    }
+                }
+                Ok(Some(_)) => break Error::Execution,
+                Ok(None) => break Error::Cancelled,
                 Err(e) => break e,
             }
         }
@@ -407,7 +454,12 @@ fn trace_console(
         let from_user = m.control.cpl == 3;
         match m.step(&mut t) {
             Ok(Step::Exception(Event::Interrupt(vector))) => {
-                context.irq_count += 1;
+                // Linux remaps the primary PIC to 0x30 before enabling ttyS0.
+                if vector == 0x34 {
+                    context.serial_irqs += 1;
+                } else {
+                    context.irq_count += 1;
+                }
                 context.first_irq.get_or_insert((vector, steps + 1, pc, sp));
             }
             Ok(Step::Exception(Event::Breakpoint)) => {
@@ -578,7 +630,7 @@ fn trace_console(
             let (probe, hash) = if bare_reference {
                 (1_521_016_586, 0x63b6_0c09_3e0d_4789)
             } else {
-                (1_529_327_288, 0x0dfe_823c_faf8_ef23)
+                (1_529_327_288, 0x8675_5f87_83be_e6ea)
             };
             if steps == probe {
                 assert_eq!((m.rip, path), (0xffff_ffff_81cf_973c, hash));
@@ -594,7 +646,7 @@ fn trace_console(
             let (probe, hash) = if bare_reference {
                 (1_524_499_164, 0x79ca_5d35_317e_6090)
             } else {
-                (1_532_096_302, 0x571e_4855_8607_7957)
+                (1_532_096_302, 0xbc8a_6c2b_eb96_621e)
             };
             if steps == probe {
                 assert_eq!((m.rip, path), (0xffff_ffff_81df_9e6e, hash));
@@ -610,7 +662,7 @@ fn trace_console(
             let (jump, hash) = if bare_reference {
                 (1_968_244_145, 0x1050_2010_15dc_6991)
             } else {
-                (1_975_661_726, 0xeac6_5dae_cb01_72fb)
+                (1_975_661_726, 0xbd5f_0c11_0ab5_6d97)
             };
             if steps == jump {
                 assert_eq!((m.rip, path), (0xffff_ffff_8199_5326, hash));
@@ -622,115 +674,138 @@ fn trace_console(
         #[cfg(test)]
         if m.interpret_only && !bare_reference && m.profile == super::mmu::Profile::Current {
             match steps {
-                3_188_359_915 => {
+                3_188_359_916 => {
                     assert_eq!(
                         (m.rip, path),
-                        (0xffff_ffff_8100_1892, 0xfca2_0f7c_ffaf_7c38)
+                        (0xffff_ffff_8100_1892, 0x644a_9399_219f_34e9)
                     );
                     // Linux replaced the seven NOPs in the original ELF.
                     assert_eq!(m.fetch::<4>(m.rip), Ok([15, 0, 0x2d, 0xa7]));
                     assert_eq!(m.control.cpl, 0);
                     assert!(context.first_user.is_none());
+                    assert_eq!(context.serial_irqs, 1);
                 }
-                3_188_359_916 => {
+                3_188_359_917 => {
                     assert_eq!(m.rip, 0xffff_ffff_8100_1899);
                     assert_ne!(m.frame.rflags & 0x40, 0);
                 }
-                3_188_375_533 => {
+                3_188_375_534 => {
                     assert_eq!(context.first_user, Some((steps, 0x40b300, 0x40b304)));
                     assert_eq!(m.control.cpl, 3);
                 }
-                3_188_409_009 => {
+                3_188_412_550 => {
                     assert_eq!(
                         (m.rip, path, m.control.cpl),
-                        (0x4a2fd1, 0x54e5_36fe_4100_969e, 3)
+                        (0x4a2fd1, 0x82f6_8dc9_1d67_bcdb, 3)
                     );
                     assert_eq!(m.fetch::<3>(m.rip), Ok([0x3e, 0xff, 0xe0]));
                 }
-                3_188_409_010 => {
+                3_188_412_551 => {
                     assert_eq!(m.rip, m.frame.gpr[0]);
                     assert_eq!(m.control.cpl, 3);
                 }
-                3_188_437_845 => {
+                3_188_441_379 => {
                     assert_eq!(
                         context.first_syscall,
                         Some((steps, 0x40d31e, 0xffff_ffff_8100_0080))
                     );
                     assert_eq!(m.control.cpl, 0);
                 }
-                3_188_437_855 => {
+                3_188_441_389 => {
                     assert_eq!(
                         (m.rip, path),
-                        (0xffff_ffff_8100_00ad, 0xffdd_7f6d_2bea_2cdb)
+                        (0xffff_ffff_8100_00ad, 0x7168_b43d_5437_da26)
                     );
                     assert_eq!(
                         m.fetch::<7>(m.rip),
                         Ok([0x65, 0xff, 0x35, 0x60, 0xdf, 0xf1, 2])
                     );
                 }
-                3_188_437_856 => {
+                3_188_441_390 => {
                     assert_eq!(m.rip, 0xffff_ffff_8100_00b4);
                     assert_eq!(m.frame.gpr[prisma_runtime::executor::gpr::RSP], sp - 8);
                 }
-                3_188_438_132 => {
+                3_188_441_666 => {
                     assert_eq!(
                         context.first_sysret,
                         Some((steps, 0xffff_ffff_8100_01c8, 0x40d320))
                     );
                     assert_eq!(m.control.cpl, 3);
                 }
-                3_188_514_194 => {
+                3_188_517_712 => {
                     assert_eq!(
                         (m.rip, path, m.control.cpl),
-                        (0x401284, 0xcfdc_0b4a_6b56_7337, 3)
+                        (0x401284, 0x731e_7980_94a2_eb94, 3)
                     );
                     assert_eq!(
                         m.fetch::<7>(m.rip),
                         Ok([0xf2, 0xff, 0x25, 0x6d, 0x2c, 0x21, 0])
                     );
                 }
-                3_188_514_195 => {
+                3_188_517_713 => {
                     let target = u64::from_le_bytes(m.load(0x613ef8, 3).unwrap());
                     assert_eq!(m.rip, target);
                 }
-                3_188_591_976 => {
+                3_188_595_502 => {
                     assert_eq!(
                         (m.rip, path, m.control.cpl),
-                        (0x45437e, 0xfab0_99b1_c68c_2e82, 3)
+                        (0x45437e, 0x7c93_e615_6b54_e7d8, 3)
                     );
                     assert_eq!(
                         m.fetch::<8>(m.rip),
                         Ok([0x66, 15, 0x74, 0xe0, 0x66, 15, 0xd7, 0xd4])
                     );
                 }
-                3_188_591_978 => {
+                3_188_595_504 => {
                     assert_eq!((m.rip, m.control.cpl), (0x454386, 3));
                 }
-                3_188_607_464 => {
+                3_188_610_982 => {
                     assert_eq!(
                         (m.rip, path, m.control.cpl),
-                        (0x403653, 0xbb0a_59f0_454a_d925, 3)
+                        (0x403653, 0xeee5_228f_fa0b_e9a4, 3)
                     );
                     assert_eq!(m.fetch::<5>(m.rip), Ok([0x66, 15, 0x70, 0xc0, 0]));
                 }
-                3_188_607_465 => {
+                3_188_610_983 => {
                     assert_eq!((m.rip, m.control.cpl), (0x403658, 3));
                     let byte = m.frame.gpr[prisma_runtime::executor::gpr::RSI] as u8;
                     assert_eq!(m.frame.xmm(0), Some([byte; 16]));
                 }
-                3_188_615_855 => {
+                3_188_619_373 => {
                     assert_eq!(
                         (m.rip, path, m.control.cpl),
-                        (0x43037a, 0xa1c2_b8f8_7440_a6f1, 3)
+                        (0x43037a, 0x94ac_6d0c_76ca_efc1, 3)
                     );
                     assert_eq!(m.fetch::<4>(m.rip), Ok([0x66, 15, 0x12, 15]));
                 }
-                3_188_615_859 => {
+                3_188_619_377 => {
                     assert_eq!((m.rip, m.control.cpl), (0x43038c, 3));
                     for (lane, reg) in [(1, prisma_runtime::executor::gpr::RDI), (2, RSI)] {
                         let expected = m.load::<16>(m.frame.gpr[reg], 3).unwrap();
                         assert_eq!(m.frame.xmm(lane), Some(expected));
                     }
+                }
+                3_188_632_548 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x4edd5c, 0xfed8_81cf_d136_1540, 3)
+                    );
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([0x66, 15, 0x76, 0xc0]));
+                }
+                3_188_632_550 => {
+                    assert_eq!((m.rip, m.control.cpl), (0x4edd67, 3));
+                    assert_eq!(m.load::<16>(0x613ca0, 3), Ok([0xff; 16]));
+                }
+                3_188_665_034 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x4142a9, 0x4363_1c3a_8f15_0b73, 3)
+                    );
+                    assert_eq!(m.fetch::<5>(m.rip), Ok([0xf3, 0x48, 15, 0x1e, 0xc8]));
+                }
+                3_188_665_036 => {
+                    assert_eq!((m.rip, m.control.cpl), (0x4142b2, 3));
+                    assert_eq!(m.frame.gpr[0], 0);
                 }
                 _ => {}
             }
@@ -1016,14 +1091,14 @@ fn trace_console(
 }
 
 pub fn diagnostic(image: &[u8]) -> String {
-    run(image, None, LIMIT, |_, _, _, _, _| Ok(true))
+    run(image, None, LIMIT, |_, _, _, _, _, _| Ok(Some(0)))
 }
 
 fn run(
     image: &[u8],
     busybox: Option<&[u8]>,
     limit: usize,
-    progress: impl FnMut(usize, u64, usize, usize, &[u8]) -> Result<bool>,
+    progress: impl FnMut(usize, u64, usize, usize, &[u8], &mut [u8]) -> Result<Option<usize>>,
 ) -> String {
     let mut m = match load(image) {
         Ok(m) => m,
@@ -1146,6 +1221,11 @@ mod tests {
         assert!(context.irq_summary().contains("pendiente"));
         context.resumed = Some(82);
         assert!(context.irq_summary().contains("IRETQ verificado en 82"));
+        context.serial_irqs = 9;
+        assert!(context
+            .irq_summary()
+            .contains("IRQ4 de COM1 9 · vector 0x34"));
+        assert!(context.irq_summary().contains("IRQ de reloj 0 "));
     }
 
     #[test]
@@ -1324,12 +1404,13 @@ mod tests {
             assert!(r.serial.contains("Poking KASLR using i8254"));
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
-        if profile == Profile::Current && limit >= 2_002_978_912 {
+        if profile == Profile::Current && limit >= 2_002_978_913 {
             // No disk and no initrd: only this specific VFS failure is expected.
             assert_eq!(r.reason, Error::GuestPanic, "{r:?}");
+            assert_eq!(r.context.serial_irqs, 1);
             assert_eq!(
                 (r.steps, r.pc, r.path),
-                (2_002_978_912, 0xffff_ffff_81cf_96ef, 0x4691_1bb2_0dc5_55e9)
+                (2_002_978_913, 0xffff_ffff_81cf_96ef, 0xe3ff_6dca_512c_eef7)
             );
             assert!(r.serial.trim_end().ends_with(
                 "Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)"
@@ -1525,23 +1606,128 @@ mod tests {
         assert!(check.digest.is_empty());
     }
 }
+#[cfg(any(target_os = "android", test))]
+fn has_shell_prompt(tx: &[u8]) -> bool {
+    // Another kernel message can arrive between the prompt and the next poll.
+    let mut lines = tx.split(|b| *b == b'\n');
+    lines.any(|line| line.strip_suffix(b"\r").unwrap_or(line) == b"PID=1")
+        && lines.any(|line| line.starts_with(b"prisma # "))
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn boot_budget(extended: bool, init: bool, console: bool) -> Option<usize> {
+    match (extended, init, console) {
+        (false, false, false) => Some(LIMIT),
+        (true, _, false) => Some(EXTENDED),
+        (true, true, true) => EXTENDED.checked_mul(4),
+        _ => None,
+    }
+}
+
+#[test]
+fn interactive_budget_requires_the_verified_initramfs_profile() {
+    assert_eq!(boot_budget(false, false, false), Some(LIMIT));
+    for init in [false, true] {
+        assert_eq!(boot_budget(true, init, false), Some(EXTENDED));
+        assert_eq!(boot_budget(false, init, true), None);
+    }
+    assert_eq!(boot_budget(false, true, false), None);
+    assert_eq!(boot_budget(true, false, true), None);
+    assert_eq!(
+        boot_budget(true, true, true),
+        usize::try_from(17_179_869_180u64).ok()
+    );
+}
+
+#[test]
+fn console_waits_for_init_output_and_shell_prompt() {
+    assert!(!has_shell_prompt(b"Run /init as init process\r\nprisma # "));
+    assert!(!has_shell_prompt(b"PID=10\r\nprisma # "));
+    assert!(!has_shell_prompt(b"prisma # \r\nPID=1\r\n"));
+    assert!(!has_shell_prompt(b"PID=1\nPS1=prisma # "));
+    assert!(has_shell_prompt(b"PID=1\nprisma # [ 64] random\r\n"));
+    assert!(!has_shell_prompt(b"PID=1\r\nprisma #"));
+    assert!(has_shell_prompt(b"boot\r\nPID=1\r\nLinux\r\nprisma # "));
+}
+
+#[test]
+fn console_feeds_only_available_uart_space_and_guest_echoes_via_ports() {
+    use prisma_runtime::executor::gpr::RDX;
+    let machine = || {
+        let mut m = Machine::new(2 << 20);
+        for (addr, pte) in [(0, 0x1007u64), (0x1000, 0x6007), (0x6000, 0x87)] {
+            m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+        }
+        m.rip = 0x2000;
+        m.frame.gpr[RDX] = 0x3f8;
+        m.ram.write(m.rip, &[0xec, 0xee].repeat(16)).unwrap();
+        m
+    };
+    for fifo in [false, true] {
+        let mut m = machine();
+        m.serial
+            .access(0x3fa, Some(u8::from(fifo)), 0, &mut m.pics)
+            .unwrap();
+        m.serial.receive(b'x', 0, &mut m.pics);
+        let n = if fifo { 16 } else { 1 };
+        let r = trace_console(m, n * 2, |_, _, _, _, tx, buf| {
+            assert!(tx.is_empty());
+            assert_eq!(buf.len(), n - 1);
+            buf.copy_from_slice(&b"123456789abcdef"[..n - 1]);
+            Ok(Some(n - 1))
+        });
+        assert_eq!((r.reason, r.steps), (Error::Limit, n * 2));
+        assert_eq!(r.serial, &"x123456789abcdef"[..n]);
+    }
+    let r = trace_console(machine(), 2, |_, _, _, _, _, buf| Ok(Some(buf.len() + 1)));
+    assert_eq!((r.reason, r.steps), (Error::Execution, 0));
+    let mut m = machine();
+    m.serial.access(0x3fc, Some(16), 0, &mut m.pics).unwrap();
+    let r = trace_console(m, 2, |_, _, _, _, _, buf| {
+        assert!(buf.is_empty());
+        Ok(None)
+    });
+    assert_eq!((r.reason, r.steps), (Error::Cancelled, 0));
+}
+
+// This is a text view. Never interpret a guest control sequence as an Android action.
+#[cfg(any(target_os = "android", test))]
+fn display_chars(raw: &[u8]) -> Vec<char> {
+    let text = String::from_utf8_lossy(raw);
+    let mut chars = text.chars().peekable();
+    let mut visible = Vec::new();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.next_if_eq(&'[').is_some() {
+            // Skip CSI parameters, intermediates and the final byte, including
+            // ash's cursor position query. A partial request may end the sample.
+            while chars.next_if(|c| (' '..='?').contains(c)).is_some() {}
+            chars.next_if(|c| ('@'..='~').contains(c));
+        } else if !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+            visible.push(c);
+        }
+    }
+    visible
+}
+
 // A bounded plain-text view. The diagnostic report retains the original COM1 bytes.
 #[cfg(any(target_os = "android", test))]
-fn serial_preview(tx: &[u8]) -> String {
+fn serial_preview(tx: &[u8], interactive: bool) -> String {
+    let count = if interactive { 8 } else { 4 };
     let tail = &tx[tx.len().saturating_sub(1024)..];
-    let mut lines = Vec::with_capacity(4);
-    for raw in tail.rsplit(|&b| b == b'\n') {
-        let line: String = String::from_utf8_lossy(raw)
-            .chars()
-            .filter(|c| {
-                !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-            })
-            .take(92)
-            .collect();
-        if !line.trim().is_empty() {
-            lines.push(line);
-            if lines.len() == 4 {
-                break;
+    let mut lines = Vec::with_capacity(count);
+    'rows: for raw in tail.rsplit(|&b| b == b'\n') {
+        let mut chars = display_chars(raw);
+        if chars.iter().all(|c| c.is_whitespace()) {
+            continue;
+        }
+        if !interactive {
+            chars.truncate(92);
+        }
+        let width = if interactive { 68 } else { 92 };
+        for chunk in chars.chunks(width).rev() {
+            lines.push(chunk.iter().collect::<String>());
+            if lines.len() == count {
+                break 'rows;
             }
         }
     }
@@ -1549,21 +1735,47 @@ fn serial_preview(tx: &[u8]) -> String {
     lines.join("\n")
 }
 
+#[test]
+fn serial_text_keeps_recent_answers_and_suppresses_cursor_queries() {
+    let tx = b"prisma # \x1b[6nuname -m\r\n\x1b[32mx86_64\x1b[0m\r\nprisma # \x1b[6";
+    assert_eq!(
+        serial_preview(tx, true),
+        "prisma # uname -m\nx86_64\nprisma # "
+    );
+    let line = format!(
+        "{}\n{}\nprisma # \x1b[6n",
+        "abc".repeat(300),
+        "á".repeat(69)
+    );
+    let preview = serial_preview(line.as_bytes(), true);
+    assert_eq!(preview.lines().count(), 8);
+    assert!(preview.ends_with(&format!("{}\ná\nprisma # ", "á".repeat(68))));
+    assert!(preview.lines().all(|line| line.chars().count() <= 68));
+    assert_eq!(
+        serial_preview(b"a\x1b[?25hb\x1b[1;31mc\x1b[0m", true),
+        "abc"
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn live_com1_preview_is_bounded_and_does_not_consume_the_report() {
+    assert_eq!(
+        serial_preview(b"0\n1\n2\n3\n4\n5\n6\n7\nprisma # ", true),
+        "1\n2\n3\n4\n5\n6\n7\nprisma # "
+    );
     let bytes = b"old\n1\r\n2\n\n3\r\n4\x1b\x00";
-    assert_eq!(serial_preview(bytes), "1\n2\n3\n4");
-    assert_eq!(serial_preview(&[b'X'; 4096]), "X".repeat(92));
-    assert_eq!(serial_preview(b"\r\n"), "");
-    assert_eq!(serial_preview(b"\xffX"), "\u{fffd}X");
+    assert_eq!(serial_preview(bytes, false), "1\n2\n3\n4");
+    assert_eq!(serial_preview(&[b'X'; 4096], false), "X".repeat(92));
+    assert_eq!(serial_preview(b"\r\n", false), "");
+    assert_eq!(serial_preview(b"\xffX", false), "\u{fffd}X");
     let mut m = Machine::new(4096);
     m.serial.tx.extend_from_slice(bytes);
     let mut called = false;
-    let r = trace_console(m, 1, |_, _, _, _, tx| {
+    let r = trace_console(m, 1, |_, _, _, _, tx, _| {
         assert_eq!(tx, bytes);
         called = true;
-        Ok(false)
+        Ok(None)
     });
     assert!(called);
     assert_eq!(r.reason, Error::Cancelled);
@@ -1579,6 +1791,7 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
     image: jni::objects::JByteArray<'_>,
     extended: jni::sys::jboolean,
     busybox: jni::objects::JByteArray<'_>,
+    console: jni::sys::jboolean,
 ) -> jni::sys::jstring {
     use jni::objects::JValue;
     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1588,13 +1801,13 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
         let Ok(bytes) = env.convert_byte_array(&image) else {
             return "Fallo al leer el kernel".into();
         };
-        let limit = if extended == 0 { LIMIT } else { EXTENDED };
+        let Some(limit) = boot_budget(extended != 0, !busybox.is_null(), console != 0) else {
+            return "Perfil de arranque no disponible".into();
+        };
         let binary = if busybox.is_null() {
             None
         } else {
-            if extended == 0
-                || env.get_array_length(&busybox).ok() != Some(initramfs::BUSYBOX_SIZE as i32)
-            {
+            if env.get_array_length(&busybox).ok() != Some(initramfs::BUSYBOX_SIZE as i32) {
                 return "Initramfs rechazado · tamaño o perfil".into();
             }
             let Ok(binary) = env.convert_byte_array(&busybox) else {
@@ -1603,15 +1816,19 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
             Some(binary)
         };
         let mut last_len = 0;
+        let mut input_enabled = false;
         run(
             &bytes,
             binary.as_deref(),
             limit,
-            |steps, pc, jit, size, tx| {
+            |steps, pc, jit, size, tx, buf| {
+                if console != 0 && !input_enabled && tx.len() != last_len {
+                    input_enabled = has_shell_prompt(tx);
+                }
                 let preview = if extended != 0 && tx.len() != last_len {
                     last_len = tx.len();
                     let text = env
-                        .new_string(serial_preview(tx))
+                        .new_string(serial_preview(tx, input_enabled))
                         .map_err(|_| Error::Execution)?;
                     jni::objects::JObject::from(text)
                 } else {
@@ -1624,10 +1841,29 @@ pub extern "system" fn Java_dev_prismaemu_linux_KernelProbe_run(
                     JValue::Long(jit as i64),
                     JValue::Long(size as i64),
                     JValue::Object(&preview),
+                    JValue::Int(if input_enabled { buf.len() as i32 } else { -1 }),
                 ];
-                env.call_method(&host, "progress", "(JJJJLjava/lang/String;)Z", &args)
-                    .and_then(|v| v.z())
-                    .map_err(|_| Error::Execution)
+                let reply = env
+                    .call_method(&host, "progress", "(JJJJLjava/lang/String;I)[B", &args)
+                    .and_then(|v| v.l())
+                    .map_err(|_| Error::Execution)?;
+                if reply.is_null() {
+                    return Ok(None);
+                }
+                let array = env.auto_local(jni::objects::JByteArray::from(reply));
+                let n = env
+                    .get_array_length(&*array)
+                    .map_err(|_| Error::Execution)? as usize;
+                if n != 0 {
+                    if !input_enabled || n > buf.len() {
+                        return Err(Error::Execution);
+                    }
+                    let bytes = env
+                        .convert_byte_array(&array)
+                        .map_err(|_| Error::Execution)?;
+                    buf[..n].copy_from_slice(&bytes);
+                }
+                Ok(Some(n))
             },
         )
     }))

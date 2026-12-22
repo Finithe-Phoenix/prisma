@@ -1,4 +1,4 @@
-# Prisma Linux · ARM64
+# Prisma Linux · Referencia ARM64 y diagnóstico amd64
 
 > **Referencia ARM64 de laboratorio.** Conservar sus datos. Firefox ESR
 > se ejecuta en Linux. El experimento QEMU queda fuera del producto.
@@ -35,23 +35,46 @@ existe `no_backup/parrot-7.5-amd64.vmlinuz` en el almacenamiento
 privado del paquete. El APK no incluye el kernel. El cargador en Rust
 verifica el tamaño y la huella del vmlinuz de la ISO 7.5 aprobada antes
 de ejecutarlo. Se usa el protocolo directo de 64 bits y 96 MiB de RAM
-invitada. Se muestra la salida de COM1. El laboratorio sigue sin disco
-ni initramfs.
+invitada. El panel de la prueba extensa muestra las últimas líneas de
+COM1. El informe conserva la salida del puerto hasta el límite de 64 KiB
+e indica cuántos bytes se omitieron. Las pruebas usan una máquina virtual
+por ejecución y aún carecen de disco.
 
 1. Pulsar **Kernel amd64**. La prueba breve tiene un límite de 16 777 216
    instrucciones. El informe da el recorrido y el SHA-256 del primer MiB.
-2. Pulsar **Prueba extensa** en el resultado para reiniciar el ensayo desde
-   el comienzo con un límite superior. Se muestran las instrucciones
-   ejecutadas, el uso del JIT, RIP, el tiempo y la última muestra de
-   memoria. El tamaño de muestra es un punto de control, no un porcentaje.
-3. Mantener el panel visible. **Detener** solicita el cierre al motor.
+2. Para probar el inicio de procesos, elegir **Probar con initramfs**.
+   Esta opción aparece cuando existe `no_backup/busybox-amd64`. Rust
+   verifica la huella del ejecutable y construye un archivo CPIO en RAM
+   con BusyBox y el script `/init`. La prueba arranca desde cero.
+3. Para el control sin sistema de archivos raíz, elegir **Prueba extensa**.
+   En esta ruta se espera un pánico de VFS al intentar montar la raíz.
+   Ambos ensayos muestran el número de instrucciones, el uso del JIT,
+   RIP, el tiempo y el tamaño de la última muestra de RAM.
+4. Para usar la consola, pulsar **Iniciar consola amd64** al terminar
+   la prueba breve. Arranca de nuevo el kernel con el mismo initramfs.
+   Tras aparecer el campo, escribir `uname -m`, pulsar **Enviar** o
+   Enter y comprobar que se obtiene `x86_64`. Probar `cat /proc/version`
+   para consultar el kernel. El campo admite una orden de hasta 256
+   unidades UTF-16. Esta vista de texto aún no emula una terminal gráfica.
+5. Mantener el panel visible. **Detener** solicita el cierre al motor.
    El informe de cancelación aparece tras salir del bucle. **Cerrar**
    vuelve al panel de Linux. Si la actividad deja de estar visible se
    cancela el ensayo. La prueba no guarda estado del invitado.
-4. Comparar el informe con la [evidencia por versión](../../../docs/HANDOFF/CPU-SM-X910.md).
+6. Comparar el informe con la [evidencia por versión](../../../docs/HANDOFF/CPU-SM-X910.md).
    Solo la huella completa del intervalo permite validar sus bytes.
 
-## Instalación y uso
+El mensaje `Run /init as init process` procede del kernel. La comprobación
+de la shell requiere que el propio script imprima `PID=1` y que la shell
+interactiva escriba su indicador. El campo de entrada de COM1 permanece
+oculto hasta recibir ambos mensajes. La primera sesión verificada en
+0.78 devolvió resultados de cinco órdenes y continuó tras el límite de
+4 294 967 295 pasos del diagnóstico. La sesión admite hasta 17 179 869 180
+pasos y su almacenamiento es temporal. **Abrir Bash** de la pantalla
+principal pertenece al entorno ARM64. El invitado usa el kernel de
+Parrot 7.5 y BusyBox estático de Ubuntu. Aún falta montar el sistema
+de archivos de la ISO y disponer de un disco persistente.
+
+## Instalación y uso de la referencia ARM64
 
 Instalar la compilación firmada del paquete `dev.prismaemu.linux`. Al abrir
 **Prisma Linux** se extrae la base ARM64 de Parrot Core en el almacenamiento
