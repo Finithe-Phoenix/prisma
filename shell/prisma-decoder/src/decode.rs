@@ -502,7 +502,14 @@ pub fn decode_one_at(
             }
             decode_cond_jump_rel8(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
-        tables::OneByteOpcode::Xchg => decode_xchg(&prefixes, opcode, bytes, cursor, &mut stmts)?,
+        tables::OneByteOpcode::Xchg => decode_xchg(
+            &prefixes,
+            opcode,
+            bytes,
+            cursor,
+            opcode_guest_pc,
+            &mut stmts,
+        )?,
         tables::OneByteOpcode::Ret => decode_ret(&prefixes, bytes, cursor, &mut stmts)?,
         tables::OneByteOpcode::RetImm16 => decode_ret_imm16(&prefixes, bytes, cursor, &mut stmts)?,
         tables::OneByteOpcode::IretTrap => {
@@ -7158,6 +7165,7 @@ fn decode_xchg(
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let size = if opcode == 0x86 {
@@ -7199,7 +7207,10 @@ fn decode_xchg(
         ));
         Ok(2)
     } else {
-        let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(1 + len as u64);
+        let (addr, used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         let val_mem = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(val_mem),
@@ -11671,6 +11682,20 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn decode_xchg_rip_relative_counts_prefix_and_displacement() {
+        let bytes = [0, 0x48, 0x87, 0x05, 0xf9, 0xff, 0xff, 0xff];
+        let d = decode_one_at(&bytes, 1, 0xffff_ffff_83ae_0815).unwrap();
+        assert_eq!(d.bytes_consumed, 7);
+        assert!(d.stmts.iter().any(|s| matches!(
+            s.op,
+            Op::Constant(Constant {
+                value: 0xffff_ffff_83ae_0815,
+                ..
+            })
+        )));
     }
 
     #[test]

@@ -148,6 +148,7 @@ fn supported(code: &[u8]) -> bool {
         return inc_dec_memory(code)
             || alu_update_memory(code)
             || bit_update_memory(code)
+            || matches!(operands(code), [0x86 | 0x87, 0..=0xbf, ..])
             || matches!(operands(code), [15, 0xb0 | 0xb1, 0..=0xbf, ..]);
     }
     if matches!(code, [0x64 | 0x65, ..]) {
@@ -159,9 +160,7 @@ fn supported(code: &[u8]) -> bool {
             | 0x28..=0x2b
             | 0x30..=0x33
             | 0x38..=0x3b
-            | 0x84
-            | 0x85
-            | 0x88..=0x8b
+            | 0x84..=0x8b
             | 0xc6
             | 0xc7, 0..=0xbf, ..]
             | [15, 0xb6 | 0xb7 | 0xbe | 0xbf, 0..=0xbf, ..] => true,
@@ -196,9 +195,7 @@ fn supported(code: &[u8]) -> bool {
         | 0x63
         | 0x68..=0x6b
         | 0x70..=0x7f
-        | 0x84
-        | 0x85
-        | 0x88..=0x8b
+        | 0x84..=0x8b
         | 0x8d
         | 0x90
         | 0xa8
@@ -381,6 +378,14 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 } else {
                     v & x.from_size.mask()
                 }) & x.to_size.mask()
+            }
+            Op::AtomicXchg(x) if store.is_none() => {
+                // Memory XCHG is atomic even without LOCK. The sole vCPU holds
+                // RAM exclusively until the staged write and registers commit.
+                let addr = get(x.addr)?;
+                let old = m.read_for_write(addr, x.size.bit_width() as usize / 8)?;
+                store = Some(Write(addr, get(x.value)?, x.size));
+                old
             }
             Op::AtomicCmpxchg(x) if store.is_none() => {
                 // One vCPU exclusively owns RAM throughout this step. Never

@@ -2245,3 +2245,119 @@ fn logical_memory_update_preserves_unspecified_af_and_refreshes_parity() {
         }
     }
 }
+
+#[test]
+fn kernel_xchg_swaps_both_halves_of_ax_without_touching_flags_or_rsp() {
+    let mut m = raw(&[0x86, 0xe0, 0xf3, 0xa5]);
+    let mut t = Translator::for_dispatch();
+    m.interpret_only = false;
+    m.frame.gpr[0] = 0xfedc_ba98_7654_3210;
+    m.frame.gpr[RSP] = 0xcc00;
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    assert!(!crate::scalar::jit_safe(&[0x86, 0xe0], ENTRY));
+    for ax in [0x1032, 0x3210] {
+        m.rip = ENTRY;
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!(m.frame.gpr[0], 0xfedc_ba98_7654_0000 | ax);
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags, m.frame.cf),
+            (ENTRY + 2, 0xcc00, 0xad7, 1)
+        );
+    }
+}
+
+#[test]
+fn xchg_rex_selects_spl_and_register_widths_match_on_arm() {
+    let mut t = Translator::for_dispatch();
+    for (code, other, mask, zero_extend) in [
+        (&[0x40, 0x86, 0xe0][..], RSP, 0xff, false),
+        (&[0x44, 0x86, 0xe0][..], 12, 0xff, false),
+        (&[0x66, 0x87, 0xd8][..], 3, 0xffff, false),
+        (&[0x87, 0xd8][..], 3, 0xffff_ffff, true),
+        (&[0x4c, 0x87, 0xd8][..], 11, u64::MAX, false),
+    ] {
+        for scalar in [true, false] {
+            if !scalar && !cfg!(target_arch = "aarch64") {
+                continue;
+            }
+            let mut m = raw(code);
+            m.interpret_only = scalar;
+            let a = 0xfedc_ba98_7654_3210u64;
+            let b = 0x0123_4567_89ab_cdefu64;
+            m.frame.gpr[0] = a;
+            m.frame.gpr[other] = b;
+            m.frame.rflags = 0x257;
+            m.frame.cf = 1;
+            let keep = if zero_extend { 0 } else { !mask };
+            assert_eq!(
+                m.step(&mut t).unwrap(),
+                if scalar {
+                    Step::System
+                } else {
+                    Step::Translated
+                }
+            );
+            assert_eq!(
+                (m.frame.gpr[0], m.frame.gpr[other]),
+                ((a & keep) | (b & mask), (b & keep) | (a & mask))
+            );
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (ENTRY + code.len() as u64, 0x257, 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn xchg_memory_faults_as_write_before_changing_either_operand() {
+    let mut t = Translator::for_dispatch();
+    for code in [&[0x48, 0x87, 0x03][..], &[0xf0, 0x48, 0x87, 0x03][..]] {
+        for (pte, error) in [(0u64, 2), (0x4001, 3)] {
+            let mut m = raw(code);
+            m.frame.gpr[3] = 0x3ffc;
+            m.frame.gpr[0] = u64::MAX;
+            m.frame.rflags = 0x247;
+            m.frame.cf = 1;
+            m.ram.write(0x3ffc, &42u64.to_le_bytes()).unwrap();
+            m.ram.write(0xb020, &pte.to_le_bytes()).unwrap();
+            assert!(!crate::scalar::jit_safe(code, ENTRY));
+            assert_eq!(
+                crate::scalar::step(&mut m, &mut t),
+                Err(Error::PageFault(error))
+            );
+            assert_eq!(
+                (m.control.cr2, m.rip, m.frame.gpr[0], m.ram.word(0x3ffc)),
+                (0x4000, ENTRY, u64::MAX, Ok(42))
+            );
+            m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+            m.control.paging.flush();
+            m.step(&mut t).unwrap();
+            assert_eq!((m.frame.gpr[0], m.ram.word(0x3ffc)), (42, Ok(u64::MAX)));
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (ENTRY + code.len() as u64, 0x247, 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn xchg_rip_relative_uses_end_of_instruction_and_live_gs() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x65, 0x86, 0x25, 0xf9, 0xff, 0xff, 0xff]);
+    m.frame.gpr[0] = 0x1234;
+    for (offset, old, new) in [(0x5000, 0xaa, 0x12), (0x6000, 0xbb, 0xaa)] {
+        m.frame.gs_base = offset;
+        m.rip = ENTRY;
+        m.ram.write(ENTRY + offset, &[old]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[0], (u64::from(old) << 8) | 0x34);
+        assert_eq!(m.ram.read::<1>(ENTRY + offset), Ok([new]));
+        assert_eq!(m.rip, ENTRY + 7);
+    }
+    let mut m = raw(&[0xf0, 0x86, 0xe0]);
+    assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
+    assert_eq!(m.rip, ENTRY);
+}
