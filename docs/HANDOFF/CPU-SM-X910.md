@@ -4,13 +4,128 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Debian amd64 mínimo · paso 3.8 verificado
+
+### Entradas y reproducción
+
+Se seleccionaron los 33 paquetes de prioridad required del índice
+main para Debian 13.8 trixie amd64. APT en modo simulación y con
+estado vacío en un directorio de laboratorio resolvió otros 45 sin recomendaciones.
+El [manifiesto](../../tools/android/parrot/tests/debian-amd64.tsv)
+fija nombre, versión, arquitectura, tamaño, SHA-256 y ruta en el archivo.
+El total es de 32 772 900 bytes. No se instalaron paquetes en Ubuntu.
+
+El llavero debian-archive-keyring.gpg de la ISO tiene SHA-256
+`506b815cbb32d9b6066b4a2aa524071e071761e7e7f68c3ac74f3061ba852017`.
+gpgv validó InRelease del 21 de noviembre de 2026, huella SHA-256
+`bfacad4ca61899ce20d4a0d439f29339f66541561b67506364efb88e27dee870`.
+Se comprobaron las [claves de Debian](https://ftp-master.debian.org/keys.html)
+del archivo y de lanzamiento de trixie, huellas
+`04B54C3CDCA79751B16BC6B5225629DF75B188BD` y
+`41587F7DB8C774BCCF131416762F67A0B2C39DE4`.
+El SHA-256 del índice firmado main/binary-amd64/Packages.xz es
+`be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412`.
+El índice descomprimido se comprobó de nuevo contra InRelease. La
+validación de paquetes de Debian es independiente de la verificación
+pendiente de la firma de la ISO de Parrot.
+
+En WSL ejecutar los pasos de uno en uno con el control de memoria.
+La [descarga](../../tools/android/parrot/tests/fetch-debian-lab.sh) usa
+los paquetes fijados. Si una versión desaparece del espejo, usar la
+copia local verificada y conservar las mismas huellas.
+
+```bash
+work=$(mktemp -d)
+tools=tools/android/parrot/tests
+bash "$tools/fetch-debian-lab.sh" "$work/packages"
+fakeroot bash "$tools/make-debian-lab.sh" "$work/packages" "$work/image"
+cargo +stable run --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example block_lab -- import-debian "$work/image"
+cargo +stable build --release --offline --locked --manifest-path shell/Cargo.toml \
+  --target aarch64-linux-android -p prisma-system --example disk_boot
+```
+
+La [preparación de ext4](../../tools/android/parrot/tests/make-debian-lab.sh)
+extrae los paquetes con dpkg-deb sin ejecutar sus scripts de mantenimiento.
+La base de dpkg sigue sin configurar. Es una raíz de prueba de 192 MiB.
+El identificador de ext4 puede variar en cada creación. El primer
+source.ext4 pasó las cinco etapas de e2fsck -fn y tuvo SHA-256
+`6a63f95d908a208b43b1ba10dfc97be979298d28b2d9b51714545ef586c8fc59`.
+El [importador](../../shell/prisma-system/examples/block_lab.rs) incorpora
+393 216 sectores después de una cabecera de 512 bytes. SHA-256 inicial
+de prisma-guest.disk en WSL y en la tableta
+`e527877783897cf541fc5867ee9a29fc35917a455a6deb98a23876814063d0ee`.
+
+Transferir una copia de trabajo de prisma-guest.disk, los cinco módulos
+de 3.6, vmlinuz, busybox y disk_boot a una carpeta privada temporal
+nueva en la SM-X910. Comparar el SHA-256 de cada archivo. Ejecutar
+`./disk_boot debian .` dentro de esa carpeta. El [motor Rust](../../shell/prisma-system/src/linux/disk_lab.rs)
+activa el perfil de servicios con 160 MiB de RAM y el kernel de Parrot.
+El initramfs de prueba tiene 5 817 344 bytes y se coloca en 0x9a73000.
+BusyBox monta el disco por VirtIO y transfiere la raíz con switch_root.
+En este perfil /bin/dash de Debian debe quedar como PID 1. La identidad
+de la raíz se comprueba en /proc/mounts, /proc/1/exe y /etc/os-release.
+La prueba ejecuta uname y dpkg, crea un directorio, copia, renombra y
+elimina archivos, sincroniza y vuelve a montar la raíz en solo lectura.
+La parada del ensayo se solicita desde el host al recibir el resultado
+por COM1. Es distinta del apagado real de servicios comprobado en 3.7.
+
+El primer ejecutable ARM64 tuvo SHA-256
+`8ceb3c7ca066ce221e3b349e1906f850c2f203bf9b026af65e6730c995faf36f`.
+
+Tras montar /dev/vda el primer intento emitió `PRISMA_DEBIAN_SWITCH`.
+Falló a los 352,59 s en 0x55a953938296, paso 4 538 373 041, huella
+fd3107d824098da4. El desplazamiento y los bytes f3 49 0f 2a se
+localizaron en /usr/bin/grep de Debian en 0x1f296. El archivo dio
+`bd6686bf7a650a9717fd7e73fdb07dc63b70547a1da41bce093c56df937a66eb`.
+Le siguen DIVSS, comparaciones COMISS en memoria y CVTTSS2SI.
+
+La [referencia Rust](../../shell/prisma-system/src/simd/fp32.rs) para
+precisión simple se contrastó con 4 096 pares de operandos en suma,
+resta, multiplicación y división, además de conversiones desde enteros.
+El fallo inicial de la prueba de la secuencia en 0x1f296 quedó en
+`sys003cjUnit1` y `sys003cjUnit2`. La variante COMISS del comparador
+todavía no se admitía en memoria. El ensayo corregido lee el operando
+exacto de cuatro bytes al final de una página. El segundo arranque
+utilizó la copia de disco original y el ejecutable ARM64 de SHA-256
+`2291d28d79a4ba90540984ded0fc1ce9379b301b2b97bf29fbf639a208a0b2e1`.
+
+El segundo arranque completó la secuencia en 371,70 s con 4 568 711 168
+pasos, 2 312 942 938 de ellos por JIT y huella 8d774a4117d32555.
+La copia recuperada con ADB tuvo SHA-256
+`619c291a7e8e5e5c3087f144404a1b25657730c1026ec00ea685d09ab5a7269b`.
+Tras comparar la cabecera con el original, los 192 MiB de ext4 dieron
+`f0ae5524580aaf46d7a722554f07fbe67930935af2ef23a1e5311d3f096004e5`.
+
+El tercer arranque repitió el ensayo desde el mismo disco inicial
+con la sincronización del acarreo de COMISS y el binario ARM64
+`7c2e6ddc2c03d7925ca27acfbe796168b825e48985de7e028f4e4cae5f021a1c`.
+Terminó en 375,77 s y repitió los pasos, el recuento JIT, la huella
+y ambos SHA-256 de salida. En los dos ciclos correctos se recibió
+`PRISMA_DEBIAN_ROOT` seguido de `PRISMA_DEBIAN_SAVED_RO`, con parada
+`Cancelled` solicitada por la prueba y código de salida 0. En WSL
+e2fsck -fn terminó con código 0. debugfs encontró únicamente saved
+en /root/prisma, modo 0644, UID y GID 0. cmp comprobó los 23 bytes
+de `Debian amd64 on Prisma` con salto de línea final. Se retiraron los
+archivos temporales de la tableta y se verificaron los hashes del
+kernel y BusyBox del APK 0.80. Este paso no actualiza la aplicación.
+
+Los registros locales sys003cj-debian1 y sys003cj-debian2 viven en
+el diagnóstico SM-X910-20261221/desktop de Windows. En WSL, dentro de
+~/prisma-logs/F3-WN-019-20261221, se conservaron sys003ciFsck2,
+sys003ciFsck3 y sys003cjFinal*. Pasaron 835 pruebas Rust, 828 con
+AddressSanitizer y detección de fugas y 1 181 casos C++ con el filtro
+`~signal_handler*`. La ejecución release de prisma-system en Android
+pasó 318 pruebas, con 13 que requieren material del laboratorio
+filtradas. La prueba directa del initramfs oficial sigue en 3.9.
+
 ## systemd amd64 · paso 3.7 verificado
 
 El motor Rust de Prisma ejecutó systemd amd64 de Parrot como PID 1
 en la SM-X910. Dos arranques independientes alcanzaron la detención
 ordenada del kernel sin controlador de apagado eléctrico. La prueba
 usa unidades de laboratorio en un ramdisk fuera del APK 0.80. Quedan
-pendientes Debian mínimo, el initramfs oficial y el arranque de la ISO.
+pendientes el initramfs oficial y el arranque de la ISO.
 
 ### Comprobación de CPU y ejecución del cargador
 

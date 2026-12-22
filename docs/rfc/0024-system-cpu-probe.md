@@ -1836,3 +1836,24 @@ comprueban además el desmontaje, la sincronización final, la solicitud
 de apagado y la ausencia de pérdida de datos en COM1. Este resultado
 no certifica ACPI, el reinicio de Android ni la persistencia de un
 sistema instalado.
+
+### Cambio de raíz y precisión simple · paso 3.8
+
+La [prueba Debian](../HANDOFF/CPU-SM-X910.md) cambia la raíz de la
+misma máquina a /dev/vda usando switch_root. El programa de ensayo
+requiere una copia privada y verificada del disco. El resultado solo
+se admite si la secuencia por COM1 identifica el cambio, la raíz
+Debian y la escritura con posterior montaje de solo lectura. Un aviso
+de fallo, un cierre fallido del disco, una parada imprevista o la pérdida
+de salida invalidan el resultado. El ensayo con 16 MiB conserva su
+perfil original y el medio nuevo admite 192 MiB.
+
+El [intérprete de sistema](../../shell/prisma-system/src/simd.rs) procesa
+operandos escalares de 32 bits y conserva los 96 superiores del destino.
+La referencia de redondeo al más cercano con empates a par usa enteros
+y conserva el resto de la división. Se limita a ceros con signo y
+valores normales finitos con control MXCSR predeterminado. Rechaza,
+entre otros, NaN, infinitos, operandos subnormales, división por cero
+y desbordamiento. El comparador carga cuatro u ocho bytes según el
+tamaño y mantiene el acarreo sincronizado con RFLAGS. Estas pruebas
+no acreditan la traducción JIT de operaciones de precisión simple.
