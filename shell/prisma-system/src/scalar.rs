@@ -160,9 +160,9 @@ fn supported(code: &[u8]) -> bool {
     if matches!(code, [15, 0xae, 0xe8..=0xff]) || super::simd::xmm(code) {
         return true;
     }
-    // With CET absent, NOTRACK does not change a near indirect CALL/JMP.
+    // Without CET or MPX, NOTRACK and BND leave the near indirect transfer unchanged.
     // Keep LOCK and other prefix combinations out of this path.
-    if let [0x3e, 0xff, mr, ..] | [0x3e, 0x40..=0x4f, 0xff, mr, ..] = code {
+    if let [0x3e | 0xf2, 0xff, mr, ..] | [0x3e | 0xf2, 0x40..=0x4f, 0xff, mr, ..] = code {
         if matches!((mr >> 3) & 7, 2 | 4) {
             return true;
         }
@@ -343,6 +343,9 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
         let mut compact;
         let (bytes, skip) = match &code[..=i] {
             [0x3e, tail @ ..] => (tail, 1),
+            // Leave repeat prefixes on other instructions for their own decoders.
+            [0xf2] | [0xf2, 0x40..=0x4f] => continue,
+            [0xf2, tail @ ..] if matches!(tail, [0xff, ..] | [0x40..=0x4f, 0xff, ..]) => (tail, 1),
             [0x66, 0x3e, ..] => {
                 compact = code;
                 compact[1] = 0x66;

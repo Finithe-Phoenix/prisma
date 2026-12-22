@@ -467,7 +467,7 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0x72u8 => TwoByteOpcode::ShiftDImm,
         0x77u8 => TwoByteOpcode::MmxStateNoop,
         0x7Eu8 => TwoByteOpcode::MovXmmToGpr,
-        0x7Fu8 => TwoByteOpcode::MovVecStore,
+        0x7Fu8 | 0xE7u8 => TwoByteOpcode::MovVecStore,
         0x78u8 | 0x79u8 => TwoByteOpcode::SystemTrapRm,
         0x80u8..=0x8Fu8 => TwoByteOpcode::CondJumpRel32,
         0x90u8..=0x9Fu8 => TwoByteOpcode::Setcc,

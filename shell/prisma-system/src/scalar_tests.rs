@@ -5311,3 +5311,81 @@ fn segmented_push_rejects_size_override_and_register_encoding() {
         assert_eq!(m.rip, ENTRY);
     }
 }
+
+#[test]
+fn busybox_bnd_jump_reads_the_relocated_pointer_every_time() {
+    let mut m = Machine::new(8 << 20);
+    for (addr, pte) in [
+        (0, 0x1007u64),
+        (0x1000, 0x2007),
+        (0x2010, 0x400085),
+        (0x2018, 0x600087),
+    ] {
+        m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+    }
+    let mut t = Translator::for_dispatch();
+    let code = [0xf2, 0xff, 0x25, 0x6d, 0x2c, 0x21, 0];
+    m.ram.write(0x401284, &code).unwrap();
+    m.control.cpl = 3;
+    m.frame.gpr[RSP] = 0x7ff800;
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    for addr in [0x401fd0u64, 0x1_0000_2020] {
+        m.rip = 0x401284;
+        m.ram.write(0x613ef8, &addr.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags, m.frame.cf),
+            (addr, 0x7ff800, 0xad7, 1)
+        );
+    }
+    assert_eq!(m.decoded.hits, 1);
+    m.rip = 0x401284;
+    m.ram.write(0x2018, &0x600083u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    assert_eq!(
+        crate::scalar::cached_step(&mut m, &mut t),
+        Err(Error::PageFault(5))
+    );
+    assert_eq!((m.control.cr2, m.rip), (0x613ef8, 0x401284));
+}
+
+#[test]
+fn bnd_call_uses_full_length_and_restarts_when_the_stack_is_denied() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0xf2, 0x41, 0xff, 0xd0]);
+    m.control.cpl = 3;
+    m.frame.gpr[8] = 0x1_0000_3100;
+    m.frame.gpr[RSP] = 0x4008;
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(7))
+    );
+    assert_eq!(
+        (m.rip, m.frame.gpr[RSP], m.control.cr2),
+        (ENTRY, 0x4008, 0x4000)
+    );
+    m.frame.gpr[RSP] = USTACK;
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.ram.word(USTACK - 8)),
+        (0x1_0000_3100, Ok(ENTRY + 4))
+    );
+    for code in [
+        &[0xf2, 0xff, 0x03][..],
+        &[0xf2, 0xfd],
+        &[0xf2, 0xff, 0xf0],
+        &[0xf2, 0xff, 0x1b],
+        &[0xf2, 0xff, 0x2b],
+        &[0xf2, 0x66, 0xff, 0xe1],
+        &[0xf2, 0xff, 0x0b],
+    ] {
+        let mut bad = raw(code);
+        assert_eq!(
+            crate::scalar::step(&mut bad, &mut t),
+            Err(Error::Unsupported),
+            "{code:x?}"
+        );
+        assert_eq!(bad.rip, ENTRY);
+    }
+}

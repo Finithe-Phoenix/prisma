@@ -663,6 +663,27 @@ fn trace(
                     assert_eq!(m.rip, 0xffff_ffff_8100_00b4);
                     assert_eq!(m.frame.gpr[prisma_runtime::executor::gpr::RSP], sp - 8);
                 }
+                3_188_438_132 => {
+                    assert_eq!(
+                        context.first_sysret,
+                        Some((steps, 0xffff_ffff_8100_01c8, 0x40d320))
+                    );
+                    assert_eq!(m.control.cpl, 3);
+                }
+                3_188_514_194 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x401284, 0xcfdc_0b4a_6b56_7337, 3)
+                    );
+                    assert_eq!(
+                        m.fetch::<7>(m.rip),
+                        Ok([0xf2, 0xff, 0x25, 0x6d, 0x2c, 0x21, 0])
+                    );
+                }
+                3_188_514_195 => {
+                    let target = u64::from_le_bytes(m.load(0x613ef8, 3).unwrap());
+                    assert_eq!(m.rip, target);
+                }
                 _ => {}
             }
         }

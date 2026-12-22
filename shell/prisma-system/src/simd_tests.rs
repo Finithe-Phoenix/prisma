@@ -260,6 +260,7 @@ fn unaligned_sse_operands_do_not_commit_on_gp() {
         &[0x66, 15, 0xfe, 3],
         &[0x66, 15, 0x6f, 3],
         &[0x66, 15, 0x7f, 3],
+        &[0x66, 15, 0xe7, 3],
     ] {
         let mut m = guest(code);
         m.frame.gpr[3] = 0xc001;
@@ -606,4 +607,29 @@ fn unpack_uses_the_selected_half_in_each_lane_width() {
             }
         }
     }
+}
+
+#[test]
+fn movntdq_checks_privileges_again_on_a_cache_hit() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x66, 0x45, 15, 0xe7, 0x40, 16]; // [r8+16],xmm8
+    assert!(!crate::scalar::jit_safe(&code, ENTRY));
+    let mut m = guest(&code);
+    m.frame.gpr[8] = 0x3ff0;
+    let v = std::array::from_fn(|i| i as u8 ^ 0x55);
+    m.frame.set_xmm(8, v);
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.ram.read::<16>(0x4000), Ok(v));
+    m.rip = ENTRY;
+    m.control.cpl = 3;
+    m.frame.set_xmm(8, [1; 16]);
+    assert_eq!(
+        crate::scalar::cached_step(&mut m, &mut t),
+        Err(Error::PageFault(7))
+    );
+    assert_eq!((m.rip, m.control.cr2), (ENTRY, 0x4000));
+    assert_eq!(m.ram.read::<16>(0x4000), Ok(v));
+    m.frame.gpr[8] = 0x2fe0;
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.ram.read::<16>(0x2ff0), Ok([1; 16]));
 }

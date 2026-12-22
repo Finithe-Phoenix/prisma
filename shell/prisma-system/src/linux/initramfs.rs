@@ -232,7 +232,7 @@ mod tests {
                 r.context.first_user,
                 Some((3_188_375_533, 0x40b300, 0x40b304))
             );
-            assert!(r.steps >= limit.min(3_188_437_856), "{r:?}");
+            assert!(r.steps >= limit.min(3_188_514_195), "{r:?}");
         }
         if limit >= 3_188_359_916 {
             assert!(r.steps >= 3_188_359_916, "{r:?}");
@@ -268,14 +268,19 @@ mod tests {
 // before SYSCALL. Only a kernel boot can validate execve and process state.
 #[test]
 fn verified_lab_image_busybox_entry() {
-    use prisma_runtime::executor::gpr::{RAX, RDI, RSP};
-    use prisma_translator::Translator;
     let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
         return;
     };
     let bytes = std::fs::read(binary).unwrap();
+    busybox_before_syscall(&bytes);
+}
+
+#[cfg(test)]
+fn busybox_before_syscall(bytes: &[u8]) -> Machine {
+    use prisma_runtime::executor::gpr::{RAX, RDI, RSP};
+    use prisma_translator::Translator;
     assert_eq!(bytes.len(), BUSYBOX_SIZE);
-    assert_eq!(to_hex(sha256(&bytes)), BUSYBOX_HASH);
+    assert_eq!(to_hex(sha256(bytes)), BUSYBOX_HASH);
 
     let mut m = Machine::new(8 << 20);
     m.interpret_only = true;
@@ -318,11 +323,73 @@ fn verified_lab_image_busybox_entry() {
                 (pc, m.frame.gpr[RAX], m.frame.gpr[RDI], m.control.cpl),
                 (0x40d31e, 158, 0x3001, 3)
             );
-            return;
+            return m;
         }
         if let Err(e) = m.step(&mut t) {
             panic!("step={i} pc={pc:#x} {:?} bytes={:x?}", e, m.fetch::<9>(pc));
         }
     }
     panic!("exceeded instruction budget");
+}
+
+// Exercise the pinned ELF's IRELATIVE resolver and the PLT separately
+// from the syscall test. Supply a test stack, never a host syscall result.
+#[test]
+fn verified_lab_image_busybox_plt_copy() {
+    use prisma_runtime::executor::gpr::{RAX, RDI, RDX, RSI, RSP};
+    use prisma_translator::Translator;
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let bytes = std::fs::read(binary).unwrap();
+    let mut m = busybox_before_syscall(&bytes);
+    let mut t = Translator::for_dispatch();
+    let mut invoke = |m: &mut Machine, entry: u64| {
+        let sentinel = 0x700000u64;
+        m.rip = entry;
+        m.frame.gpr[RSP] = 0x7fefd8;
+        m.ram.write(0x7fefd8, &sentinel.to_le_bytes()).unwrap();
+        for _ in 0..8192 {
+            if m.rip == sentinel {
+                assert_eq!((m.control.cpl, m.frame.gpr[RSP]), (3, 0x7fefe0));
+                return m.frame.gpr[RAX];
+            }
+            let pc = m.rip;
+            if let Err(e) = m.step(&mut t) {
+                panic!("copy pc={pc:#x} error={e:?} code={:x?}", m.fetch::<8>(pc));
+            }
+        }
+        panic!("unreturned guest call at {:#x}", m.rip);
+    };
+    // readelf -rW on the pinned file: 0x613ef8 IRELATIVE 0x42f610.
+    let target = invoke(&mut m, 0x42f610);
+    assert!((0x401000..0x5b565d).contains(&target));
+    m.ram.write(0x613ef8, &target.to_le_bytes()).unwrap();
+    // This unit test stops before libc initializes its streaming threshold.
+    // A fixed 16 KiB boundary exercises both normal and streaming copies.
+    assert_eq!(m.ram.word(0x61d868), Ok(0));
+    m.ram.write(0x61d868, &16384u64.to_le_bytes()).unwrap();
+    let source: Vec<u8> = (0..32768usize).map(|i| (i * 11 + i / 256) as u8).collect();
+    m.ram.write(0x710003, &source).unwrap();
+    for n in [
+        0usize, 1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 47, 65, 128, 255, 513, 32768,
+    ] {
+        let mut expected = vec![0xa5; n + 21];
+        m.ram.write(0x720000, &expected).unwrap();
+        m.frame.gpr[RDI] = 0x720005;
+        m.frame.gpr[RSI] = 0x710003;
+        m.frame.gpr[RDX] = n as u64;
+        let fences = m.fences;
+        assert_eq!(invoke(&mut m, 0x401280), 0x720005);
+        assert_eq!(m.fences - fences, u64::from(n == 32768));
+
+        expected[5..5 + n].copy_from_slice(&source[..n]);
+        let actual = m.ram.region(0x720000, expected.len()).unwrap();
+        assert_eq!(
+            actual.iter().zip(&expected).position(|(a, b)| a != b),
+            None,
+            "first mismatch for {n}"
+        );
+        assert_eq!(m.ram.region(0x710003, n).unwrap(), &source[..n]);
+    }
 }

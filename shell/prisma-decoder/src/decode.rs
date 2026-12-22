@@ -1288,6 +1288,7 @@ fn decode_mov_vec(
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
         0x10 | 0x11 | 0x28 | 0x29 => !prefixes.operand_override && prefixes.rep.is_none(),
+        0xe7 => store && prefixes.operand_override && prefixes.rep.is_none(),
         0x6f | 0x7f => {
             (prefixes.operand_override && prefixes.rep.is_none())
                 || (!prefixes.operand_override && prefixes.rep == Some(0xF3))
@@ -1304,6 +1305,11 @@ fn decode_mov_vec(
     }
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+    // MOVNTDQ has a memory-only destination. Ordinary StoreVec preserves
+    // its architectural bytes without requesting a host cache policy.
+    if opcode == 0xe7 && modrm.mod_ == 3 {
+        return Err(crate::DecodeError::UnsupportedOpcode(opcode));
+    }
     let reg_xmm = map_xmm_index(modrm.reg, &prefixes.rex, true);
 
     if store {
@@ -13423,6 +13429,29 @@ mod tests {
             &[0xf3, 0x66, 15, 0x7e, 0xc1],
             &[15, 0xdb, 0xc1],
             &[15, 0xeb, 0xc1],
+        ] {
+            assert!(decode_one(bad, 0).is_err(), "{bad:x?}");
+        }
+    }
+
+    #[test]
+    fn movntdq_only_stores_to_memory() {
+        let d = decode_one_at(&[0x66, 0x44, 0x0f, 0xe7, 0x05, 0, 0, 0, 0], 0, 0x3027).unwrap();
+        assert_eq!(d.bytes_consumed, 9);
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op,Op::LoadVecReg(ref r) if r.xmm_index==8)));
+        assert!(d
+            .stmts
+            .iter()
+            .any(|s| matches!(s.op,Op::Constant(ref c) if c.value==0x3030)));
+        assert!(matches!(&d.stmts.last().unwrap().op, Op::StoreVec(_)));
+        for bad in [
+            &[15, 0xe7, 7][..],
+            &[0xf3, 15, 0xe7, 7],
+            &[0x66, 15, 0xe7, 0xc1],
+            &[0xf0, 0x66, 15, 0xe7, 7],
         ] {
             assert!(decode_one(bad, 0).is_err(), "{bad:x?}");
         }
