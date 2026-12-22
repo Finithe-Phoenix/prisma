@@ -1905,3 +1905,121 @@ fn differential_locked_alu_against_native_x86_64() {
         }
     }
 }
+
+#[test]
+fn kernel_segment_pushes_construct_a_same_ring_iretq_frame() {
+    // Exact bytes from 0xffffffff812ec5db, including the high-half return PC.
+    let code = [
+        0x8c, 0xd0, 0x50, 0x54, 0x48, 0x83, 4, 0x24, 8, 0x9c, 0x8c, 0xc8, 0x50, 0x68, 0xef, 0xc5,
+        0x2e, 0x81, 0x48, 0xcf,
+    ];
+    let mut t = Translator::for_dispatch();
+    for ss in [0, 16u16] {
+        let mut m = raw(&code);
+        m.load_table(0x2800, false).unwrap();
+        m.ss = ss;
+        m.frame.gpr[0] = u64::MAX;
+        m.frame.rflags = 0x203;
+        m.frame.cf = 1;
+        for _ in 0..8 {
+            m.step(&mut t).unwrap();
+        }
+        let target = 0xffff_ffff_812e_c5ef;
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.gpr[0]),
+            (ENTRY + 18, RETURN - 40, 8)
+        );
+        let saved = m.frame.rflags;
+        for (i, v) in [target, 8, saved, RETURN, u64::from(ss)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(m.ram.word(RETURN - 40 + 8 * i as u64), Ok(v));
+        }
+        assert_eq!(m.step(&mut t), Ok(Step::Returned));
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.cs, m.ss, m.control.cpl),
+            (target, RETURN, 8, ss, 0)
+        );
+        assert_eq!((m.frame.rflags, m.frame.cf), (saved, saved & 1));
+    }
+}
+
+#[test]
+fn read_segment_selectors_keeps_bases_and_obeys_destination_width() {
+    let mut t = Translator::for_dispatch();
+    for (s, selector) in [0x10u64, 0x1b, 0x23, 0x33, 0x43, 0x53]
+        .into_iter()
+        .enumerate()
+    {
+        for (prefix, dst, keep) in [
+            (&[][..], 0, false),
+            (&[0x66][..], 0, true),
+            (&[0x66, 0x41][..], 8, true),
+            (&[0x49][..], 8, false),
+            (&[0x66, 0x49][..], 8, false),
+        ] {
+            let code = [prefix, &[0x8c, 0xc0 + 8 * s as u8]].concat();
+            let mut m = raw(&code);
+            (m.es, m.cs, m.ss, m.ds, m.fs, m.gs) = (0x10, 0x1b, 0x23, 0x33, 0x43, 0x53);
+            m.control.cpl = 3;
+            m.frame.fs_base = 0x6789;
+            m.frame.gs_base = 0x4567;
+            m.frame.rflags = 0xad7;
+            m.frame.cf = 1;
+            m.frame.gpr[dst] = u64::MAX;
+            m.step(&mut t).unwrap();
+            let expected = if keep {
+                0xffff_ffff_ffff_0000 | selector
+            } else {
+                selector
+            };
+            assert_eq!(
+                (m.frame.gpr[dst], m.rip),
+                (expected, ENTRY + code.len() as u64)
+            );
+            assert_eq!(
+                (m.frame.rflags, m.frame.cf, m.frame.fs_base, m.frame.gs_base),
+                (0xad7, 1, 0x6789, 0x4567)
+            );
+        }
+    }
+}
+
+#[test]
+fn segment_store_writes_only_a_word_and_restarts_after_write_fault() {
+    let mut m = raw(&[0x4b, 0x8c, 0x54, 0x65, 0xff]);
+    m.frame.gpr[13] = 0x3ff0;
+    m.frame.gpr[12] = 8;
+    m.frame.rflags = 0x243;
+    m.frame.cf = 1;
+    m.ram.write(0x3ffe, &[0xee; 4]).unwrap();
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    let bytes = instruction(&mut m).unwrap();
+    assert_eq!(system(&mut m, &bytes), Err(Error::PageFault(3)));
+    assert_eq!(
+        (m.rip, m.frame.rflags, m.frame.cf, m.control.cr2),
+        (ENTRY, 0x243, 1, 0x4000)
+    );
+    assert_eq!(m.ram.read::<4>(0x3ffe).unwrap(), [0xee; 4]);
+    m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!(m.ram.read::<4>(0x3ffe).unwrap(), [0xee, 16, 0, 0xee]);
+    assert_eq!(m.rip, ENTRY + 5);
+}
+
+#[test]
+fn mov_from_segment_fetches_exactly_the_required_bytes() {
+    let mut m = raw(&[]);
+    m.rip = 0x3ffe;
+    m.control.paging.set_nxe(true);
+    m.ram.write(m.rip, &[0x8c, 0xd0]).unwrap();
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[0]), (0x4000, 16));
+    m.rip = 0x3ffe;
+    m.ram.write(m.rip, &[0x8c, 0x15]).unwrap();
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(16)));
+    assert_eq!((m.rip, m.control.cr2), (0x3ffe, 0x4000));
+}

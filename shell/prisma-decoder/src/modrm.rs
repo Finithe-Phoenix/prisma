@@ -244,13 +244,73 @@ pub fn system_memory64(
         7 => SystemMemory::Invlpg,
         _ => return Err(DecodeError::UnsupportedOpcode(1)),
     };
+    let (addr, len) = system_address64(bytes, pc, registers, &p, mr, offset)?;
+    Ok((op, addr, len))
+}
+
+/// Destination of MOV from a segment selector. Memory is always a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectorDestination {
+    Register { reg: Gpr, preserve_high: bool },
+    Memory(u64),
+}
+
+/// Decode 8C /r for the long-mode system CPU without touching guest memory.
+pub fn segment_store64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<(SegmentReg, SelectorDestination, usize), super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    if !matches!(
+        bytes.get(..start).ok_or(DecodeError::Truncated)?,
+        [] | [0x66 | 0x40..=0x4f] | [0x66, 0x40..=0x4f]
+    ) || *bytes.get(start).ok_or(DecodeError::Truncated)? != 0x8c
+    {
+        return Err(DecodeError::UnsupportedOpcode(0x8c));
+    }
+    let (mr, offset) = parse_modrm(bytes, start + 1)?;
+    let selector = match mr.reg {
+        0 => SegmentReg::Es,
+        1 => SegmentReg::Cs,
+        2 => SegmentReg::Ss,
+        3 => SegmentReg::Ds,
+        4 => SegmentReg::Fs,
+        5 => SegmentReg::Gs,
+        _ => return Err(DecodeError::InvalidModRm(start + 1)),
+    };
+    if mr.mod_ == 3 {
+        let reg = gpr_from_index(mr.rm | (u8::from(p.rex.b) << 3));
+        return Ok((
+            selector,
+            SelectorDestination::Register {
+                reg,
+                preserve_high: p.operand_override && !p.rex.w,
+            },
+            offset,
+        ));
+    }
+    let (addr, len) = system_address64(bytes, pc, registers, &p, mr, offset)?;
+    Ok((selector, SelectorDestination::Memory(addr), len))
+}
+
+fn system_address64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+    p: &PrefixSet,
+    mr: ModRm,
+    offset: usize,
+) -> Result<(u64, usize), super::DecodeError> {
+    use super::DecodeError;
     let (sib, disp_offset) = if mr.mod_ != 3 && mr.rm == 4 {
         let (sib, next) = parse_sib(bytes, offset)?;
         (Some(sib), next)
     } else {
         (None, offset)
     };
-    let (mode, len) = decode_addr(&mr, sib.as_ref(), &p, bytes, disp_offset)?;
+    let (mode, len) = decode_addr(&mr, sib.as_ref(), p, bytes, disp_offset)?;
     let reg = |r: Gpr| registers[r as usize];
     let addr = match mode {
         AddrMode::BaseDisp { base, disp } => reg(base).wrapping_add_signed(disp),
@@ -265,14 +325,79 @@ pub fn system_memory64(
             .wrapping_add_signed(disp),
         AddrMode::RipRelative { disp } => pc.wrapping_add(len as u64).wrapping_add_signed(disp),
         AddrMode::Absolute { disp } => disp.cast_unsigned(),
-        AddrMode::Register(_) => return Err(DecodeError::InvalidModRm(start + 2)),
+        AddrMode::Register(_) => return Err(DecodeError::InvalidModRm(offset - 1)),
     };
-    Ok((op, addr, len))
+    Ok((addr, len))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_store_uses_the_full_encoding_and_the_live_address() {
+        use SelectorDestination::{Memory, Register};
+        let mut regs = [0; 16];
+        regs[12] = 5;
+        regs[13] = 0x3000;
+        for (code, seg, dest) in [
+            (
+                &[0x8c, 0xd0][..],
+                SegmentReg::Ss,
+                Register {
+                    reg: Gpr::Rax,
+                    preserve_high: false,
+                },
+            ),
+            (
+                &[0x66, 0x41, 0x8c, 0xc8],
+                SegmentReg::Cs,
+                Register {
+                    reg: Gpr::R8,
+                    preserve_high: true,
+                },
+            ),
+            (
+                &[0x66, 0x49, 0x8c, 0xe0],
+                SegmentReg::Fs,
+                Register {
+                    reg: Gpr::R8,
+                    preserve_high: false,
+                },
+            ),
+            (
+                &[0x4b, 0x8c, 0x6c, 0xa5, 0xfc],
+                SegmentReg::Gs,
+                Memory(0x3010),
+            ),
+            (
+                &[0x66, 0x8c, 0x1d, 0xf9, 0xff, 0xff, 0xff],
+                SegmentReg::Ds,
+                Memory(0x2000),
+            ),
+        ] {
+            for i in 0..code.len() {
+                assert_eq!(
+                    segment_store64(&code[..i], 0x2000, &regs),
+                    Err(crate::DecodeError::Truncated)
+                );
+            }
+            assert_eq!(
+                segment_store64(&[code, &[0xe9]].concat(), 0x2000, &regs),
+                Ok((seg, dest, code.len()))
+            );
+        }
+        for code in [
+            &[0x8c, 0xf0][..],
+            &[0x8c, 0xf8],
+            &[0xf0, 0x8c, 3],
+            &[0x67, 0x8c, 0],
+            &[0x48, 0x66, 0x8c, 0xd0],
+            &[0x8e, 0xd0],
+        ] {
+            assert!(segment_store64(code, 0, &regs).is_err());
+        }
+    }
 
     #[test]
     fn system_memory_uses_64_bit_addressing_and_only_consumes_its_operand() {

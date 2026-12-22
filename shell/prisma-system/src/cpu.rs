@@ -2,7 +2,9 @@
 use super::control::Fault;
 use super::events::{Error, Event, Machine};
 use super::mmu::Mode;
-use prisma_decoder::{system_memory64, DecodeError, SystemMemory};
+use prisma_decoder::{
+    segment_store64, system_memory64, DecodeError, SelectorDestination, SystemMemory,
+};
 use prisma_runtime::executor::gpr::RSP;
 use prisma_translator::Translator;
 
@@ -102,6 +104,30 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         [0xfc | 0xfd, ..] if long => {
             m.frame.rflags = (m.frame.rflags & !(1 << 10)) | (u64::from(code[0] & 1) << 10);
             1
+        }
+        [0x8c, ..] | [0x40..=0x4f | 0x66, 0x8c, ..] | [0x66, 0x40..=0x4f, 0x8c, ..] if long => {
+            use prisma_ir::SegmentReg;
+            let (src, dst, len) =
+                segment_store64(code, pc, &m.frame.gpr).map_err(|_| Error::Unsupported)?;
+            let selector = match src {
+                SegmentReg::Es => m.es,
+                SegmentReg::Cs => m.cs,
+                SegmentReg::Ss => m.ss,
+                SegmentReg::Ds => m.ds,
+                SegmentReg::Fs => m.fs,
+                SegmentReg::Gs => m.gs,
+            };
+            match dst {
+                SelectorDestination::Register { reg, preserve_high } => {
+                    let target = &mut m.frame.gpr[reg as usize];
+                    let high = if preserve_high { *target & !0xffff } else { 0 };
+                    *target = high | u64::from(selector);
+                }
+                SelectorDestination::Memory(addr) => {
+                    m.store(addr, &selector.to_le_bytes(), m.control.cpl)?
+                }
+            }
+            len as u64
         }
         [0x8e, mr @ 0xc0..=0xef, ..] if long => {
             let sel = m.frame.gpr[usize::from(mr & 7)] as u16;
@@ -208,6 +234,13 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
         let len = match body {
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
+            [0x8c, ..] | [0x66, 0x8c, ..] | [0x66, 0x40..=0x4f, 0x8c, ..] if long => {
+                match segment_store64(&bytes[..n], m.rip, &m.frame.gpr) {
+                    Ok(_) => return Ok(bytes),
+                    Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                    Err(_) => return Err(Error::Unsupported),
+                }
+            }
             [15, 1, 0..=0xbf, ..] if long => {
                 match system_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
                     Ok(_) => return Ok(bytes),
