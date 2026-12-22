@@ -516,6 +516,7 @@ name = "prisma-system"
 version = "0.0.1"
 dependencies = [
  "jni",
+ "libc",
  "prisma-cache",
  "prisma-decoder",
  "prisma-ir",

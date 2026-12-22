@@ -1663,3 +1663,15 @@ y liberar recursos antes de cambiar la RAM.
 | Red | Un par de colas RX y TX. Presupuestar memoria y número de paquetes. Desactivar descargas de trabajo sin implementar. Verificar tráfico y DNS en el invitado, incluyendo pérdida y recuperación de conexión. |
 | Entrada | Colas de eventos y estado. Anunciar solo ejes, teclas y botones reales. Mantener por sesión las teclas pulsadas y liberar al perder foco. Verificar desde el invitado pulsación, liberación y cambio de resolución. |
 | GPU | Colas de control y cursor. Acotar recursos 2D por bytes y validar formato, tamaño, rectángulos y respaldo antes de presentar. Liberar recursos al retirar el scanout. Verificar patrones conocidos, tamaño físico, latencia y cuadros realmente presentados antes de anunciar aceleración. |
+
+### Apertura del archivo de disco en Linux y Android
+
+La CPU de sistema usa directamente `libc` 0.2 para las constantes
+`O_NOFOLLOW` y `O_NONBLOCK` de la ABI destino. Ya lo usa prisma-runtime
+y el lockfile conserva 0.2.186. Evita codificar a mano valores de la
+plataforma y no añade bibliotecas nativas. Se aplica al último componente
+de la ruta en el directorio privado de confianza seleccionado por el host.
+El primer intento con las constantes genéricas de Linux siguió un enlace
+simbólico de prueba en la SM-X910. El preprocesador del NDK 29 para API 29
+mostró 0100000 en AArch64 y 00400000 en x86-64 para O_NOFOLLOW.
+Conservar las pruebas de apertura de enlaces en ambas plataformas.

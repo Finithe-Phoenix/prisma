@@ -1,6 +1,11 @@
 //! Fixed x86-64 diagnostics with isolated guest memory. Never execute caller-supplied bytes.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod block;
 mod control;
 mod cpu;
 mod events;
