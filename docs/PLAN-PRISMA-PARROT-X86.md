@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.66](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.68](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -15,9 +15,10 @@ inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó devtmpfs.
 Linux completó el sondeo del bus vacío. Superó PAUSE y registró el RTC.
 Con el initramfs de diagnóstico Linux liberó 2 148 KiB tras la extracción.
 Ambas rutas detectaron ttyS0 y superaron el sondeo de las tres UART
-ausentes. Linux descartó el i8042 y registró rtc0. Retomar el salto
-relativo con prefijo CS en 0xffffffff81995326.
-Faltan PID 1, la terminal interactiva y el disco.
+ausentes. Linux descartó el i8042 y registró rtc0. Linux inició /init.
+Prisma registró la primera instrucción del intérprete BusyBox en CPL 3
+en 0x40b300. Retomar NOTRACK JMP en 0x4a2fd1. Faltan la salida del
+proceso inicial, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -221,7 +222,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   y detecta la UART 16550A en 0x3F8.
 - [x] Distinguir el IER de COM1 de los tres puertos serie ausentes.
 - [x] Verificar el sondeo limitado del i8042 ausente y el registro de rtc0.
-- [ ] Demostrar que el invitado inicia /init.
+- [x] Comprobar que el kernel inicia /init y que su intérprete BusyBox
+  amd64 ejecuta la primera instrucción en modo usuario en la SM-X910.
+- [ ] Verificar la salida de /init por COM1 y confirmar el PID desde el
+  invitado. Mantener separada esta evidencia del anuncio de Linux.
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.

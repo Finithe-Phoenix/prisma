@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · BusyBox en modo usuario · 22 de diciembre de 2026
+
+La [prueba de 0.68](HANDOFF/CPU-SM-X910.md) completó la primera
+instrucción de BusyBox en CPL 3 en la SM-X910. Continuar por el salto
+indirecto en 0x4a2fd1. Falta observar salida de /init y aceptar órdenes.
+
 ## F3-SYS-002 · Registro de rtc0 · 22 de diciembre de 2026
 
 La [prueba de 0.66](HANDOFF/CPU-SM-X910.md) superó el sondeo PS/2,

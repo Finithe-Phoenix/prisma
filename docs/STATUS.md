@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.66 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.68 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -35,8 +35,11 @@ Superó PAUSE, configuró las tablas TCP y UDP y registró el RTC.
 Con el initramfs de diagnóstico Linux ejecutó XADD con GS y liberó el
 initrd. Ambas rutas detectaron ttyS0 en 0x3F8, completaron el sondeo
 de las otras UART y descartaron el controlador PS/2. Linux registró
-rtc0, PF_INET6 y el certificado del kernel. El salto en 0xffffffff81995326
-detuvo ambas rutas tras 1 975 661 726 pasos con ramdisk y 1 968 244 145 sin él.
+rtc0, PF_INET6 y el certificado del kernel. Sin raíz, el control
+terminó en el pánico VFS esperado. Con ramdisk, Linux anunció /init.
+La primera instrucción en modo usuario avanzó de 0x40b300 a 0x40b304
+en el paso 3 188 375 533. BusyBox se detuvo en 0x4a2fd1 tras
+3 188 409 009 pasos, sin llegar a escribir en COM1.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

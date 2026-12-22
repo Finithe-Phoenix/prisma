@@ -2,7 +2,7 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.66-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.68-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
 primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
@@ -15,7 +15,12 @@ initramfs** tras el resultado corto. Conservar la copia privada de
 BusyBox amd64. Linux liberó el initrd tras el anuncio de extracción.
 Ambos controles detectaron ttyS0, superaron el sondeo de las UART y
 descartaron el i8042. Linux registró rtc0 y cargó el certificado del kernel.
-Retomar JMP con prefijo CS en 0xffffffff81995326. Siguen pendientes PID 1 y PCI.
+Con el archivo de diagnóstico Linux escribió `Run /init as init process`.
+La entrada ELF de /bin/busybox en 0x40b300 completó ENDBR64 en CPL 3.
+Retomar `3e ff e0` en 0x4a2fd1, un salto indirecto de BusyBox.
+Falta comprobar la salida del proceso, su PID y el acceso por consola.
+Sin disco ni ramdisk, esperar únicamente el error de VFS documentado
+en [el control de 0.68](CPU-SM-X910.md).
 La cobertura del perfil SSE/SSE2 es parcial.
 Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.

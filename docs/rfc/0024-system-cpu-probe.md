@@ -1287,3 +1287,55 @@ inmediato, los bits superiores de RAX, las banderas, IOPL, otras
 anchuras, puertos vecinos y rechazo de escrituras. Las dos pruebas
 largas verifican el RIP, los bytes, el puerto y la huella a la llegada
 del kernel al primer IN y comprueban el valor al completar la lectura.
+
+### Saltos relativos con prefijo CS · 0.67
+
+En modo largo, el prefijo CS no añade una base a la dirección de
+destino del salto relativo. El desplazamiento parte del final de toda
+la instrucción. Para 2E E9 y 2E EB el motor de sistema reutiliza el
+decodificador de JMP con el RIP del opcode. Conserva el prefijo y el
+desplazamiento completo en la clave de caché y el tamaño de lectura.
+Se mantiene el tratamiento anterior de CALL con prefijo CS.
+
+Se verifica que los saltos de 8 y 32 bits no escriben en la pila ni
+alteran las banderas, que un cambio de desplazamiento invalida el
+resultado y que se comprueban permisos al cruzar de página. Un caso
+reubica la secuencia de salto, llamada, escritura de R8 en la pila y
+retorno observada en el ELF. Las pruebas de la imagen comprueban el
+destino al ejecutar los seis bytes en 0xffffffff81995326.
+
+
+### Comprobación de selectores y entrada en modo usuario · 0.68
+
+Las instrucciones [VERR y VERW](https://www.felixcloutier.com/x86/verr:verw)
+leen un selector de 16 bits. La CPU de sistema usa el registro o la
+dirección efectiva calculada por el decodificador, incluidas las formas
+con REX, SIB y desplazamientos relativos a RIP. Comprueba los límites
+de GDT o LDT, el tipo y los niveles de privilegio. Un selector inválido
+deja ZF a cero. Un fallo de acceso al operando o descriptor conserva
+RIP y las banderas para reintentar. La lectura del operando se hace con
+los permisos del programa y la del descriptor con privilegio de sistema.
+
+En la dirección 0xffffffff81001892 del ELF original hay siete NOP.
+Durante el arranque se observó 0F 00 2D A7 tras SWAPGS, una forma de
+VERW relativa a RIP. El [código de salida a espacio de usuario de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/nospec-branch.h)
+usa esa instrucción. Prisma actualiza ZF y conserva el selector. Esto no acredita mitigaciones microarquitectónicas
+del procesador anfitrión.
+
+El informe conserva el primer RIP y su sucesor solo tras completar una
+instrucción que empezó con CPL 3. Una excepción, una lectura fallida o
+un IRETQ desde CPL 0 no marcan ese evento. Se distingue del anuncio que
+imprime Linux antes de ejecutar /init y de la salida que emita el proceso.
+El BusyBox de diagnóstico tiene la entrada ELF 0x40b300. Su llamada
+relativa con prefijo 67 mantiene el ancho de RIP y de la pila en modo
+largo. El control cubre desplazamientos positivos y negativos y un
+intento de escribir la pila desde CPL 3 en una página del supervisor.
+
+### Prueba de control sin raíz · 0.68
+
+La imagen de control sin initramfs ni disco llega al error de montaje
+de VFS. La prueba comprueba el mensaje final, el tipo de parada, el
+número de pasos, el RIP y la huella. Los perfiles anteriores y las
+ejecuciones más cortas siguen rechazando todos los pánicos. La prueba
+con initramfs rechaza explícitamente cualquier pánico. La interfaz
+explica la diferencia antes de elegir entre los dos arranques.

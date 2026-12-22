@@ -4,6 +4,98 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## BusyBox amd64 entra en modo usuario · APK 0.68-lab
+
+La SM-X910 ejecutó el kernel de Parrot 7.5 y el initramfs de diagnóstico
+con la CPU de Prisma. Tras el anuncio de /init el motor registró la primera
+instrucción completada en CPL 3 en el paso 3 188 375 533. El RIP pasó de
+0x40b300 a 0x40b304, que corresponde a ENDBR64 en la entrada del ELF
+verificado de BusyBox. El script /init usa /bin/sh, enlace a ese binario.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 409 009 | `54e536fe4100969e` | 6 026 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 808 826 | 1 551 430 906 | 2 800 872 638 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+Tras otros 33 476 pasos el motor se detuvo en 0x4a2fd1. El ELF y la
+lectura del invitado coinciden en `3e ff e0`, un salto indirecto por RAX
+con prefijo NOTRACK. El último mensaje de COM1 sigue siendo el anuncio
+del kernel. Quedan por comprobar la salida del script, la identidad del
+proceso desde el invitado y la terminal. Esta prueba usa el kernel extraído
+y un archivo de diagnóstico sin disco. El arranque de la ISO sigue pendiente.
+
+El control sin ramdisk reproduce el pánico de VFS de 0.67 al no tener raíz.
+La prueba exige la huella y el diagnóstico exactos solo para ese control.
+
+### Validación de 0.68
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `2a30eb3e8570c8c6ed5fe469078c974a10ce510b2c49b709adc05bd7195063dc` |
+| Informe con initramfs | `27ed7111f6880246ec3670a76ac24b965d72afc3e5399ac0a14c2e08fe688250` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 257 pruebas de sistema en WSL y 246 en ARM64. Las cuatro de
+imagen quedan fuera del auxiliar ARM64. Las dos rutas actuales se
+ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 309 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bj*`, `sys001iEntryBJ`,
+`fluidSys001bj`. Capturas `sys001bj_init-tail.png` y `sys001bj_ex-tail.png`.
+
+## Linux anuncia el inicio de /init · APK 0.67-lab
+
+El intérprete de WSL comprobó el destino del salto con prefijo CS.
+La traza del JIT en la SM-X910 coincidió con la del intérprete. Con el initramfs
+de diagnóstico Linux completó las dos comprobaciones de mapeos W+X
+y escribió `Run /init as init process`. Esta línea registra un intento.
+Aún no se comprobó ninguna instrucción del proceso en CPL 3 en esta versión.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 359 915 | `fca20f7cffaf7c38` | 6 026 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 791 717 | 1 551 414 878 | 2 800 829 875 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+Con el archivo, tras SWAPGS, Prisma se detuvo en 0xffffffff81001892
+con 0F 00 2D A7. En el ELF original hay siete NOP. Linux sustituyó esa
+secuencia durante el arranque. Sin disco ni ramdisk VFS no pudo montar la
+raíz. El control terminó en un pánico de Linux en unknown-block(0,0).
+
+### Validación de 0.67
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `7b51f273ca7e9aef006124002ad575801d6dab57359aa6e7bcee06722aea2786` |
+| Informe con initramfs | `6bc7a891691509c5c750656f221c5c9698bc9c23fc5d67925e307dbd91e5465b` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 251 pruebas locales con recorrido corto y 240 en ARM64.
+Se conserva el fallo del recorrido amplio de WSL en `sys001iEntryBI`.
+La aserción de ausencia de pánico rechazó el control sin raíz.
+La corrección posterior exige ese fallo de VFS concreto y mantiene el
+rechazo de pánicos en la ruta con initramfs. Registros `sys001bi*`,
+`fluidSys001bi` y capturas `sys001bi_init-tail.png` y `sys001bi_ex-tail.png`.
+
 ## Linux supera el sondeo PS/2 y registra rtc0 · APK 0.66-lab
 
 El kernel de Parrot completó la consulta del i8042 en las dos rutas de
