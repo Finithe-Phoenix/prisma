@@ -1135,6 +1135,47 @@ fn scalar_moves_touch_exactly_one_operand_even_across_a_page_boundary() {
 }
 
 #[test]
+fn scalar_single_debian_grep_computes_ratio_and_reads_exactly_four_bytes() {
+    let code = [
+        0xf3, 0x49, 15, 0x2a, 0xc7, 0xf3, 15, 0x5e, 0xc1, 15, 0x2f, 5, 0x6e, 0x8d, 0, 0, 0xf3,
+        0x4c, 15, 0x2c, 0xf8,
+    ];
+    let mut m = guest(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[15] = 7;
+    m.frame.set_xmm(0, [0x55; 16]);
+    m.frame.set_xmm(1, u128::from(2f32.to_bits()).to_le_bytes());
+    m.ram
+        .write(ENTRY + 16 + 0x8d6e, &4f32.to_le_bytes())
+        .unwrap();
+    for i in 0..4 {
+        let pc = m.rip;
+        assert_eq!(
+            m.step(&mut t),
+            Ok(Step::System),
+            "step {i} at {pc:x} {:?}",
+            prisma_decoder::decode_one_at(&code[(pc - ENTRY) as usize..], 0, pc)
+        );
+    }
+    assert_eq!(m.frame.cf, 1);
+    let mut want = [0x55; 16];
+    want[..4].copy_from_slice(&3.5f32.to_le_bytes());
+    assert_eq!(m.frame.xmm(0), Some(want));
+    assert_eq!(
+        (m.frame.gpr[15], m.frame.rflags & 0x8d5, m.fpu.mxcsr),
+        (3, 1, 0x1fa0)
+    );
+    let mut m = guest(&[15, 0x2f, 0, 0xf3, 15, 0x5e, 0]);
+    m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+    m.ram.write(0x3ffc, &0f32.to_le_bytes()).unwrap();
+    m.frame.gpr[0] = 0x3ffc;
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.frame.rflags & 0x8d5, 0x40);
+    assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+    assert_eq!((m.rip, m.fpu.mxcsr), (ENTRY + 3, 0x1f80));
+}
+
+#[test]
 fn scalar_double_conversions_merge_high_half_and_commit_precision() {
     let mut t = Translator::for_dispatch();
     for (rex, input, expected) in [
@@ -1178,6 +1219,7 @@ fn scalar_compare_and_arithmetic_keep_exception_cases_restartable() {
             m.frame.set_xmm(1, [0; 16]);
             assert_eq!(m.step(&mut t), Ok(Step::System));
             assert_eq!(m.frame.rflags, flags | 2);
+            assert_eq!(m.frame.cf, flags & 1);
         }
     }
     for (prefix, op, value, mxcsr) in [

@@ -357,12 +357,13 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
             // Leave repeat prefixes on other instructions for their own decoders.
             [0xf2] | [0xf2, 0x40..=0x4f] => continue,
             [0xf2, tail @ ..] if matches!(tail, [0xff, ..] | [0x40..=0x4f, 0xff, ..]) => (tail, 1),
-            // The system interpreter rejects NaNs before updating flags, so COMISD
-            // and UCOMISD share the register comparison IR for finite operands.
-            [0x66, 15, 0x2f] | [0x66, 0x40..=0x47, 15, 0x2f] => continue,
-            [0x66, 15, 0x2f, 0xc0..=0xff] | [0x66, 0x40..=0x47, 15, 0x2f, 0xc0..=0xff] => {
+            // COMIS and UCOMIS agree for finite values. Reject NaNs before
+            // updating flags and preserve the original opcode in the cache.
+            [15, 0x2f, rest @ ..]
+            | [0x40..=0x47 | 0x66, 15, 0x2f, rest @ ..]
+            | [0x66, 0x40..=0x47, 15, 0x2f, rest @ ..] => {
                 compact = code;
-                compact[i - 1] = 0x2e;
+                compact[i - rest.len()] = 0x2e;
                 (&compact[..=i], 0)
             }
             [0x66, 0x3e, ..] => {

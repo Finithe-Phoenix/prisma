@@ -1384,7 +1384,7 @@ fn decode_cvtsi2sd(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep != Some(0xF2)
+    if !matches!(prefixes.rep, Some(0xF2 | 0xF3))
         || prefixes.operand_override
         || prefixes.lock
         || prefixes.segment.is_some()
@@ -1392,6 +1392,11 @@ fn decode_cvtsi2sd(
     {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
+    let precision = if prefixes.rep == Some(0xf3) {
+        FpSize::F32
+    } else {
+        FpSize::F64
+    };
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
     let int_size = if prefixes.rex.w {
@@ -1430,7 +1435,7 @@ fn decode_cvtsi2sd(
         Op::IntToFpScalar(IntToFpScalar {
             value,
             int_size,
-            fp_size: FpSize::F64,
+            fp_size: precision,
         }),
     ));
     stmts.push(Stmt::new(
@@ -1451,7 +1456,7 @@ fn decode_cvttsd2si(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep != Some(0xF2)
+    if !matches!(prefixes.rep, Some(0xF2 | 0xF3))
         || prefixes.operand_override
         || prefixes.lock
         || prefixes.segment.is_some()
@@ -1459,6 +1464,16 @@ fn decode_cvttsd2si(
     {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
+    let precision = if prefixes.rep == Some(0xf3) {
+        FpSize::F32
+    } else {
+        FpSize::F64
+    };
+    let width = if precision == FpSize::F32 {
+        OpSize::I32
+    } else {
+        OpSize::I64
+    };
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
     let src = if modrm.mod_ == 3 {
@@ -1478,17 +1493,14 @@ fn decode_cvttsd2si(
         let scalar = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(scalar),
-            Op::LoadMem(LoadMem {
-                addr,
-                size: OpSize::I64,
-            }),
+            Op::LoadMem(LoadMem { addr, size: width }),
         ));
         let src = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(src),
             Op::XmmFromGpr(XmmFromGpr {
                 value: scalar,
-                size: OpSize::I64,
+                size: width,
             }),
         ));
         src
@@ -1503,7 +1515,7 @@ fn decode_cvttsd2si(
         Some(converted),
         Op::FpToIntScalar(FpToIntScalar {
             value: src,
-            fp_size: FpSize::F64,
+            fp_size: precision,
             int_size,
         }),
     ));
@@ -2101,7 +2113,7 @@ fn decode_scalar_fp_bin(
     opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
-    if prefixes.rep != Some(0xF2)
+    if !matches!(prefixes.rep, Some(0xF2 | 0xF3))
         || prefixes.operand_override
         || prefixes.lock
         || prefixes.segment.is_some()
@@ -2116,6 +2128,16 @@ fn decode_scalar_fp_bin(
         0x5C => VecFpBinOpKind::Sub,
         0x5E => VecFpBinOpKind::Div,
         _ => return Err(crate::DecodeError::UnsupportedOpcode(opcode)),
+    };
+    let precision = if prefixes.rep == Some(0xf3) {
+        FpSize::F32
+    } else {
+        FpSize::F64
+    };
+    let width = if precision == FpSize::F32 {
+        OpSize::I32
+    } else {
+        OpSize::I64
     };
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
@@ -2142,17 +2164,14 @@ fn decode_scalar_fp_bin(
         let scalar = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(scalar),
-            Op::LoadMem(LoadMem {
-                addr,
-                size: OpSize::I64,
-            }),
+            Op::LoadMem(LoadMem { addr, size: width }),
         ));
         let rhs = alloc_ref(stmts);
         stmts.push(Stmt::new(
             Some(rhs),
             Op::XmmFromGpr(XmmFromGpr {
                 value: scalar,
-                size: OpSize::I64,
+                size: width,
             }),
         ));
         rhs
@@ -2164,7 +2183,7 @@ fn decode_scalar_fp_bin(
             op,
             lhs,
             rhs,
-            size: FpSize::F64,
+            size: precision,
         }),
     ));
     stmts.push(Stmt::new(
@@ -2658,8 +2677,24 @@ fn decode_ucomi(
         let (addr, actual_used) =
             emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         debug_assert_eq!(actual_used, used);
+        let width = if size == FpSize::F32 {
+            OpSize::I32
+        } else {
+            OpSize::I64
+        };
+        let scalar = alloc_ref(stmts);
+        stmts.push(Stmt::new(
+            Some(scalar),
+            Op::LoadMem(LoadMem { addr, size: width }),
+        ));
         let rhs = alloc_ref(stmts);
-        stmts.push(Stmt::new(Some(rhs), Op::LoadVec(LoadVec { addr })));
+        stmts.push(Stmt::new(
+            Some(rhs),
+            Op::XmmFromGpr(XmmFromGpr {
+                value: scalar,
+                size: width,
+            }),
+        ));
         rhs
     };
     stmts.push(Stmt::new(
@@ -13864,6 +13899,33 @@ mod tests {
                 Stmt { result: None, op: Op::StoreMem(StoreMem { value: stored, size: OpSize::I64, .. }) },
             ] if vector == value && scalar == stored
         ));
+    }
+
+    #[test]
+    fn scalar_single_memory_operands_read_only_the_requested_width() {
+        for (code, expected) in [
+            (&[15, 0x2e, 0][..], OpSize::I32),
+            (&[0x66, 15, 0x2e, 0], OpSize::I64),
+            (&[0xf3, 15, 0x2a, 0], OpSize::I32),
+            (&[0xf3, 0x48, 15, 0x2a, 0], OpSize::I64),
+            (&[0xf3, 0x48, 15, 0x2c, 0], OpSize::I32),
+            (&[0xf3, 15, 0x5e, 0], OpSize::I32),
+            (&[0xf2, 15, 0x5e, 0], OpSize::I64),
+        ] {
+            for i in 0..code.len() {
+                assert_eq!(
+                    decode_one(&code[..i], 0),
+                    Err(crate::DecodeError::Truncated)
+                );
+            }
+            let d = decode_one(code, 0).unwrap();
+            assert_eq!(d.bytes_consumed, code.len());
+            assert!(d
+                .stmts
+                .iter()
+                .any(|s| matches!(&s.op,Op::LoadMem(m) if m.size==expected)));
+            assert!(!d.stmts.iter().any(|s| matches!(s.op, Op::LoadVec(_))));
+        }
     }
 
     #[test]
