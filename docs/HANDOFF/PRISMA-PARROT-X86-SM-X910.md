@@ -2,10 +2,12 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.55-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.57-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 179 599 282 pasos en BSR con memoria, 0xffffffff81484928.
+primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
+la calibración. El kernel espera por falta de FPU. La prueba termina
+por límite de pasos en el manejador. Para continuar, implementar x87.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.
 Linux anunció SLUB, el aislamiento de tablas, ftrace y RCU. Pasó la
 consulta del i8254 por los puertos 0x43 y 0x40. Linux leyó las máscaras
@@ -19,8 +21,8 @@ No se ha alcanzado una terminal.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
 El control privilegiado mínimo de F3-SYS-001 pasó. La cobertura de ISA
-sigue incompleta. Para continuar el arranque, pasar el trabajo activo al
-reloj de F3-SYS-002 y conservar las pruebas de CPU. El escritorio ARM64 con PRoot conserva
+sigue incompleta. Retomar F3-SYS-001 y conservar las pruebas de reloj
+e interrupciones de F3-SYS-002. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
 con copia local y respaldo en la rama de archivo. Quedan dos archivos previos
 del diagnóstico de banderas en WSL. No incluirlos en commits ajenos.

@@ -2,9 +2,15 @@
 
 ## F3-SYS-002 · SM-X910 · 22 de diciembre de 2026
 
+La [prueba extensa 0.57](HANDOFF/CPU-SM-X910.md) verificó IRQ0 e IRETQ
+en Linux. La corrección de POP RSP resolvió el pánico de 0.56.
+La calibración finalizó. El kernel queda en HLT por falta de x87.
+Retomar F3-SYS-001. Mantener las verificaciones del control de CPU y
+la consola. F3-SYS-002 sigue abierto para reinicio, dispositivos y MMU.
+
 La [prueba extensa 0.55](HANDOFF/CPU-SM-X910.md) pasó de earlyser0 a
-ttyS0 y Linux indicó que mantiene el modo PIC. Falta BSR con memoria
-relativa a RIP. Verificar la entrega de IRQ0 al kernel por separado.
+ttyS0 y Linux indicó que mantiene el modo PIC. BSR con memoria relativa
+a RIP se incorporó en el ciclo de 0.56 y 0.57.
 
 La [prueba extensa 0.54](HANDOFF/CPU-SM-X910.md) leyó el reloj CMOS.
 Linux anunció `jiffies` y se detuvo en REP STOSW. La 0.55 cubrió el orden
@@ -12,8 +18,7 @@ Linux anunció `jiffies` y se detuvo en REP STOSW. La 0.55 cubrió el orden
 
 La [prueba extensa 0.53](HANDOFF/CPU-SM-X910.md) superó la consulta
 de las máscaras del 8259A. Linux anunció 32 IRQ y escribió al puerto
-0x70. Verificar por separado cuándo recibe
-el kernel la primera IRQ0. La prueba del manejador propio ya pasa.
+0x70. Pasó la prueba del manejador propio de IRQ0.
 
 La [prueba extensa 0.52](HANDOFF/CPU-SM-X910.md) superó las lecturas
 del temporizador con un reloj virtual determinista. Linux inició ftrace

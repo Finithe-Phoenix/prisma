@@ -2,15 +2,16 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.55](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.57](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
 Linux anunció SLUB, el aislamiento de tablas de páginas, ftrace y RCU.
 Superó la consulta de máscaras del 8259A y leyó el reloj CMOS.
-Linux activó ttyS0 y mantuvo el modo PIC. La parada está en BSR con
-memoria. Faltan la terminal interactiva, el initramfs y el disco.
+Linux activó ttyS0, recibió IRQ0 en modo PIC y completó la calibración.
+El kernel espera en HLT al no encontrar una FPU. Retomar x87 en F3-SYS-001.
+Faltan la terminal interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -103,6 +104,9 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [x] Probar en la SM-X910 el subconjunto de modo largo para LGDT, LIDT,
   LTR, HLT con reanudación, cambio de pila, protección de CR2 e IRETQ.
   Verificar RDMSR, WRMSR, SWAPGS, SYSCALL y SYSRETQ en el diagnóstico.
+- [ ] Implementar el estado x87 por vCPU y las operaciones de sistema,
+  guardado, restauración y excepciones precisas. Verificar la inicialización
+  de Linux y la salida del bucle HLT por falta de FPU en la tableta.
 - [ ] Ampliar el modelo de estado con registros de control y de segmento,
   MSR, tablas de descriptores, niveles de privilegio, cambios de modo,
   interrupciones, excepciones precisas y retorno al contexto interrumpido.
@@ -188,8 +192,9 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [x] Leer el reloj CMOS de laboratorio desde el kernel en la SM-X910.
 - [x] Verificar el traspaso de earlyser0 a ttyS0 y la salida por COM1
   después de desactivar la consola temprana.
-- [ ] Verificar IRQ0 dentro del kernel invitado. Integrar hora real
-  y persistencia del calendario en el perfil de instalación.
+- [x] Verificar IRQ0 dentro del kernel invitado, retorno a la misma pila
+  y dirección con IRETQ y fin de la calibración.
+- [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

@@ -951,3 +951,40 @@ esa palabra y las escrituras de los elementos anteriores. La prueba
 cambia AX y mapea la página antes del reintento para comprobar que
 solo se escribe la palabra restante. Con RCX cero se comprueba la
 lectura del opcode y su fallo con NX activado y desactivado.
+
+### BSF y BSR con fuente en memoria · 0.56
+
+El decodificador de sistema calcula los operandos con ModR/M, SIB,
+desplazamiento y RIP de la instrucción siguiente. El motor solicita los
+bytes del código a través de la MMU hasta completar la dirección y
+comprueba el permiso de lectura de los datos. Se admiten tamaños de
+16, 32 y 64 bits y bases FS y GS. Se rechazan LOCK, F2 y direcciones
+de 32 bits. La ruta F3 heredada conserva la interpretación de búsqueda
+de bit de esta CPU sin ABM ni BMI1.
+
+El valor cero activa ZF y el perfil conserva el destino indefinido.
+El índice de un valor distinto de cero sustituye los bits bajos del
+destino de 16 bits o escribe un resultado extendido con ceros.
+Un fallo al leer la segunda página debe conservar el destino y ZF.
+Se prueban ambas bases de segmento, las longitudes incompletas y el
+operando de Parrot en 0xffffffff83ff1320 desde 0xffffffff81484928.
+
+### Restauración de RSP durante IRQ0 · 0.57
+
+En la imagen de Parrot 7.5 la ruta de interrupción guarda RSP en
+[R11] en 0xffffffff8217893a, cambia a la pila de interrupciones y
+ejecuta POP RSP en 0xffffffff82178955. El decodificador anterior
+sumaba 8 al puntero recién recuperado. Para el destino RSP de 64 bits
+se conserva el valor leído, pues la escritura del destino sustituye
+el incremento de la pila. Se comprueban 5C y 8F C4, las variantes
+con REX.B que seleccionan R12, el retorno posterior y el fallo de
+lectura entre páginas. La máquina admite 8F /0 con destino de registro
+de 64 bits. La variante de memoria de 8F queda fuera del perfil.
+
+La prueba registra la primera interrupción del controlador, el número
+de entregas y el primer IRETQ que recupera RIP y RSP de esa interrupción.
+IRQ0 es la única entrada física conectada en este perfil. La consola
+se comprueba cuando cambia su longitud. Una línea completa de pánico
+de Linux detiene el diagnóstico con error y conserva COM1 para análisis.
+
+Referencia de la secuencia de [POP](https://www.felixcloutier.com/x86/pop).

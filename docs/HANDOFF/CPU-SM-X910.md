@@ -4,6 +4,87 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux recibe IRQ0 y completa la calibración · APK 0.57-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+En 0.57 el kernel de Parrot 7.5 recibió el vector 0x30 del 8259A.
+El primer IRETQ volvió al RIP y RSP previos. La consola registró
+`Calibrating delay loop... 98.04 BogoMIPS (lpj=164864)`. Este valor
+solo describe la calibración del bucle de Linux.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos al alcanzar el límite | 4 294 967 295 |
+| Primera interrupción | paso 1 179 598 703 en 0xffffffff81299437 |
+| Primer retorno coincidente | paso 1 179 603 260 |
+| Entregas del temporizador | 1 058 227 |
+| Huella de RIP y registros generales | `a3b81df12b7b594b` |
+| JIT en la SM-X910 | 1 190 256 862 instrucciones y 1 185 749 297 aciertos |
+| Reutilizaciones de IR | 3 827 530 240 |
+| Última instrucción completada | 0xffffffff814384b9 |
+| RIP al agotar el presupuesto | 0xffffffff814384bb |
+| SHA-256 del APK instalado | `6adecd71df77d636bc3a6e29d271902cc67350e005b48f55a7744e43c8e90785` |
+| SHA-256 del informe extenso | `08f1c69e8a238b40a31172e4a7cd7300ac69786255b5f91a04b715824af603be` |
+
+### Siguiente requisito de CPU
+
+La consola muestra `x86/fpu: Giving up, no FPU found and no math emulation present`.
+En el ELF verificado, 0xffffffff83ae49bd prueba el bit de FPU. Si está a cero
+se imprime ese mensaje y 0xffffffff83ae49cd ejecuta HLT seguido de EB FD.
+Las interrupciones despiertan la CPU y el retorno conduce al mismo HLT.
+El mensaje posterior de inicialización del generador aleatorio confirma
+actividad del reloj. No hay avance hacia una terminal. El RIP final ocurre
+dentro de la atención de una interrupción. Aumentar el límite no soluciona
+la ausencia de FPU.
+
+La otra rama llega a 0xffffffff812f1cd0 y a FNINIT en 0xffffffff812f1d0f.
+Consultar la [inicialización de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/fpu/init.c).
+En el decodificador de usuario FNINIT se admite sin efectos. La máquina
+requiere palabras de control y estado, etiquetas y registros de 80 bits
+por vCPU, salvado y restauración, CR0 y excepciones. Mantener CPUID
+coherente con la capacidad implementada. No forzar el salto del kernel.
+La imagen ejecuta FXSAVE en 0xffffffff83ae49ee con destino relativo a
+RIP en 0xffffffff83c4ade0 y lee MXCSR_MASK a +28. Probar el guardado
+de 512 bytes alineados a 16, restauración de etiquetas y registros,
+permisos entre páginas, MXCSR y su máscara, CR4.OSFXSR y los fallos
+precisos antes de anunciar FXSR. Referencias de
+[FNINIT](https://www.felixcloutier.com/x86/finit:fninit),
+[FXSAVE](https://www.felixcloutier.com/x86/fxsave) y
+[FXRSTOR](https://www.felixcloutier.com/x86/fxrstor).
+Separar la comprobación x87 de las capacidades SIMD y XSAVE.
+
+### Fallo reproducido en 0.56
+
+La lectura de BSR pasó. En la primera prueba extensa, COM1 registró
+un fallo de captura en cero, error 0x10 y pánico al terminar la tarea
+inactiva. La prueba agotó el límite en la espera tras el pánico. El
+manejador de IRQ usa POP RSP para recuperar la pila original. Una
+prueba aislada reprodujo 0xD008 en lugar de 0xD000. Tras corregirlo
+Linux pasó la calibración. Se añadieron [pruebas y detección de pánico](../rfc/0024-system-cpu-probe.md).
+Se detuvo deliberadamente la ejecución larga de WSL de 0.56 al confirmar
+el mismo bucle. Se conservan `sys001iEntryAX.log`, salida 101 por SIGTERM,
+`sys001iEntryAX-stop.log` y `sys001ax_ex-full.txt`. La prueba previa
+`sys001ayBefore` falló por el incremento extra. La primera corrección
+dejó pendiente admitir 8F C4 en el perfil, registrado en `sys001aytest`.
+Ambas salidas 101 se conservaron. El reintento pasó con `sys001ayRetry`.
+
+### Validación de 0.57
+
+Pasaron 195 pruebas de sistema en WSL y 190 en ARM64. La prueba con
+la imagen privada se ejecutó desde la aplicación. Pasaron 307 pruebas
+del decodificador, cinco de integración, 22 de Android locales y
+1 188 de CTest. También pasaron formato, Clippy en host y ARM64 y
+ASan de Rust con detección de fugas. Los dos informes extensos de
+la tableta fueron idénticos. El intérprete en WSL coincidió en pasos,
+huella, RIP, entregas, retorno y los 6 734 caracteres de COM1.
+La pila al interrumpir en WSL fue 0xffffffff83203e08. Se compararon
+tres controles de CPU y tres pruebas cortas. El sondeo inicial de
+siete minutos venció. Se recogió el informe de la misma ejecución
+ya finalizada y se amplió el sondeo a once minutos en la repetición.
+Se verificaron las huellas del APK instalado, el kernel y el marcador
+persistente de ARM64. Registros `sys001ay*`, `sys001iEntryAY`,
+`fluidSys001ay` y capturas `sys001ay_ex-done.png` y `sys001ay_ex-tail.png`.
+
 ## Parrot activa ttyS0 y permanece en modo PIC · APK 0.55-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
