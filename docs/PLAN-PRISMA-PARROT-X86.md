@@ -2,6 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
+La [primera prueba de CPU](HANDOFF/CPU-SM-X910.md) ejecuta tres bloques JIT.
 El arranque del kernel por Prisma sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -98,7 +99,7 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [ ] Probar CPUID, HLT y reanudación, CLI/STI, RDMSR/WRMSR, LGDT/LIDT,
   INVLPG, IRETQ, SYSCALL/SYSRET y accesos inválidos. Mantener las
   restricciones del modo usuario. Validar el orden de memoria antes de SMP.
-- [ ] Elegir una única ruta de CPU para el APK y demostrar que el código de
+- [x] Elegir una única ruta de CPU para el APK y demostrar que el código de
   diagnóstico x86 pasa por ella. Comparar registros, memoria y excepciones
   con resultados de referencia y rechazar instrucciones desconocidas.
 

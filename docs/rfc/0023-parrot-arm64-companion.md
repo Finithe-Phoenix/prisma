@@ -64,17 +64,16 @@ from the guest package manager and require no Android system privileges.
 
 ## Local browsing, Plasma and 3D
 
-The Internet action opens the Android WebView in an unexported activity.
-This keeps page rendering outside the PRoot process tree. HTTPS navigation
-uses Android DNS and TLS. The guest launcher sends one bounded request by
-atomic rename inside the private runtime directory. A foreground desktop
-checks the scheme, authority and port before opening it. The page has
-no JavaScript interface to the shell or local files. Only install trusted
-guest software. PRoot shares the app UID and is not a security boundary.
+The guest Firefox ESR launcher owns HTTP and HTTPS handling. Existing
+prisma-web desktop IDs and pinned shortcuts resolve to the same Linux
+executable. The previous Android request watcher and WebView were removed
+in F3-SYS-000. A missing or failing guest executable reports a local error.
+A Firefox content crash remains visible inside the browser. Only install
+trusted guest software. PRoot shares the app UID and is not a security boundary.
 
 The guest tracks Android DNS changes while either session is running.
 With Android Private DNS active the app does not copy plaintext resolvers
-to the guest. The WebView remains available. XFCE and Plasma have separate
+to the guest. XFCE and Plasma have separate
 configuration directories in the same persistent home. The Plasma option
 uses plasma-desktop, kwin-x11, Konsole and Dolphin with a session bus.
 The Android host owns the system services. xdg-utils and libglib2.0-bin

@@ -11,6 +11,10 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
+El [APK 0.9 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó un programa
+x86-64 de prueba en la SM-X910, con tres bloques JIT y cinco instrucciones
+de control interpretadas por Prisma. La fase de CPU continúa abierta.
+
 ## Inventario anterior
 
 > Foto del estado real con evidencia de `archivo:línea`. Generado verificando

@@ -1,5 +1,15 @@
 # Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
 
+## Última prueba · F3-SYS-001
+
+El APK 0.9-lab en la tablet incluye la [prueba de CPU](CPU-SM-X910.md).
+Se completaron tres ciclos con el traductor Rust de Prisma y controles de
+privilegio. El programa es fijo y no tiene memoria de invitado. Reanudar la
+fase 1 antes de introducir un kernel. El escritorio ARM64 con PRoot conserva
+sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
+con copia local y respaldo en la rama de archivo. Quedan dos archivos previos
+del diagnóstico de banderas en WSL. No incluirlos en commits ajenos.
+
 ## Inicio autorizado · F3-SYS-000
 
 El 21 de diciembre de 2026 Danny dio el arranque. En `32df7e12` se retiraron
