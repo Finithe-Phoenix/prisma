@@ -114,6 +114,7 @@ pub(super) enum Event {
 #[derive(Default)]
 pub(super) struct Machine {
     pub(super) ram: Ram,
+    pub(super) cache: super::jit::Cache,
     pub(super) shutdown: bool,
     pub(super) frame: CpuStateFrame,
     pub(super) control: Control,

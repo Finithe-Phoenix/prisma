@@ -403,3 +403,49 @@ pub(super) fn fast_call() -> Result<(u64, u64, usize)> {
     }
     Err(Error::Execution)
 }
+
+// Loop over one translated ADD, then replace it through a second virtual page.
+// The final branch to the original RIP must see the new MOV and HLT.
+const REWRITE: u64 = 0x2700;
+fn rewrite_image() -> Result<Machine> {
+    let mut m = paged_image()?;
+    m.rip = REWRITE;
+    m.ram.write(PTE, &0x2003u64.to_le_bytes())?;
+    m.ram.write(PHYSICAL, &[0xb8, 42, 0, 0, 0, 0xf4, 0, 0])?;
+    let mut code = vec![
+        0xb9, 3, 0, 0, 0, 0xb8, 38, 0, 0, 0, 0x83, 0xc0, 1, 0xe2, 0xfb,
+    ];
+    for (op, addr) in [
+        (0xa3, PHYSICAL + 8),
+        (0xa1, PHYSICAL),
+        (0xa3, LINEAR + 0x70a),
+    ] {
+        code.extend([0x48, op]);
+        code.extend(addr.to_le_bytes());
+    }
+    code.extend([0xeb, (-37i8) as u8]);
+    m.ram.write(REWRITE, &code)?;
+    Ok(m)
+}
+
+pub(super) fn rewrite() -> Result<(u64, u64)> {
+    let mut m = rewrite_image()?;
+    let mut translator = Translator::for_dispatch();
+    for _ in 0..20 {
+        if m.control.halted {
+            let counts = (m.cache.hits, m.cache.changes);
+            if m.rip != REWRITE + 16
+                || m.frame.gpr[0] != 42
+                || m.frame.gpr[1] != 0
+                || m.ram.word(PHYSICAL + 8)? != 41
+                || counts != (2, 1)
+            {
+                return Err(Error::Execution);
+            }
+            m.cache.clear();
+            return Ok(counts);
+        }
+        m.step(&mut translator)?;
+    }
+    Err(Error::Execution)
+}

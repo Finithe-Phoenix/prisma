@@ -5,6 +5,7 @@ mod control;
 mod cpu;
 mod events;
 mod fast;
+mod jit;
 mod mmu;
 mod scenario;
 use control::{Control, Fault};
@@ -129,7 +130,9 @@ pub fn diagnostic() -> String {
     let events = scenario::run();
     let call = scenario::fast_call();
     let pages = scenario::paging();
-    let passed = pages.is_ok()
+    let rewrite = scenario::rewrite();
+    let passed = rewrite.is_ok()
+        && pages.is_ok()
         && call.is_ok()
         && events.is_ok()
         && blocked
@@ -156,6 +159,10 @@ pub fn diagnostic() -> String {
     };
     let paging=pages.map_or_else(|err|format!("MMU · fallo {err:?}"),
       |(linear,physical,result,blocks)|format!("32 bits → 64 bits · JIT × {blocks}\nCPUID · #PF(4) · CR2={linear:#x}\nINVLPG · {linear:#x} → {physical:#x} · dato={result}"));
+    let modification = rewrite.map_or_else(
+        |err| format!("JIT · fallo {err:?}"),
+        |(hits, changes)| format!("JIT · reutilizaciones {hits} · cambios {changes}"),
+    );
     let syscall = call.map_or_else(
         |err| format!("SYSCALL · fallo {err:?}"),
         |(entry, target, count)| {
@@ -177,7 +184,7 @@ pub fn diagnostic() -> String {
         },
     );
     format!(
-        "{result} · CPU x86-64 de prueba\n\nControl de privilegios\nCPL 0  {} · RIP {:#x} · RAX={}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nInterrupciones y retorno\n{}\n\n{syscall}\n\n{paging}\n\nPrueba aislada sin kernel ni disco.\n\nTraza inicial\n{}",
+        "{result} · CPU x86-64 de prueba\n\nControl de privilegios\nCPL 0  {} · RIP {:#x} · RAX={}\nCPL 3  {} · RIP {:#x}\nSin JIT  {}\n\nInterrupciones y retorno\n{}\n\n{syscall}\n\n{paging}\n{modification}\n\nPrueba aislada sin kernel ni disco.\n\nTraza inicial\n{}",
         kernel_exit, BASE + cpu.offset as u64, cpu.frame.gpr[0],
         fault, BASE + user.offset as u64, gate, detail, cpu.trace
     )

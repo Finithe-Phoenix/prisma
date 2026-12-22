@@ -158,3 +158,45 @@ fn restricted_jit_accepts_no_memory_operands() {
     let mut m = configured();
     assert_eq!(system(&mut m, &[0x0f, 0x05]), Err(Error::Unsupported));
 }
+
+#[test]
+fn loop_and_jump_preserve_flags_and_check_branch_before_decrement() {
+    let mut m = rewrite_image().unwrap();
+    m.frame.gpr[1] = 2;
+    m.frame.rflags = 0x247;
+    m.rip = REWRITE + 13;
+    system(&mut m, &[0xe2, 0xfb]).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.rflags),
+        (REWRITE + 10, 1, 0x247)
+    );
+    m.rip += 3;
+    system(&mut m, &[0xe2, 0xfb]).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.rflags),
+        (REWRITE + 15, 0, 0x247)
+    );
+    m.rip = REWRITE + 45;
+    let bytes = instruction(&mut m).unwrap();
+    system(&mut m, &bytes).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[1]), (REWRITE + 10, 0));
+    m.rip = (1 << 47) - 3;
+    assert_eq!(system(&mut m, &[0xe2, 0x10]), Err(Error::Address));
+    assert_eq!((m.rip, m.frame.gpr[1]), ((1 << 47) - 3, 0));
+}
+
+#[test]
+fn alias_write_changes_instruction_and_execute_permission_is_rechecked() {
+    let mut m = rewrite_image().unwrap();
+    m.rip += 10;
+    assert_eq!(&instruction(&mut m).unwrap()[..3], &[0x83, 0xc0, 1]);
+    let new = m.ram.read::<8>(PHYSICAL).unwrap();
+    m.store(LINEAR + 0x70a, &new, 0).unwrap();
+    assert_eq!(&instruction(&mut m).unwrap()[..5], &[0xb8, 42, 0, 0, 0]);
+    m.control.paging.set_nxe(true);
+    m.ram
+        .write(0xb010, &((1u64 << 63) | 0x2007).to_le_bytes())
+        .unwrap();
+    m.control.paging.flush();
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(17)));
+}

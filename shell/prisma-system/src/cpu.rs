@@ -2,7 +2,7 @@
 use super::control::Fault;
 use super::events::{Error, Event, Machine};
 use super::mmu::Mode;
-use prisma_runtime::executor::{execute_block, gpr::RSP, EXIT_NORMAL};
+use prisma_runtime::executor::gpr::RSP;
 use prisma_translator::Translator;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -28,6 +28,22 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     let len = match code {
+        [op @ (0xe2 | 0xeb), rel, ..] => {
+            let next = pc.wrapping_add(2);
+            let count = m.frame.gpr[1].wrapping_sub(1);
+            let target = if *op == 0xeb || count != 0 {
+                super::events::canonical(next.wrapping_add_signed(i64::from(*rel as i8)))?
+            } else {
+                next
+            };
+            if *op == 0xe2 {
+                m.frame.gpr[1] = count;
+            }
+            m.rip = target;
+            m.control.after_ordinary();
+            m.frame.rflags &= !(1 << 16);
+            return Ok(());
+        }
         [15, 0xa2, ..] => {
             super::mmu::cpuid(&mut m.frame);
             2
@@ -109,7 +125,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [0xea, ..] if !long => 7,
             [15, 1, 0x15 | 0x1d, ..] => 7,
             [15, 0 | 1 | 0x20 | 0x22, ..] => 3,
-            [15, ..] => 2,
+            [15 | 0xe2 | 0xeb, ..] => 2,
             [0x83, ..] => 3,
             [0xb8..=0xba, ..] => 5,
             [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
@@ -131,20 +147,16 @@ pub(super) fn jit_len(code: &[u8]) -> Option<usize> {
 }
 
 fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]) -> Result<()> {
-    let (block, end) = translator
-        .translate_dispatch_instruction(m.rip, bytes)
-        .map_err(|_| Error::Unsupported)?;
-    if end || block.code.is_empty() || block.guest_bytes != bytes.len() {
-        return Err(Error::Unsupported);
-    }
-    m.frame.exit_reason = EXIT_NORMAL;
-    execute_block(&block.code, &mut m.frame).map_err(|_| Error::Execution)?;
-    if m.frame.exit_reason != EXIT_NORMAL {
-        return Err(Error::Execution);
-    }
+    m.cache.run(
+        translator,
+        m.rip,
+        m.control.paging.mode,
+        bytes,
+        &mut m.frame,
+    )?;
     m.control.after_ordinary();
     m.frame.rflags &= !(1 << 16);
-    m.rip = m.rip.wrapping_add(block.guest_bytes as u64);
+    m.rip = m.rip.wrapping_add(bytes.len() as u64);
     Ok(())
 }
 
@@ -174,6 +186,7 @@ impl Machine {
                 ) => {
                     event = match (event, err) {
                         (Event::DoubleFault, _) => {
+                            self.cache.clear();
                             self.shutdown = true;
                             return Err(Error::Shutdown);
                         }

@@ -265,31 +265,54 @@ impl std::error::Error for ExecError {}
 /// [`ExecError`] if the executable buffer cannot be allocated/written/protected,
 /// or [`ExecError::WrongArch`] on a non-ARM64 host.
 pub fn execute_block(body: &[u8], state: &mut CpuStateFrame) -> Result<(), ExecError> {
-    use crate::jit_memory::ExecBuffer;
+    let block = InstalledBlock::install(body)?;
+    // SAFETY: same translated-body ABI as the one-shot executor.
+    unsafe { block.run(state) }
+}
 
-    let code = wrap_block(body);
-    let mut buf = ExecBuffer::alloc(code.len()).map_err(ExecError::Alloc)?;
-    if !buf.write(&code) {
-        return Err(ExecError::Write);
-    }
-    buf.make_executable().map_err(ExecError::Protect)?;
+/// A sealed, owned translation. Dropping it releases its W^X mapping.
+pub struct InstalledBlock {
+    buffer: crate::jit_memory::ExecBuffer,
+}
 
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: `code` is a valid AAPCS64 `extern "C" fn(*mut CpuStateFrame)` —
-        // the prologue moves the x0 argument into x27, the body addresses guest
-        // state through x27 and clobbers only caller-saved / prologue-saved
-        // registers, and the epilogue restores callee-saved registers and
-        // returns. `buf` is read+execute and is kept alive across the call.
-        let entry: extern "C" fn(*mut CpuStateFrame) =
-            unsafe { core::mem::transmute(buf.as_ptr()) };
-        entry(state);
-        Ok(())
+impl InstalledBlock {
+    pub fn install(body: &[u8]) -> Result<Self, ExecError> {
+        use crate::jit_memory::ExecBuffer;
+
+        let code = wrap_block(body);
+        let mut buf = ExecBuffer::alloc(code.len()).map_err(ExecError::Alloc)?;
+        if !buf.write(&code) {
+            return Err(ExecError::Write);
+        }
+        buf.make_executable().map_err(ExecError::Protect)?;
+
+        Ok(Self { buffer: buf })
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let _ = state;
-        Err(ExecError::WrongArch)
+
+    /// Run the installed translation with the block ABI.
+    ///
+    /// # Safety
+    /// The caller must install only trusted backend output conforming to
+    /// `wrap_block` and validate its memory and register assumptions on each call.
+    pub unsafe fn run(&self, state: &mut CpuStateFrame) -> Result<(), ExecError> {
+        let buf = &self.buffer;
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: `code` is a valid AAPCS64 `extern "C" fn(*mut CpuStateFrame)` —
+            // the prologue moves the x0 argument into x27, the body addresses guest
+            // state through x27 and clobbers only caller-saved / prologue-saved
+            // registers, and the epilogue restores callee-saved registers and
+            // returns. `buf` is read+execute and is kept alive across the call.
+            let entry: extern "C" fn(*mut CpuStateFrame) =
+                unsafe { core::mem::transmute(buf.as_ptr()) };
+            entry(state);
+            Ok(())
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (state, buf);
+            Err(ExecError::WrongArch)
+        }
     }
 }
 
