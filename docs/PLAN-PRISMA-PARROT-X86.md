@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.63](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.64](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -13,8 +13,8 @@ Linux activó ttyS0, recibió IRQ0 en modo PIC y completó la calibración.
 Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE. VFS registró el montaje
 inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó devtmpfs.
 Linux completó el sondeo del bus vacío. Superó PAUSE y registró el RTC.
-Con el initramfs de diagnóstico Linux anunció el inicio de la extracción.
-Retomar XADD con GS. Sin ramdisk llegó a la detección serie en 0x4E.
+Con el initramfs de diagnóstico Linux liberó 2 148 KiB tras la extracción.
+En ambas rutas se identificó ttyS0 como 16550A. Retomar el sondeo de COM2.
 Faltan PID 1, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -215,7 +215,9 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   y dirección con IRETQ y fin de la calibración.
 - [x] Construir en Rust el CPIO de diagnóstico y comprobar que Linux
   detecta su posición, tamaño e inicio de extracción en la tableta.
-- [ ] Completar la extracción y demostrar que el invitado inicia /init.
+- [x] Verificar que Linux libera el initrd sin anunciar fallo de extracción
+  y detecta la UART 16550A en 0x3F8.
+- [ ] Demostrar que el invitado inicia /init.
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.

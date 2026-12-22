@@ -1230,3 +1230,29 @@ de IOPL, el rechazo de escrituras, de otros anchos y de puertos vecinos.
 La CPU de sistema admite INC y DEC de byte del grupo FE mediante el IR
 existente y conserva CF. Las pruebas verifican AL, AH, registros con REX,
 operandos de memoria y el resultado ENODEV del código de Linux.
+
+### Memoria por CPU y detección del puerto serie · 0.64
+
+El [decodificador](../../shell/prisma-decoder/src/decode.rs) acepta
+XADD con FS o GS cuando el destino es memoria con direccionamiento de
+64 bits. Usa el mismo cálculo de dirección del IR que otros operandos
+segmentados. La base se lee al ejecutar la instrucción, incluso si el
+IR ya estaba en caché. Se rechazan REP, los destinos de registro con
+prefijo de segmento y la combinación de segmento con dirección de 32 bits.
+
+El intérprete de sistema maneja 65 48 0F C1 02. Suma RAX al valor de
+64 bits en GS:[RDX], devuelve el valor anterior en RAX y actualiza las
+banderas. Al fallar la escritura de la segunda página se preservan
+ambas mitades, RIP, los registros y las banderas para reintentar. Las
+pruebas también cubren el alias AH en un operando relativo a RIP.
+El control de la imagen con ramdisk comprueba la dirección anterior,
+la huella, los cinco bytes y la siguiente dirección en el kernel real.
+
+El [sondeo de Fintek](https://github.com/torvalds/linux/blob/master/drivers/tty/serial/8250/8250_fintek.c)
+consulta las parejas 0x4E/0x4F y 0x2E/0x2F. El perfil carece de Super
+I/O. Las escrituras de índice de ese sondeo se descartan y la lectura
+de datos da 0xFF. Los controles cubren los cuatro valores de entrada,
+la selección de 0x23, la salida, los anchos y los privilegios.
+El control sin ramdisk comprueba el primer OUT en 0xffffffff81d01780.
+El mensaje de detección de ttyS0 identifica el UART existente en 0x3F8.
+La recepción interactiva y las interrupciones de ese UART siguen pendientes.

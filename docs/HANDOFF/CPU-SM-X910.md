@@ -4,6 +4,61 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux libera el initrd y detecta ttyS0 · APK 0.64-lab
+
+En **Kernel amd64** elegir **Probar con initramfs** tras el resultado
+corto. Después de XADD en 0xffffffff8176dc31 el kernel anunció
+`Freeing initrd memory: 2148K`, sin error de extracción registrado.
+A continuación inicializó FUSE y detectó una UART 16550A en 0x3F8 con
+IRQ 4. **Prueba extensa** llegó al mismo sondeo tras superar el primer
+OUT de Fintek en 0xffffffff81d01780. Sigue pendiente comprobar PID 1.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 1 529 327 288 | `0dfe823cfaf8ef23` | 1 049 |
+| Sin ramdisk | 1 521 016 586 | `63b60c093e0d4789` | 1 025 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 670 574 008 | 668 815 018 | 1 388 326 590 |
+| Sin ramdisk | 667 161 695 | 665 503 792 | 1 380 811 760 |
+
+En ambas rutas el último RIP completado es 0xffffffff81cf9738. La
+siguiente instrucción es IN AL, DX en 0xffffffff81cf973c, puerto
+0x2F9. El [controlador serie](https://github.com/torvalds/linux/blob/master/drivers/tty/serial/8250/8250_port.c)
+comprueba si el registro IER retiene los bits escritos. Retomar el
+sondeo de las [tres UART ausentes](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/serial.h)
+sin cambiar el estado de COM1.
+
+### Validación de 0.64
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `feac05d3b4e34caaa085c13583eed31b004e800d599828ef4df7e7295098b8ef` |
+| Informe con initramfs | `4210200bb633d6420326dde0c3e305f70400717521ada06d12c50cef757dbddb` |
+| Informe sin ramdisk | `a9f4555ea10ecf0d4eef21adea39212c0f47745c239f9baaa0ebc8494bc7fc1f` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 12 279 y 12 119 caracteres respectivamente.
+
+Se muestreó el proceso 20857 durante los últimos dos ciclos con ramdisk.
+En el primero el RSS pasó de 312 488 a 161 632 KiB y en el segundo de
+312 168 a 161 204 KiB. En ambas muestras posteriores se contaron 24
+hilos y 2 754 mapas frente a 25 hilos y 2 943 mapas durante la ejecución.
+Los descriptores pasaron de 194 a 194 y de 194 a 192. Datos locales en
+`sys001bf-stats.txt`. Es una observación corta. La verificación de
+reinicios prolongados sigue abierta.
+
+Pasaron 244 pruebas de sistema en WSL y 233 en ARM64. Las cuatro de
+imagen quedan fuera del auxiliar ARM64 y se usan las dos rutas actuales
+en el APK. Pasaron 150 pruebas del backend y dos de integración, 309 del
+decodificador y cinco de integración, formato, Clippy en ambos destinos,
+ASan con detección de fugas, 22 pruebas de Android y 1 188 de CTest.
+Registros `sys001bf*`, `sys001iEntryBF`, `fluidSys001bf`. Capturas
+`sys001bf_init-tail.png` y `sys001bf_ex-tail.png`.
+
 ## Linux comienza a extraer el initramfs · APK 0.63-lab
 
 En **Kernel amd64**, esperar el resultado corto y elegir **Probar con

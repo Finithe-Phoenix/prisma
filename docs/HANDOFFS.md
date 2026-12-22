@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Detección de ttyS0 · 22 de diciembre de 2026
+
+La [prueba de 0.64](HANDOFF/CPU-SM-X910.md) registró la liberación
+del initrd. Ambas rutas detectaron ttyS0 y se detuvieron al leer 0x2F9.
+Proseguir con las UART ausentes y conservar el estado de COM1.
+
 ## F3-SYS-002 · Initramfs de diagnóstico · 22 de diciembre de 2026
 
 La [prueba de 0.63](HANDOFF/CPU-SM-X910.md) llegó al inicio de la
