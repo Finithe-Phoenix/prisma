@@ -788,6 +788,61 @@ fn shifted(a: u64, kind: u8, count: u8, size: Size, prior: u64) -> Result<(u64, 
     ))
 }
 
+fn double_shift(m: &mut Machine, code: &[u8]) -> Result<u64> {
+    use prisma_decoder::ShiftTarget;
+    use prisma_ir::SegmentReg;
+    let d = prisma_decoder::system_double_shift64(code, m.rip, &m.frame.gpr)
+        .map_err(|_| Error::Unsupported)?;
+    let bits = d.size.bit_width();
+    let n = u32::from(d.count) & if bits == 64 { 63 } else { 31 };
+    // Intel leaves 17..31 undefined for a 16-bit operand.
+    if n > bits {
+        return Err(Error::Unsupported);
+    }
+    let width = bits as usize / 8;
+    let mask = d.size.mask();
+    let src = m.frame.gpr[d.source as usize] & mask;
+    let (old, address) = match d.destination {
+        ShiftTarget::Register(r) => (m.frame.gpr[r as usize], None),
+        ShiftTarget::Memory { offset, segment } => {
+            let base = match segment {
+                None => 0,
+                Some(SegmentReg::Fs) => m.frame.fs_base,
+                Some(SegmentReg::Gs) => m.frame.gs_base,
+                _ => return Err(Error::Unsupported),
+            };
+            let addr = base.wrapping_add(offset);
+            (m.read_for_write(addr, width)?, Some(addr))
+        }
+    };
+    let a = old & mask;
+    let mut flags = m.frame.rflags;
+    let value = if n == 0 {
+        a
+    } else {
+        let (result, carry) = if d.right {
+            ((a >> n) | (src << (bits - n)), a >> (n - 1))
+        } else {
+            ((a << n) | (src >> (bits - n)), a >> (bits - n))
+        };
+        let r = result & mask;
+        flags = (flags & !(CF | SF | ZF | PF)) | status(r, d.size) | (carry & CF);
+        if n == 1 {
+            flags = (flags & !OF) | (((r ^ a) >> (bits - 1)) << 11);
+        }
+        r
+    };
+    if let Some(addr) = address {
+        m.store(addr, &value.to_le_bytes()[..width], m.control.cpl)?;
+    } else if let ShiftTarget::Register(r) = d.destination {
+        let keep = if bits == 16 { old & !mask } else { 0 };
+        m.frame.gpr[r as usize] = keep | value;
+    }
+    m.frame.rflags = flags;
+    m.frame.cf = flags & CF;
+    Ok(d.bytes_consumed as u64)
+}
+
 fn shift_memory(m: &mut Machine, code: &[u8]) -> Result<u64> {
     use prisma_ir::SegmentReg;
     let d = prisma_decoder::system_shift_memory64(code, m.rip, &m.frame.gpr)
@@ -1009,6 +1064,9 @@ fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
 
 // Long-mode operations outside the general IR interpreter.
 pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    if matches!(operands(code), [15, 0xa4 | 0xa5 | 0xac | 0xad, ..]) {
+        return double_shift(m, code).map(Some);
+    }
     if matches!(operands(code), [15, 0xbc | 0xbd, 0..=0xbf, ..]) {
         return scan_memory(m).map(Some);
     }

@@ -477,6 +477,15 @@ fn trace(
                     );
                 }
                 1_241_570_663 => assert_eq!(m.rip, 0xffff_ffff_8134_8236),
+                1_264_963_248 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_813e_e115, 0x4ef4_e615_deef_622a)
+                    );
+                    assert_eq!(m.fetch::<5>(m.rip), Ok([0x48, 15, 0xac, 0xd0, 32]));
+                    assert_eq!(m.fences, 126);
+                }
+                1_264_963_249 => assert_eq!(m.rip, 0xffff_ffff_813e_e11a),
                 _ => {}
             }
         }
@@ -959,17 +968,21 @@ mod tests {
             );
             assert!(r.serial.contains("x86/fpu: x87 FPU will use FXSAVE"));
             assert!(!r.serial.contains("Giving up, no FPU found"));
+            assert_eq!(
+                r.context.first_irq,
+                Some((
+                    0x30,
+                    1_179_598_703,
+                    0xffff_ffff_8129_9437,
+                    0xffff_ffff_8320_3e08
+                ))
+            );
+            assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
-                assert_eq!(
-                    r.context.first_irq,
-                    Some((
-                        0x30,
-                        1_179_598_703,
-                        0xffff_ffff_8129_9437,
-                        0xffff_ffff_8320_3e08
-                    ))
-                );
-                assert_eq!(r.context.resumed, Some(1_179_603_260));
+                if limit >= 1_264_963_249 {
+                    assert!(r.steps >= 1_264_963_249, "{r:?}");
+                    assert!(r.serial.contains("VFS: Finished mounting rootfs on nullfs"));
+                }
                 if limit >= 1_241_570_663 {
                     assert!(r.steps >= 1_241_570_663, "{r:?}");
                     assert_eq!(
@@ -977,17 +990,6 @@ mod tests {
                         Some((1_183_143_682, 0xffff_ffff_83ae_39da))
                     );
                 }
-            } else {
-                assert_eq!(
-                    r.context.first_irq,
-                    Some((
-                        0x30,
-                        1_179_598_703,
-                        0xffff_ffff_8129_9437,
-                        0xffff_ffff_8320_3e08
-                    ))
-                );
-                assert_eq!(r.context.resumed, Some(1_179_603_260));
             }
         }
         if limit >= 1_179_599_282 {

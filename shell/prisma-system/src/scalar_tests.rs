@@ -4383,3 +4383,176 @@ fn ds_prefixed_updates_include_the_prefix_in_rip_and_fault_before_commit() {
         assert_eq!(rejected.rip, ENTRY);
     }
 }
+
+#[test]
+fn linux_double_shift_sequences_sample_sources_before_writeback() {
+    let mut t = Translator::for_dispatch();
+    for code in [[0x48, 15, 0xac, 0xd0, 32], [0x4d, 15, 0xac, 0xd0, 96]] {
+        let mut m = raw(&code);
+        let dst = if code[0] == 0x48 { 0 } else { 8 };
+        m.frame.gpr[dst] = 0x1234_5678_8000_0042;
+        m.frame.gpr[dst + 2] = 0xdead_beef_9876_5432;
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[dst], 0x9876_5432_1234_5678);
+        assert_eq!(m.frame.gpr[dst + 2], 0xdead_beef_9876_5432);
+        assert_eq!(
+            (m.rip, m.frame.cf, m.frame.rflags & 0xc5),
+            (ENTRY + 5, 1, 0x85)
+        );
+    }
+    let mut m = raw(&[0x66, 15, 0xa5, 0xc9]);
+    m.frame.gpr[1] = 0x1234_5678_8001;
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.frame.gpr[1], m.frame.cf, m.frame.rflags & 0x800),
+        (0x1234_5678_0003, 1, 0x800)
+    );
+}
+
+#[test]
+fn double_shift_checks_fetch_boundary_rip_and_fs_gs_sib() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x48, 15, 0xac, 0x15, 0, 0xe0, 0xff, 0xff, 32];
+    let mut m = raw(&[]);
+    m.rip = 0xe000 - code.len() as u64;
+    m.ram.write(m.rip, &code).unwrap();
+    m.ram
+        .write(0xc000, &0x9876_5432_0000_0000u64.to_le_bytes())
+        .unwrap();
+    m.frame.gpr[2] = 0x1122_3344;
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.ram.word(0xc000)),
+        (0xe000, Ok(0x1122_3344_9876_5432))
+    );
+    for segment in [0x64, 0x65] {
+        let code = [segment, 0x4f, 15, 0xa5, 0x54, 0x65, 0xfe];
+        let mut m = raw(&code);
+        if segment == 0x64 {
+            m.frame.fs_base = 0xb000;
+        } else {
+            m.frame.gs_base = 0xb000;
+        }
+        m.frame.gpr[13] = 0xffc;
+        m.frame.gpr[12] = 3;
+        m.frame.gpr[10] = 1 << 63;
+        m.frame.gpr[1] = 65;
+        m.ram.write(0xc000, &4u64.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.word(0xc000), Ok(9));
+        assert_eq!(m.rip, ENTRY + 7);
+    }
+}
+
+#[test]
+fn double_shift_write_fault_does_not_commit_flags_or_partial_bytes() {
+    let code = [0x66, 15, 0xa4, 0x13, 16];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[3] = 0xdfff;
+    m.frame.gpr[2] = 0x8001;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    m.ram.write(0xb070, &0xc001u64.to_le_bytes()).unwrap();
+    m.ram.write(0xdfff, &[0x42]).unwrap();
+    m.ram.write(0xc000, &[0x33]).unwrap();
+    let old = m.frame.gpr;
+    assert_eq!(system(&mut m, &code), Err(Error::PageFault(3)));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+        (ENTRY, 0xe000, 0x247, 1)
+    );
+    assert_eq!(m.frame.gpr, old);
+    assert_eq!(m.ram.read(0xdfff), Ok([0x42]));
+    assert_eq!(m.ram.read(0xc000), Ok([0x33]));
+    m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.load::<2>(0xdfff, 0), Ok([1, 0x80]));
+    assert_eq!((m.rip, m.frame.cf), (ENTRY + 5, 0));
+}
+
+#[test]
+fn double_shift_rejects_truncation_lock_and_undefined_word_counts() {
+    use prisma_decoder::{system_double_shift64, DecodeError};
+    let code = [0x65, 0x4f, 15, 0xac, 0x94, 0x65, 1, 2, 3, 4, 5];
+    for i in 0..code.len() {
+        assert_eq!(
+            system_double_shift64(&code[..i], ENTRY, &[0; 16]),
+            Err(DecodeError::Truncated)
+        );
+    }
+    let d = system_double_shift64(&code, ENTRY, &[0; 16]).unwrap();
+    assert_eq!((d.count, d.bytes_consumed), (5, code.len()));
+    for prefix in [0xf0, 0x67, 0xf3, 0xf2] {
+        assert!(system_double_shift64(&[prefix, 15, 0xac, 0xc0, 1], ENTRY, &[0; 16]).is_err());
+    }
+    let code = [0x66, 15, 0xa4, 0xc0, 17];
+    let mut m = raw(&code);
+    let before = (m.frame.gpr, m.frame.rflags, m.rip);
+    assert_eq!(system(&mut m, &code), Err(Error::Unsupported));
+    assert_eq!((m.frame.gpr, m.frame.rflags, m.rip), before);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux", not(miri)))]
+#[test]
+fn differential_double_shifts_against_native_x86_64() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [(&[0x66][..], 16), (&[][..], 32), (&[0x48][..], 64)] {
+        for right in [false, true] {
+            let code = [prefix, &[15, if right { 0xad } else { 0xa5 }, 0xd0]].concat();
+            let mut m = raw(&code);
+            for (old, src) in [
+                (0, 0),
+                (u64::MAX, 0),
+                (0, u64::MAX),
+                (0x5a5a_9000_ffff_8003, 0x8234_dead_0000_ffff),
+            ] {
+                for count in 0u8..=255 {
+                    let n = count & if width == 64 { 63 } else { 31 };
+                    if n > width {
+                        continue;
+                    }
+                    m.frame.gpr[0] = old;
+                    m.frame.gpr[1] = count.into();
+                    m.frame.gpr[2] = src;
+                    m.frame.rflags = 0x247;
+                    m.frame.cf = 1;
+                    m.rip = ENTRY;
+                    m.step(&mut t).unwrap();
+                    let mut expected = old;
+                    let flags: u64;
+                    macro_rules! native {
+                        ($op:literal,$args:literal) => {{
+                            // All inputs are registers and the stack is balanced.
+                            unsafe { core::arch::asm!(
+                                "cmp ecx,ecx","stc",concat!($op," ",$args,", cl"),
+                                "pushfq","pop {out}",inout("rax") expected,in("rdx") src,
+                                in("ecx") u32::from(count),out=lateout(reg) flags
+                            ); }
+                        }};
+                    }
+                    match (width, right) {
+                        (16, true) => native!("shrd", "ax, dx"),
+                        (16, false) => native!("shld", "ax, dx"),
+                        (32, true) => native!("shrd", "eax, edx"),
+                        (32, false) => native!("shld", "eax, edx"),
+                        (_, true) => native!("shrd", "rax, rdx"),
+                        (_, false) => native!("shld", "rax, rdx"),
+                    }
+                    let mask = match n {
+                        0 => 0x8d5,
+                        1 => 0x8c5,
+                        _ => 0xc5,
+                    };
+                    assert_eq!(
+                        (m.frame.gpr[0], m.frame.rflags & mask, m.frame.cf),
+                        (expected, flags & mask, flags & 1),
+                        "{width} {right} {count} {old:x} {src:x}"
+                    );
+                    assert_eq!(m.frame.gpr[2], src);
+                }
+            }
+        }
+    }
+}

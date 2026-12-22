@@ -320,6 +320,18 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
         if long
             && matches!(
                 super::scalar::operands(&bytes[..n]),
+                [15, 0xa4 | 0xa5 | 0xac | 0xad, ..]
+            )
+        {
+            match prisma_decoder::system_double_shift64(&bytes[..n], m.rip, &m.frame.gpr) {
+                Ok(_) => return Ok(bytes),
+                Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                Err(_) => return Err(Error::Unsupported),
+            }
+        }
+        if long
+            && matches!(
+                super::scalar::operands(&bytes[..n]),
                 [15, 0xae, ..] | [0xd9 | 0xdd, ..]
             )
         {

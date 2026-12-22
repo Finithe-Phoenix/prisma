@@ -376,6 +376,82 @@ pub fn system_division64(
     })
 }
 
+/// Destination of a double shift. The offset excludes FS/GS base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShiftTarget {
+    Register(Gpr),
+    Memory {
+        offset: u64,
+        segment: Option<SegmentReg>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoubleShift {
+    pub destination: ShiftTarget,
+    pub source: Gpr,
+    pub right: bool,
+    pub size: OpSize,
+    pub count: u8,
+    pub bytes_consumed: usize,
+}
+
+/// Decode SHLD/SHRD without touching guest memory. CL is sampled before writeback.
+pub fn system_double_shift64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<DoubleShift, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    let [15, op @ (0xa4 | 0xa5 | 0xac | 0xad)] =
+        bytes.get(start..start + 2).ok_or(DecodeError::Truncated)?
+    else {
+        return Err(DecodeError::UnsupportedOpcode(15));
+    };
+    if p.addr_override
+        || p.lock
+        || p.rep.is_some()
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Err(DecodeError::UnsupportedOpcode(*op));
+    }
+    let (mr, next) = parse_modrm(bytes, start + 2)?;
+    let imm = usize::from(op & 1 == 0);
+    let (destination, end) = if mr.mod_ == 3 {
+        (
+            ShiftTarget::Register(gpr_from_index(mr.rm | (u8::from(p.rex.b) << 3))),
+            next,
+        )
+    } else {
+        let (offset, end) =
+            system_address64(bytes, pc.wrapping_add(imm as u64), registers, &p, mr, next)?;
+        (
+            ShiftTarget::Memory {
+                offset,
+                segment: p.segment,
+            },
+            end,
+        )
+    };
+    if end + imm > 15 {
+        return Err(DecodeError::UnsupportedOpcode(*op));
+    }
+    Ok(DoubleShift {
+        destination,
+        source: gpr_from_index(mr.reg | (u8::from(p.rex.r) << 3)),
+        right: op & 8 != 0,
+        size: crate::prefixes::operand_size(&p, true),
+        count: if imm == 1 {
+            *bytes.get(end).ok_or(DecodeError::Truncated)?
+        } else {
+            registers[1] as u8
+        },
+        bytes_consumed: end + imm,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryShift {
     pub offset: u64,
