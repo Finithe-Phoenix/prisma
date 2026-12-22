@@ -571,7 +571,9 @@ pub fn decode_one_at(
             opcode_guest_pc,
             &mut stmts,
         )?,
-        tables::OneByteOpcode::Group4 => decode_group4(&prefixes, bytes, cursor, &mut stmts)?,
+        tables::OneByteOpcode::Group4 => {
+            decode_group4(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
+        }
         tables::OneByteOpcode::Group5 => {
             decode_group5(&prefixes, bytes, cursor, opcode_guest_pc, &mut stmts)?
         }
@@ -3754,6 +3756,7 @@ fn decode_group4(
     prefixes: &PrefixSet,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     if prefixes.rep.is_some() || prefixes.segment.is_some() {
@@ -3798,7 +3801,17 @@ fn decode_group4(
         emit_alu_flags_preserve_carry(stmts, kind, value, one, size);
         Ok(2)
     } else {
-        let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let rip_after = opcode_guest_pc.wrapping_add(1 + used as u64);
+        let (addr, actual_used) =
+            emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
+        debug_assert_eq!(actual_used, used);
+        let addr = if prefixes.addr_override {
+            let mask = emit_addr_const(stmts, u64::from(u32::MAX));
+            emit_addr_binop(stmts, BinOpKind::And, addr, mask)
+        } else {
+            addr
+        };
         let value = alloc_ref(stmts);
         stmts.push(Stmt::new(Some(value), Op::LoadMem(LoadMem { addr, size })));
         let result = alloc_ref(stmts);
@@ -19054,6 +19067,24 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn rip_byte_update_uses_busybox_next_ip() {
+        for (code, expected) in [
+            (&[0xfe, 0x05, 0xaf, 0xab, 7, 0][..], 0x55c9_9834_1a46),
+            (
+                &[0x40, 0xfe, 0x0d, 0xf0, 0xff, 0xff, 0xff],
+                0x55c9_982c_6e88,
+            ),
+            (&[0xfe, 0x04, 0x25, 0xaf, 0xab, 7, 0], 0x7abaf),
+        ] {
+            let d = decode_one_at(code, 0, 0x55c9_982c_6e91).unwrap();
+            assert_eq!(d.bytes_consumed, code.len());
+            assert!(matches!(&d.stmts[1].op,Op::Constant(c) if c.value==expected));
+            assert!(matches!(&d.stmts[2].op,Op::LoadMem(m) if m.addr==1));
+            assert!(matches!(&d.stmts[4].op,Op::StoreMem(m) if m.addr==1));
+        }
     }
 
     #[test]

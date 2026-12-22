@@ -5775,3 +5775,35 @@ fn rex_b_xchg_preserves_flags_and_feeds_unsigned_division() {
         assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY + 6, 3, 7));
     }
 }
+
+#[test]
+fn rip_byte_update_checks_write_permission_and_retries_exact_address() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    m.control.cpl = 3;
+    for (mr, initial, expected) in [(5, 255, 0), (13, 0, 255)] {
+        let mut code = vec![0xfe, mr];
+        code.extend_from_slice(&((0x4001i64 - ENTRY as i64 - 6) as i32).to_le_bytes());
+        m.ram.write(ENTRY, &code).unwrap();
+        m.ram.write(0x4000, &[42, initial, 24]).unwrap();
+        m.ram.write(0xb020, &0x4005u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.rip = ENTRY;
+        m.frame.rflags = 0x207;
+        m.frame.cf = 1;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(7))
+        );
+        assert_eq!(
+            (m.rip, m.frame.rflags, m.control.cr2),
+            (ENTRY, 0x207, 0x4001)
+        );
+        assert_eq!(m.ram.read::<3>(0x4000).unwrap(), [42, initial, 24]);
+        m.ram.write(0xb020, &0x4007u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.rflags & 1, m.frame.cf), (ENTRY + 6, 1, 1));
+        assert_eq!(m.ram.read::<3>(0x4000).unwrap(), [42, expected, 24]);
+    }
+}
