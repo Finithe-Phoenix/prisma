@@ -2,10 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.37-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.38-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 016 594 686 pasos en MUL RDX, 0xffffffff8142de20.
+parada tras 1 028 945 432 pasos en MOV con GS, 0xffffffff81349764.
+El kernel principal imprime su versión y mensajes de arranque por COM1.
 El perfil admite la consulta de configuración de un bus PCI vacío.
 No se ha alcanzado una terminal.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.

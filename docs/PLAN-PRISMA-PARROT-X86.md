@@ -2,12 +2,13 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.37](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.38](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
-GS. Superó XCHG AL,AH y se detuvo en MUL RDX en 0xffffffff8142de20.
-Faltan la consola, el initramfs y el disco.
+GS. El kernel principal activó `earlyser0` y escribió por COM1.
+Se detuvo en MOV con GS en 0xffffffff81349764. Faltan la terminal
+interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -118,6 +119,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   PCI temprana por IN y OUT en un bus vacío.
 - [x] Verificar XCHG en registros y memoria, bytes altos, REX, GS,
   dirección relativa a RIP y reintento de escritura al cruzar páginas.
+- [x] Probar MUL e IMUL con producto completo, CF y OF en los cuatro
+  anchos y contrastar 48 casos con x86-64 nativo.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.
@@ -146,6 +149,8 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   huella del recorrido en la tableta. La prueba usa el vmlinuz extraído.
 - [x] Verificar la descompresión por SHA-256 y el paso a la entrada del
   kernel principal en la SM-X910 con la imagen de laboratorio de Parrot 7.5.
+- [x] Verificar la salida del kernel principal por `earlyser0` en COM1
+  con la versión, el mapa E820, NX y los diagnósticos de CPU y ACPI.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

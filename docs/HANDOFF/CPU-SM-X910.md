@@ -4,6 +4,59 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Consola serie temprana de Linux · APK 0.38-lab
+
+En la SM-X910, **Kernel amd64** y **Prueba extensa** ejecutan el
+vmlinuz de Parrot 7.5 con Prisma. El kernel principal ya imprime por
+COM1 la versión `7.2.11+parrot7.1-amd64`, la línea de arranque, el mapa
+E820 y la activación de `earlyser0`. Se ven NX, llamadas estáticas
+de APIC y mensajes de PAT y ACPI. Hay cero bytes omitidos en COM1.
+El último mensaje observado corresponde a la verificación temprana de
+las tablas ACPI. Faltan la consola interactiva, initramfs, disco e ISO.
+
+Linux informa de un fabricante desconocido `Prisma64 CPU`, usa la
+inicialización genérica y advierte de posible inestabilidad. También
+informa que falta DMI válido, que MTRR está deshabilitado y que
+la CPU carece de PAT. Conservar estos diagnósticos. La línea de APIC
+solo acredita el establecimiento de llamadas estáticas. Todavía
+falta validar el controlador de interrupciones y los temporizadores.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 028 945 432 |
+| Avance desde 0.37 | 12 350 746 pasos |
+| Huella de RIP y registros generales | `c0a7aa0df43b9a68` |
+| JIT en la SM-X910 | 442 063 636 instrucciones y 440 400 574 aciertos |
+| Reutilizaciones de IR | 935 429 618 |
+| Última instrucción completada | 0xffffffff83b6f833 |
+| Operación pendiente | MOV con GS en 0xffffffff81349764 |
+| SHA-256 del APK instalado | `8074fdcd6578baf01370135e43de21fcaad0ac1b89732c6b8e5ddf6832880196` |
+| SHA-256 del informe extenso | `8873a9cb9612d92a32277eb96c8b85c24d90aa6f4b4ad1027241c823031efcb7` |
+
+El cambio `5ebdc7a8` pasó 135 pruebas de sistema en WSL, incluidas
+48 comparaciones de productos con x86-64 nativo, y 131 en ARM64 físico.
+Pasaron también el formato, Clippy en ambos destinos, ASan, 302 pruebas
+de decodificación, cinco de integración, 22 pruebas Android locales y
+1 188 con CTest. La comparación con WSL incluye las cinco muestras del ELF,
+su entrada, el recuento de pasos, la huella, el punto de parada y los 1 285 caracteres de COM1.
+Los tres controles de CPU, los tres recorridos breves y los tres extensos
+produjeron informes idénticos dentro de cada grupo.
+
+Los registros siguen el procedimiento de 0.36, esta vez con los prefijos
+`sys001af`, `fluidSys001af` y `sys001iEntryAF`. El código 101 de
+`sys001afclippy.log` se debió a cuatro literales de prueba con grupos
+de dígitos desiguales. Tras corregirlos, `sys001afRetrytest.log` y
+`sys001afRetryclippy.log` terminaron con código 0. Captura e informe en
+`sys001af_ex-done.png` y `sys001af_ex-full.txt`.
+
+### Próxima escritura con GS
+
+Los bytes 65 C6 05 68 0D C0 02 01 escriben 1 en el byte cuya dirección
+es la suma de GS.base y 0xffffffff83f4a4d4. Comprobar el RIP final
+0xffffffff8134976c, el tamaño del inmediato y los permisos de página.
+El filtro de segmentos en `decode_mov_rm_imm` rechaza la instrucción.
+Conservar las restricciones de la ruta de usuario.
+
 ## XCHG en el kernel · APK 0.37-lab
 
 En la SM-X910 elegir **Kernel amd64** y **Prueba extensa**. La misma
@@ -33,7 +86,7 @@ intérprete de WSL coincide en recuento, huella, última dirección y parada.
 Registros en el mismo directorio con prefijos `sys001ae`,
 `fluidSys001ae` y `sys001iEntryAE`.
 
-### Siguiente operación en Rust
+### Diagnóstico anterior a 0.38
 
 Los bytes 48 F7 E2 multiplican RAX por RDX con resultado de 128 bits.
 El kernel copia la mitad superior en RSI en 0xffffffff8142de23 y vuelve
@@ -500,6 +553,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | IN y OUT | Despacho de puertos privado por máquina | Ancho, permisos, ambas palabras de configuración PCI y aislamiento de COM1 | `kernel_early_pci_word_query_selects_each_lane_on_the_empty_bus` y 0.36 |
 | XCHG de registros | Dos cargas, dos escrituras, AH en intérprete y SPL con REX en JIT | Estado de RAX, RSP y banderas tras intercambio y repetición | `kernel_xchg_swaps_both_halves_of_ax_without_touching_flags_or_rsp` y 0.37 |
 | XCHG de memoria | AtomicXchg y MMU en una vCPU | RIP, GS, #PF de escritura, reintento con y sin LOCK | `xchg_memory_faults_as_write_before_changing_either_operand` y 0.37 |
+| MUL e IMUL de un operando | IR de producto completo, UMulHi y SMulHi | Alias de AH y RDX, CF, OF, fallo de lectura y 48 casos nativos | `differential_pair_products_against_native_x86_64` y 0.38 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

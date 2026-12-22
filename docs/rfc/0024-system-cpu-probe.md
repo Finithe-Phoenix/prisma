@@ -608,3 +608,26 @@ con o sin LOCK. Solo se publica el nuevo registro tras la escritura.
 La exclusión depende de la propiedad de la RAM por la única vCPU
 durante todo el paso. Para SMP o DMA concurrente habrá que revisar ese
 supuesto. El perfil de sistema rechaza LOCK entre registros.
+
+### Productos de doble ancho con F6 y F7 · 0.38
+
+En la CPU de sistema, [MUL](https://www.felixcloutier.com/x86/mul) e
+[IMUL de un operando](https://www.felixcloutier.com/x86/imul) pasan
+por el intérprete del IR de Rust. El decodificador lee los operandos
+antes de escribir el resultado. Usa AX para 8 bits y el par de registros
+de datos y acumulador para 16, 32 y 64 bits. En 64 bits se interpretan
+Mul y UMulHi o SMulHi. La mitad superior se calcula con u128 o i128.
+La caché conserva el tamaño decodificado y si el producto tiene signo.
+
+CF y OF reflejan si la mitad superior difiere de cero en MUL o de la
+extensión de signo de la mitad inferior en IMUL. Las demás banderas
+aritméticas, indefinidas para estas formas, mantienen el valor anterior.
+No usar la ruta de JIT restringido hasta que pueda publicar también
+las banderas del producto completo. Ante fallo de lectura se descartan
+los registros y las banderas calculados localmente.
+
+La prueba diferencial de x86-64 comprueba ambos productos para cuatro
+anchos y seis pares de operandos por ancho. Compara RAX, RDX, CF y OF.
+En ARM64 se comprueban además las formas del kernel, los alias de byte
+alto y el reintento de una lectura mediante GS relativa al final de la
+instrucción, con la segunda página de solo lectura.

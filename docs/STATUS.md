@@ -6,16 +6,19 @@
 
 Parrot ARM64 comparte el kernel Android. El ensayo de la ISO amd64 en QEMU
 llegó a Live. Prisma Core ya ejecuta las primeras rutinas del kernel
-amd64. Falta llegar a una consola. Firefox ESR en Linux falló incluso con contenido local y la
+amd64. Falta llegar a una consola interactiva. Firefox ESR en Linux falló incluso con contenido local y la
 navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.37 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.38 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
-El kernel llegó a MUL RDX en 0xffffffff8142de20 tras 1 016 594 686 pasos.
+Se activó la consola serie temprana del kernel principal en COM1.
+Linux usó la inicialización genérica para `Prisma64 CPU` y advirtió
+sobre posible inestabilidad. Se detuvo en MOV con GS en
+0xffffffff81349764 tras 1 028 945 432 pasos.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
