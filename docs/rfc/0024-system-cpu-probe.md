@@ -1273,3 +1273,17 @@ anchos y puertos vecinos. La prueba con la imagen de Parrot exige que
 ambas rutas lleguen al mismo IN AL, DX con la huella ya observada en
 la SM-X910 y completen la lectura. El control con initramfs también
 comprueba que Linux liberó el initrd sin registrar fallo de extracción.
+
+### Controlador PS/2 ausente · 0.66
+
+El hardware del perfil no incluye un i8042. La máquina devuelve 0xFF
+en lecturas de un byte de estado y datos por 0x64 y 0x60. El
+[controlador de Linux](https://github.com/torvalds/linux/blob/master/drivers/input/serio/i8042.c)
+acota su intento de vaciar el búfer si el bit de salida permanece
+activo. Esta detección no proporciona teclado ni ratón al invitado.
+
+Se comprueban lecturas repetidas, las formas IN con DX y con puerto
+inmediato, los bits superiores de RAX, las banderas, IOPL, otras
+anchuras, puertos vecinos y rechazo de escrituras. Las dos pruebas
+largas verifican el RIP, los bytes, el puerto y la huella a la llegada
+del kernel al primer IN y comprueban el valor al completar la lectura.

@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.65](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.66](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -15,7 +15,8 @@ inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó devtmpfs.
 Linux completó el sondeo del bus vacío. Superó PAUSE y registró el RTC.
 Con el initramfs de diagnóstico Linux liberó 2 148 KiB tras la extracción.
 Ambas rutas detectaron ttyS0 y superaron el sondeo de las tres UART
-ausentes. Retomar la consulta del controlador i8042 por el puerto 0x64.
+ausentes. Linux descartó el i8042 y registró rtc0. Retomar el salto
+relativo con prefijo CS en 0xffffffff81995326.
 Faltan PID 1, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -219,6 +220,7 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 - [x] Verificar que Linux libera el initrd sin anunciar fallo de extracción
   y detecta la UART 16550A en 0x3F8.
 - [x] Distinguir el IER de COM1 de los tres puertos serie ausentes.
+- [x] Verificar el sondeo limitado del i8042 ausente y el registro de rtc0.
 - [ ] Demostrar que el invitado inicia /init.
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.
 - [ ] Completar el kernel mínimo, consola, reloj, temporizadores,

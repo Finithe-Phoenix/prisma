@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Registro de rtc0 · 22 de diciembre de 2026
+
+La [prueba de 0.66](HANDOFF/CPU-SM-X910.md) superó el sondeo PS/2,
+registró el reloj y cargó el certificado del kernel. Ambas rutas
+llegaron a un salto relativo con prefijo CS en 0xffffffff81995326.
+
 ## F3-SYS-002 · Sondeo de PS/2 · 22 de diciembre de 2026
 
 La [prueba de 0.65](HANDOFF/CPU-SM-X910.md) completó el sondeo de

@@ -4,6 +4,53 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux supera el sondeo PS/2 y registra rtc0 · APK 0.66-lab
+
+El kernel de Parrot completó la consulta del i8042 en las dos rutas de
+**Kernel amd64**. Indicó que no había controlador, registró rtc0 y
+ajustó la hora con el reloj de laboratorio. También anunció PF_INET6,
+PF_PACKET, taskstats y la carga del certificado incluido en la imagen.
+Estos mensajes no acreditan conectividad ni una hora sincronizada.
+Persisten los avisos de MCE y de falta de microcódigo para el modelo
+de CPU actual. Sigue pendiente comprobar el inicio de /init.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 1 975 661 726 | `eac65daecb0172fb` | 2 388 |
+| Sin ramdisk | 1 968 244 145 | `1050201015dc6991` | 2 367 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 901 979 853 | 899 427 318 | 1 796 209 212 |
+| Sin ramdisk | 899 123 208 | 896 676 260 | 1 789 612 862 |
+
+El último mensaje de COM1 fue `Key type fscrypt-provisioning registered`.
+En ambos casos el último RIP completado es 0xffffffff81995324.
+Retomar 0xffffffff81995326, bytes 2E E9 14 95 7F 00. El ELF verificado
+contiene un salto relativo con prefijo CS a 0xffffffff8218e840.
+Comprobar los seis bytes en ejecución y el destino en el siguiente paso.
+
+### Validación de 0.66
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `092f4f1ccc364c47620ddba4402ad37045cc1943eb8ecd2ce2c21d4c8e5a34b7` |
+| Informe con initramfs | `846484b72b4d62b47972593078aef27b44c47473072a91b3a4c0282b6df04372` |
+| Informe sin ramdisk | `ab2bfe42b221aa863e7eadd93effbee6af213e4cc0329a4c1084410343911f40` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 13 648 y 13 488 caracteres respectivamente.
+
+Pasaron 247 pruebas de sistema en WSL y 236 en ARM64. Las cuatro de
+imagen quedan fuera del auxiliar ARM64. Las dos rutas actuales se
+ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 309 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bh*`, `sys001iEntryBH`,
+`fluidSys001bh`. Capturas `sys001bh_init-tail.png` y `sys001bh_ex-tail.png`.
+
 ## Linux completa el sondeo serie · APK 0.65-lab
 
 Las dos rutas de **Kernel amd64** superaron el sondeo de las UART
