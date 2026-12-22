@@ -1,0 +1,943 @@
+diff --git a/docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md b/docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md
+index 96cc37b7f856c2df6f42f886d44f1d60c79ec21f..5ebbcf412ac6d88dc9a88572dcefeddeafbd79dc 100644
+--- a/docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md
++++ b/docs/HANDOFF/HANDOFF-codex-executor-2026-11-23.md
+@@ -188,6 +188,35 @@ C = !CF. SUB/CMP y JB/JAE son correctos. Evidencia estatica en
+ `A1-12/probe/report.md`; no se ha ejecutado en ARM64 ni se ha relacionado con la
+ corrupcion de A4.
+
++#### 5.4 Banderas y asignacion de registros (2026-11-30)
++
++Sin correccion de produccion todavia. `shell/prisma-translator/tests/fused_flags.rs`
++(nuevo, sin commit) ejecuta el ARM64 emitido en un evaluador de test y lo compara
++con x86 nativo: 96 653 casos, 55 969 fallan fusionados y 54 314 separados. Los
++conteos mezclan varias causas y los domina AF; no miden un solo bug. Logs en
++`~/prisma-logs/JA-fix/` y `~/prisma-logs/clobber-audit/`.
++
++- **R0, causa mas grave:** `lowerer.rs:3051` asigna registros con `ref % 8` y no
++  comprueba si el valor anterior sigue vivo. Una instruccion con mas de ocho
++  referencias puede leer un operando ya sobrescrito. Comprobado en el codigo
++  emitido para el Oh My Posh fijado:
++  - `0x140038d03 or rcx,[rax+rbx*8+0x40]` emite `orr x10, x9, x9`: RCX se pierde.
++  - `0x140044860 and [r8+r13*8+0x40],r11` emite `and x10, x9, x9` y reescribe el
++    mismo valor: la mascara R11 se pierde.
++- Auditoria estatica de `.text` (1 571 034 instrucciones enteras revisadas; 56 756
++  vectoriales, FP o atomicas sin revisar): 236 con resultado de datos incorrecto,
++  20 con escritura a memoria incorrecta y 143 401 con solo banderas (AF). El
++  barrido es lineal: parte puede ser datos, no codigo. Son iguales en la ruta
++  fusionada y en la de despacho.
++- **Pista para A4, sin demostrar:** las dos instrucciones anteriores operan sobre
++  mapas de bits en +0x40, como los de `pallocData` de Go.
++- D1 (JA/JBE tras ADD/INC/DEC), D2 (SETB/CMOVB pisan NZCV) y D3 (POPCNT, LZCNT y
++  TZCNT no publican RFLAGS) siguen abiertos; el diseno esta en la tarea de
++  `JA-fix`. Tambien: NEG no escribe banderas y ADC/SBB falla por causas sin aislar.
++- **Core C++:** JB y JAE estan invertidos tras CMP (`HS` y `LO`). Confirmado por
++  desensamblado, sin corregir.
++- Orden propuesto: R0, luego D1-D3 y NEG, luego C++. Sin decision de Danny aun.
++
+ ### Etapa B: honestidad del roadmap (solo documentacion)
+
+ `docs/ROADMAP.md` marca `[x]` en todo hasta la Fase 6 (beta con 500 testers,
+diff --git a/shell/prisma-translator/tests/fused_flags.rs b/shell/prisma-translator/tests/fused_flags.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8fbc46a9d5839d6ddb37c9e317a88ce9072b8ed
+--- /dev/null
++++ b/shell/prisma-translator/tests/fused_flags.rs
+@@ -0,0 +1,897 @@
++use prisma_translator::{
++    interp::{interpret_block, BlockOutcome, GuestRegs},
++    Translator,
++};
++
++const CF: u64 = 1;
++const PF: u64 = 1 << 2;
++const AF: u64 = 1 << 4;
++const ZF: u64 = 1 << 6;
++const SF: u64 = 1 << 7;
++const OF: u64 = 1 << 11;
++const STATUS: u64 = CF | PF | AF | ZF | SF | OF;
++const PC: u64 = 0x1000;
++const FRAME: u64 = 0x200;
++const STACK: u64 = 0x800;
++const CARRY_SLOT: u64 = 808;
++const FLAGS_SLOT: u64 = 816;
++const NEXT_PC_SLOT: u64 = 832;
++
++struct Arm {
++    reg: [u64; 31],
++    sp: u64,
++    mem: [u8; 0x800],
++    nzcv: u64,
++}
++
++impl Arm {
++    fn new(gpr: &[u64; 16], rflags: u64) -> Self {
++        let mut arm = Self {
++            reg: [0; 31],
++            sp: STACK,
++            mem: [0; 0x800],
++            nzcv: 0,
++        };
++        arm.reg[0] = FRAME;
++        arm.reg[27] = FRAME;
++        for (i, value) in gpr.iter().enumerate() {
++            arm.store(FRAME + 8 * i as u64, 8, *value);
++        }
++        arm.store(FRAME + CARRY_SLOT, 8, rflags & CF);
++        arm.store(FRAME + FLAGS_SLOT, 8, rflags);
++        arm
++    }
++
++    fn load(&self, address: u64, size: usize) -> u64 {
++        let address = usize::try_from(address).unwrap();
++        let mut bytes = [0; 8];
++        bytes[..size].copy_from_slice(&self.mem[address..address + size]);
++        u64::from_le_bytes(bytes)
++    }
++
++    fn store(&mut self, address: u64, size: usize, value: u64) {
++        let address = usize::try_from(address).unwrap();
++        self.mem[address..address + size].copy_from_slice(&value.to_le_bytes()[..size]);
++    }
++
++    fn read(&self, reg: usize) -> u64 {
++        if reg == 31 {
++            0
++        } else {
++            self.reg[reg]
++        }
++    }
++
++    fn write(&mut self, reg: usize, value: u64) {
++        if reg != 31 {
++            self.reg[reg] = value;
++        }
++    }
++
++    fn test(&self, cc: u32) -> bool {
++        let n = self.nzcv & (1 << 31) != 0;
++        let z = self.nzcv & (1 << 30) != 0;
++        let c = self.nzcv & (1 << 29) != 0;
++        let v = self.nzcv & (1 << 28) != 0;
++        match cc {
++            0 => z,
++            1 => !z,
++            2 => c,
++            3 => !c,
++            4 => n,
++            5 => !n,
++            6 => v,
++            7 => !v,
++            8 => c && !z,
++            9 => !c || z,
++            10 => n == v,
++            11 => n != v,
++            12 => n == v && !z,
++            13 => n != v || z,
++            _ => panic!("unsupported ARM condition {cc}"),
++        }
++    }
++
++    fn run(&mut self, code: &[u8], terminal: bool) {
++        assert_eq!(code.len() % 4, 0);
++        use prisma_backend::{abi, assembler::Arm64Assembler};
++        let mut asm = Arm64Assembler::new();
++        abi::emit_block_prologue(&mut asm);
++        let mut body: Vec<_> = asm
++            .finish()
++            .into_iter()
++            .flat_map(u32::to_le_bytes)
++            .collect();
++        body.extend_from_slice(code);
++        if !terminal {
++            let mut asm = Arm64Assembler::new();
++            abi::emit_block_epilogue_and_ret(&mut asm);
++            body.extend(asm.finish().into_iter().flat_map(u32::to_le_bytes));
++        }
++        self.reg[0] = FRAME;
++        let code = body;
++        let entry_sp = self.sp;
++        let mut ip = 0;
++        for _ in 0..code.len() / 4 {
++            let insn = u32::from_le_bytes(code[ip..ip + 4].try_into().unwrap());
++            match self.step(insn, ip) {
++                Some(next) => ip = next,
++                None => {
++                    assert_eq!(self.sp, entry_sp);
++                    return;
++                }
++            }
++        }
++        panic!("ARM block failed to return");
++    }
++
++    fn step(&mut self, word: u32, ip: usize) -> Option<usize> {
++        let rd = (word & 31) as usize;
++        let rn = ((word >> 5) & 31) as usize;
++        let rm = ((word >> 16) & 31) as usize;
++        let lhs = self.read(rn);
++        let rhs = self.read(rm);
++        let mut next = ip + 4;
++        match word & 0xffff_ffe0 {
++            0xd53b_4200 => self.write(rd, self.nzcv),
++            0xd51b_4200 => self.nzcv = self.read(rd) & 0xf000_0000,
++            0xd65f_03c0 if word == 0xd65f_03c0 => return None,
++            _ => match word & 0xffe0_fc00 {
++                0x8b00_0000 => self.write(rd, lhs.wrapping_add(rhs)),
++                0xcb00_0000 => self.write(rd, lhs.wrapping_sub(rhs)),
++                0xab00_0000 | 0xeb00_0000 => {
++                    let (result, c, v) = if word >> 30 & 1 == 0 {
++                        let (result, carry) = lhs.overflowing_add(rhs);
++                        (result, carry, (lhs as i64).overflowing_add(rhs as i64).1)
++                    } else {
++                        let (result, borrow) = lhs.overflowing_sub(rhs);
++                        (result, !borrow, (lhs as i64).overflowing_sub(rhs as i64).1)
++                    };
++                    self.nzcv = (result >> 63) << 31
++                        | u64::from(result == 0) << 30
++                        | u64::from(c) << 29
++                        | u64::from(v) << 28;
++                    self.write(rd, result);
++                }
++                0x8a00_0000 => self.write(rd, lhs & rhs),
++                0xaa00_0000 => self.write(rd, lhs | rhs),
++                0xca00_0000 => self.write(rd, lhs ^ rhs),
++                0x9ac0_2000 => self.write(rd, lhs << (rhs & 63)),
++                0x9ac0_2400 => self.write(rd, lhs >> (rhs & 63)),
++                0x9b00_7c00 => self.write(rd, lhs.wrapping_mul(rhs)),
++                _ => match word & 0xffff_fc00 {
++                    0xdac0_0000 => self.write(rd, lhs.reverse_bits()),
++                    0x5ac0_0000 => self.write(rd, u64::from((lhs as u32).reverse_bits())),
++                    0xdac0_1000 => self.write(rd, u64::from(lhs.leading_zeros())),
++                    0x5ac0_1000 => self.write(rd, u64::from((lhs as u32).leading_zeros())),
++                    _ => {
++                        if !self.step_immediate(word, ip, &mut next) {
++                            panic!("unsupported ARM word {word:08x} at offset {ip:#x}");
++                        }
++                    }
++                },
++            },
++        }
++        Some(next)
++    }
++
++    fn step_immediate(&mut self, word: u32, ip: usize, next: &mut usize) -> bool {
++        let rd = (word & 31) as usize;
++        let rn = ((word >> 5) & 31) as usize;
++        let lhs = self.read(rn);
++        let cc = (word >> 12) & 15;
++        match word & 0xffe0_0c00 {
++            0x9a80_0000 | 0x9a80_0400 => {
++                let rm = ((word >> 16) & 31) as usize;
++                let value = if self.test(cc) {
++                    lhs
++                } else {
++                    self.read(rm).wrapping_add(u64::from(word >> 10 & 1))
++                };
++                self.write(rd, value);
++                return true;
++            }
++            _ => {}
++        }
++        match word & 0xff80_0000 {
++            0xd280_0000 | 0xf280_0000 | 0x9280_0000 => {
++                let shift = ((word >> 21) & 3) * 16;
++                let imm = u64::from((word >> 5) & 0xffff) << shift;
++                let value = match word >> 29 & 3 {
++                    0 => !imm,
++                    2 => imm,
++                    3 => self.read(rd) & !(0xffff << shift) | imm,
++                    _ => unreachable!(),
++                };
++                self.write(rd, value);
++                return true;
++            }
++            0xd300_0000 => {
++                let rotation = (word >> 16) & 63;
++                let end = (word >> 10) & 63;
++                let value = if rotation <= end {
++                    (lhs >> rotation) & low_mask(end - rotation + 1)
++                } else {
++                    (lhs & low_mask(end + 1)) << (64 - rotation)
++                };
++                self.write(rd, value);
++                return true;
++            }
++            _ => {}
++        }
++        if matches!(word & 0xff80_0000, 0x9100_0000 | 0xd100_0000) {
++            let input = if rn == 31 { self.sp } else { lhs };
++            let imm = u64::from((word >> 10) & 0xfff) << (12 * (word >> 22 & 1));
++            let value = if word >> 30 & 1 == 0 {
++                input.wrapping_add(imm)
++            } else {
++                input.wrapping_sub(imm)
++            };
++            if rd == 31 {
++                self.sp = value;
++            } else {
++                self.write(rd, value);
++            }
++        } else if word & 0x3f00_0000 == 0x3900_0000 {
++            let size = 1 << (word >> 30);
++            let address = lhs + u64::from((word >> 10) & 0xfff) * size as u64;
++            match word >> 22 & 3 {
++                0 => self.store(address, size, self.read(rd)),
++                1 => self.write(rd, self.load(address, size)),
++                _ => return false,
++            }
++        } else if word & 0xffc0_03e0 == 0xa980_03e0 {
++            self.sp = self.sp.wrapping_add_signed(signed(word >> 15, 7) * 8);
++            self.store(self.sp, 8, self.read(rd));
++            self.store(self.sp + 8, 8, self.read(((word >> 10) & 31) as usize));
++        } else if word & 0xffc0_03e0 == 0xa8c0_03e0 {
++            let second = ((word >> 10) & 31) as usize;
++            self.write(rd, self.load(self.sp, 8));
++            self.write(second, self.load(self.sp + 8, 8));
++            self.sp = self.sp.wrapping_add_signed(signed(word >> 15, 7) * 8);
++        } else if word & 0xfc00_0000 == 0x1400_0000 {
++            *next = ip
++                .checked_add_signed(signed(word, 26) as isize * 4)
++                .unwrap();
++        } else if word & 0xff00_0010 == 0x5400_0000 {
++            if self.test(word & 15) {
++                *next = ip
++                    .checked_add_signed(signed(word >> 5, 19) as isize * 4)
++                    .unwrap();
++            }
++        } else {
++            return false;
++        }
++        true
++    }
++}
++
++fn signed(value: u32, bits: u32) -> i64 {
++    i64::from(((value << (32 - bits)) as i32) >> (32 - bits))
++}
++
++fn low_mask(bits: u32) -> u64 {
++    u64::MAX >> (64 - bits)
++}
++
++#[test]
++fn arm_evaluator_flags() {
++    let mut arm = Arm::new(&[0; 16], 2);
++    arm.reg[1] = i64::MAX as u64;
++    arm.reg[2] = 1;
++    assert_eq!(arm.step(0xab02_0023, 0), Some(4)); // adds x3,x1,x2
++    assert_eq!(arm.reg[3], 1 << 63);
++    assert_eq!(arm.nzcv, 0x9000_0000);
++    arm.reg[1] = u64::MAX;
++    arm.step(0xab02_0023, 0); // adds x3,x1,x2
++    assert_eq!(arm.nzcv, 0x6000_0000);
++    arm.step(0xeb01_005f, 0); // cmp x2,x1
++    assert_eq!(arm.nzcv, 0);
++    arm.step(0xeb02_0043, 0); // subs x3,x2,x2
++    assert_eq!(arm.reg[3], 0);
++    assert_eq!(arm.nzcv, 0x6000_0000);
++    arm.step(0xd53b_4204, 0); // mrs x4,nzcv
++    assert_eq!(arm.reg[4], 0x6000_0000);
++    arm.reg[5] = 0x8000_0001;
++    arm.step(0xd51b_4205, 0); // msr nzcv,x5
++    assert_eq!(arm.nzcv, 0x8000_0000);
++    arm.step(0x9a82_4026, 0); // csel x6,x1,x2,mi
++    assert_eq!(arm.reg[6], u64::MAX);
++    arm.step(0x9a9f_57e7, 0); // cset x7,mi
++    assert_eq!(arm.reg[7], 1);
++    arm.step(0x9a9f_47e7, 0); // cset x7,pl
++    assert_eq!(arm.reg[7], 0);
++    assert_eq!(arm.step(0x5400_0044, 8), Some(16)); // b.mi +8
++    assert_eq!(arm.step(0x5400_0045, 8), Some(12)); // b.pl +8
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Producer {
++    Add,
++    Sub,
++    Cmp,
++    And,
++    Test,
++    Or,
++    Xor,
++    Inc,
++    Dec,
++    Neg,
++    Popcnt,
++    Lzcnt,
++    Tzcnt,
++    Adc,
++    Sbb,
++}
++
++impl Producer {
++    fn bytes(self, bits: u32) -> Vec<u8> {
++        use Producer::*;
++        let mut bytes = Vec::new();
++        if matches!(self, Popcnt | Lzcnt | Tzcnt) {
++            bytes.push(0xf3);
++        }
++        match bits {
++            8 | 32 => {}
++            16 => bytes.push(0x66),
++            64 => bytes.push(0x48),
++            _ => unreachable!(),
++        }
++        let byte = u8::from(bits == 8);
++        let (opcode, modrm) = match self {
++            Add => (0x01 - byte, 0xc8),
++            Sub => (0x29 - byte, 0xc8),
++            Cmp => (0x39 - byte, 0xc8),
++            And => (0x21 - byte, 0xc8),
++            Test => (0x85 - byte, 0xc8),
++            Or => (0x09 - byte, 0xc8),
++            Xor => (0x31 - byte, 0xc8),
++            Inc => (0xff - byte, 0xc0),
++            Dec => (0xff - byte, 0xc8),
++            Neg => (0xf7 - byte, 0xd8),
++            Popcnt => (0xb8, 0xc1),
++            Lzcnt => (0xbd, 0xc1),
++            Tzcnt => (0xbc, 0xc1),
++            Adc => (0x11 - byte, 0xc8),
++            Sbb => (0x19 - byte, 0xc8),
++        };
++        if matches!(self, Popcnt | Lzcnt | Tzcnt) {
++            bytes.push(0x0f);
++        }
++        bytes.extend([opcode, modrm]);
++        bytes
++    }
++
++    fn oracle(self, a: u64, b: u64, bits: u32, initial: u64) -> (u64, u64, u64) {
++        use Producer::*;
++        let mask = low_mask(bits);
++        let x = a & mask;
++        let y = b & mask;
++        if matches!(self, Popcnt | Lzcnt | Tzcnt) {
++            let (result, flags, defined) = match self {
++                Popcnt => (y.count_ones(), flag(y == 0, ZF), STATUS),
++                Lzcnt => (y.leading_zeros() - (64 - bits), 0, CF | ZF),
++                Tzcnt => (y.trailing_zeros().min(bits), 0, CF | ZF),
++                _ => unreachable!(),
++            };
++            let flags = if self == Popcnt {
++                flags
++            } else {
++                flag(y == 0, CF) | flag(result == 0, ZF)
++            };
++            return (write_width(a, u64::from(result), bits), flags, defined);
++        }
++        let x = i128::from(x);
++        let y = i128::from(y);
++        let carry = i128::from(initial & CF);
++        let (left, right, extra, subtract, defined) = match self {
++            Add => (x, y, 0, false, STATUS),
++            Adc => (x, y, carry, false, STATUS),
++            Sub | Cmp => (x, y, 0, true, STATUS),
++            Sbb => (x, y, carry, true, STATUS),
++            Inc => (x, 1, 0, false, STATUS),
++            Dec => (x, 1, 0, true, STATUS),
++            Neg => (0, x, 0, true, STATUS),
++            And | Test => (x & y, 0, 0, false, STATUS & !AF),
++            Or => (x | y, 0, 0, false, STATUS & !AF),
++            Xor => (x ^ y, 0, 0, false, STATUS & !AF),
++            _ => unreachable!(),
++        };
++        let modulus = 1i128 << bits;
++        let sign = modulus / 2;
++        let sign_extend = |n| if n >= sign { n - modulus } else { n };
++        let combine = |a, b, c| if subtract { a - b - c } else { a + b + c };
++        let unsigned = combine(left, right, extra);
++        let signed = combine(sign_extend(left), sign_extend(right), extra);
++        let result = u64::try_from(unsigned.rem_euclid(modulus)).unwrap();
++        let cf = if matches!(self, Inc | Dec) {
++            initial & CF
++        } else {
++            flag(!(0..modulus).contains(&unsigned), CF)
++        };
++        let flags =
++            cf | flag(
++                combine(left & 15, right & 15, extra).rem_euclid(32) >= 16,
++                AF,
++            ) | flag(result == 0, ZF)
++                | flag(result >= (1 << (bits - 1)), SF)
++                | flag(!(-sign..sign).contains(&signed), OF)
++                | flag((result as u8).count_ones() % 2 == 0, PF);
++        let dest = if matches!(self, Test | Cmp) {
++            a
++        } else {
++            write_width(a, result, bits)
++        };
++        let flags = if defined & AF == 0 {
++            flags & !(OF | CF)
++        } else {
++            flags
++        };
++        (dest, flags, defined)
++    }
++
++    #[cfg(target_arch = "x86_64")]
++    fn native(self, a: u64, b: u64, bits: u32, initial: u64) -> Option<(u64, u64)> {
++        use core::arch::asm;
++        use Producer::*;
++        if (self == Popcnt && !std::is_x86_feature_detected!("popcnt"))
++            || (self == Lzcnt && !std::is_x86_feature_detected!("lzcnt"))
++            || (self == Tzcnt && !std::is_x86_feature_detected!("bmi1"))
++        {
++            return None;
++        }
++        let mut result = a;
++        let flags: u64;
++        // The input to BT is either 0 or 1. The output registers are ordinary
++        // integer values and the PUSHFQ/POP pair leaves the stack balanced.
++        macro_rules! execute {
++            ($mnemonic:literal, $operands:literal) => {
++                unsafe {
++                    asm!(
++                        "bt {carry}, 0",
++                        concat!($mnemonic, " ", $operands),
++                        "pushfq",
++                        "pop {flags}",
++                        carry = in(reg) initial & CF,
++                        inout("rax") result,
++                        in("rcx") b,
++                        flags = lateout(reg) flags,
++                    );
++                }
++            };
++        }
++        macro_rules! binary {
++            ($mnemonic:literal) => {
++                match bits {
++                    8 => execute!($mnemonic, "al, cl"),
++                    16 => execute!($mnemonic, "ax, cx"),
++                    32 => execute!($mnemonic, "eax, ecx"),
++                    64 => execute!($mnemonic, "rax, rcx"),
++                    _ => unreachable!(),
++                }
++            };
++        }
++        macro_rules! count {
++            ($mnemonic:literal) => {
++                match bits {
++                    16 => execute!($mnemonic, "ax, cx"),
++                    32 => execute!($mnemonic, "eax, ecx"),
++                    64 => execute!($mnemonic, "rax, rcx"),
++                    _ => unreachable!(),
++                }
++            };
++        }
++        macro_rules! unary {
++            ($mnemonic:literal) => {
++                match bits {
++                    8 => execute!($mnemonic, "al"),
++                    16 => execute!($mnemonic, "ax"),
++                    32 => execute!($mnemonic, "eax"),
++                    64 => execute!($mnemonic, "rax"),
++                    _ => unreachable!(),
++                }
++            };
++        }
++        match self {
++            Add => binary!("add"),
++            Sub => binary!("sub"),
++            Cmp => binary!("cmp"),
++            And => binary!("and"),
++            Test => binary!("test"),
++            Or => binary!("or"),
++            Xor => binary!("xor"),
++            Inc => unary!("inc"),
++            Dec => unary!("dec"),
++            Neg => unary!("neg"),
++            Popcnt => count!("popcnt"),
++            Lzcnt => count!("lzcnt"),
++            Tzcnt => count!("tzcnt"),
++            Adc => binary!("adc"),
++            Sbb => binary!("sbb"),
++        }
++        Some((result, flags))
++    }
++}
++
++fn write_width(old: u64, value: u64, bits: u32) -> u64 {
++    let mask = low_mask(bits);
++    (value & mask) | if bits < 32 { old & !mask } else { 0 }
++}
++
++fn flag(value: bool, bit: u64) -> u64 {
++    u64::from(value) * bit
++}
++
++fn predicate(cc: u8, flags: u64) -> (bool, u64) {
++    let c = flags & CF != 0;
++    let z = flags & ZF != 0;
++    let s = flags & SF != 0;
++    let o = flags & OF != 0;
++    let (taken, reads) = match cc >> 1 {
++        0 => (o, OF),
++        1 => (c, CF),
++        2 => (z, ZF),
++        3 => (c || z, CF | ZF),
++        4 => (s, SF),
++        5 => (flags & PF != 0, PF),
++        6 => (s != o, SF | OF),
++        7 => (z || s != o, ZF | SF | OF),
++        _ => unreachable!(),
++    };
++    (taken ^ (cc & 1 != 0), reads)
++}
++
++#[derive(Debug, Clone, Copy)]
++enum Consumer {
++    Jump(u8),
++    Set(u8),
++    Cmov(u8, u32),
++    Move,
++}
++
++impl Consumer {
++    fn bytes(self) -> Vec<u8> {
++        match self {
++            Self::Jump(cc) => vec![0x70 + cc, 2],
++            Self::Set(cc) => vec![0x0f, 0x90 + cc, 0xc2], // dl
++            Self::Cmov(cc, bits) => {
++                let mut bytes = vec![0x0f, 0x40 + cc, 0xd3]; // rdx,rbx
++                match bits {
++                    16 => bytes.insert(0, 0x66),
++                    32 => {}
++                    64 => bytes.insert(0, 0x48),
++                    _ => unreachable!(),
++                }
++                bytes
++            }
++            Self::Move => vec![0x48, 0x89, 0xda], // rdx,rbx
++        }
++    }
++
++    fn oracle(self, flags: u64, gpr: &mut [u64; 16], fallthrough: u64) -> Option<u64> {
++        match self {
++            Self::Jump(cc) => return Some(fallthrough + 2 * u64::from(predicate(cc, flags).0)),
++            Self::Set(cc) => gpr[2] = write_width(gpr[2], u64::from(predicate(cc, flags).0), 8),
++            Self::Cmov(cc, bits) => {
++                let src = if predicate(cc, flags).0 {
++                    gpr[3]
++                } else {
++                    gpr[2]
++                };
++                gpr[2] = write_width(gpr[2], src, bits);
++            }
++            Self::Move => gpr[2] = gpr[3],
++        }
++        None
++    }
++}
++
++#[derive(Default)]
++struct Results {
++    cases: usize,
++    failures: [usize; 3],
++    examples: [Vec<String>; 3],
++}
++
++impl Results {
++    fn check<T: std::fmt::Debug + PartialEq>(&mut self, path: usize, name: &str, got: T, want: T) {
++        if got != want {
++            self.failures[path] += 1;
++            if self.examples[path].len() < 4 {
++                self.examples[path].push(format!("{name}: got {got:x?}, want {want:x?}"));
++            }
++        }
++    }
++}
++
++fn evaluate(
++    translator: &mut Translator,
++    inputs: (&[u8], &[Consumer]),
++    initial: (&[u64; 16], u64),
++    expected: (&[u64; 16], u64, u64, Option<u64>),
++    name: &str,
++    results: &mut Results,
++) {
++    let (producer, consumers) = inputs;
++    let (gpr, rflags) = initial;
++    let (expected_gpr, expected_flags, defined, expected_pc) = expected;
++    let mut instructions = vec![producer.to_vec()];
++    instructions.extend(consumers.iter().map(|consumer| consumer.bytes()));
++    let bytes: Vec<_> = instructions.iter().flatten().copied().collect();
++    let fused = translator
++        .translate_fused_block(PC, &bytes, instructions.len())
++        .unwrap();
++    assert_eq!(fused.guest_bytes, bytes.len(), "{name}");
++    assert_eq!(fused.instruction_count, instructions.len(), "{name}");
++    assert_eq!(fused.ended_at_terminator, expected_pc.is_some(), "{name}");
++    let result = |arm: &Arm| {
++        (
++            std::array::from_fn::<_, 16, _>(|i| arm.load(FRAME + 8 * i as u64, 8)),
++            arm.load(FRAME + FLAGS_SLOT, 8) & defined,
++            arm.load(FRAME + CARRY_SLOT, 8) & defined & CF,
++            expected_pc.map(|_| arm.load(FRAME + NEXT_PC_SLOT, 8)),
++        )
++    };
++    let expected = (
++        *expected_gpr,
++        expected_flags & defined,
++        expected_flags & defined & CF,
++        expected_pc,
++    );
++    results.cases += 1;
++    let mut arm = Arm::new(gpr, rflags);
++    arm.run(&fused.code, fused.ended_at_terminator);
++    results.check(0, name, result(&arm), expected);
++
++    let mut arm = Arm::new(gpr, rflags);
++    let mut pc = PC;
++    for insn in &instructions {
++        let block = translator.translate_block(pc, insn, 1).unwrap();
++        assert_eq!(block.guest_bytes, insn.len(), "{name}");
++        arm.run(&block.code, block.ended_at_terminator);
++        pc += insn.len() as u64;
++    }
++    results.check(1, name, result(&arm), expected);
++
++    let ir = translator
++        .optimize_fused_block(PC, &bytes, instructions.len())
++        .unwrap();
++    let mut guest = GuestRegs {
++        gpr: *gpr,
++        cf: rflags & CF,
++        rflags,
++        ..GuestRegs::default()
++    };
++    let end = interpret_block(&ir.func.blocks[0].stmts, &mut guest);
++    let end_expected = expected_pc.map_or(BlockOutcome::Fallthrough, BlockOutcome::Branch);
++    results.check(
++        2,
++        name,
++        (
++            guest.gpr,
++            guest.rflags & defined,
++            guest.cf & defined & CF,
++            end,
++        ),
++        (expected.0, expected.1, expected.2, end_expected),
++    );
++}
++
++const PRODUCERS: [Producer; 15] = [
++    Producer::Add,
++    Producer::Sub,
++    Producer::Cmp,
++    Producer::And,
++    Producer::Test,
++    Producer::Or,
++    Producer::Xor,
++    Producer::Inc,
++    Producer::Dec,
++    Producer::Neg,
++    Producer::Popcnt,
++    Producer::Lzcnt,
++    Producer::Tzcnt,
++    Producer::Adc,
++    Producer::Sbb,
++];
++
++fn registers(a: u64, b: u64) -> [u64; 16] {
++    let mut regs = [0; 16];
++    regs[0] = a;
++    regs[1] = b;
++    regs[2] = 0xa5a5_5a5a_b2b2_c3c3;
++    regs[3] = 0x5a5a_a5a5_d4d4_e5e5;
++    regs
++}
++
++fn check_program(
++    translator: &mut Translator,
++    producer: Producer,
++    bits: u32,
++    gpr: &[u64; 16],
++    initial: u64,
++    consumers: &[Consumer],
++    results: &mut Results,
++) {
++    let (dest, flags, defined) = producer.oracle(gpr[0], gpr[1], bits, initial);
++    let producer_bytes = producer.bytes(bits);
++    let mut expected = *gpr;
++    expected[0] = dest;
++    let mut fallthrough = PC + producer_bytes.len() as u64;
++    let mut branch = None;
++    for &consumer in consumers {
++        fallthrough += consumer.bytes().len() as u64;
++        branch = consumer.oracle(flags, &mut expected, fallthrough);
++    }
++    let description = format!(
++        "{producer:?}{bits} ({:#x}, {:#x}, in={initial:#x}) {consumers:?}",
++        gpr[0], gpr[1],
++    );
++    evaluate(
++        translator,
++        (&producer_bytes, consumers),
++        (gpr, initial),
++        (&expected, flags, defined, branch),
++        &description,
++        results,
++    );
++}
++
++fn print_results(label: &str, results: &Results) {
++    eprintln!(
++        "{label}: {} cases; failures fused/split/interp = {:?}",
++        results.cases, results.failures
++    );
++    for (path, examples) in ["fused", "split", "interp"].iter().zip(&results.examples) {
++        for example in examples {
++            eprintln!("  {path} {example}");
++        }
++    }
++}
++
++#[test]
++fn fused_flags_matrix() {
++    let mut translator = Translator::new();
++    let mut total = Results::default();
++    for producer in PRODUCERS {
++        let mut results = Results::default();
++        for bits in [8, 16, 32, 64] {
++            let is_count = matches!(
++                producer,
++                Producer::Popcnt | Producer::Lzcnt | Producer::Tzcnt
++            );
++            if bits == 8 && is_count {
++                continue;
++            }
++            let mask = low_mask(bits);
++            let sign = 1 << (bits - 1);
++            let operands = [0, 1, 2, 7, 15, 16, sign - 1, sign, sign + 1, mask - 1, mask];
++            let mut covered = std::collections::BTreeSet::new();
++            for initial in [2 | PF | AF | ZF | SF | OF, 2 | CF] {
++                for x in operands {
++                    for y in operands {
++                        // Preserve known high bytes when an x86 instruction
++                        // only writes the low byte or word.
++                        let a = (0xa1a2_a3a4_a5a6_a7a8 & !mask) | x;
++                        let b = (0x9796_9594_9392_9190 & !mask) | y;
++                        let (dest, flags, defined) = producer.oracle(a, b, bits, initial);
++                        #[cfg(target_arch = "x86_64")]
++                        if let Some((native_dest, native_flags)) =
++                            producer.native(a, b, bits, initial)
++                        {
++                            assert_eq!(
++                                (native_dest, native_flags & defined),
++                                (dest, flags & defined),
++                                "{producer:?}{bits} ({a:#x}, {b:#x}, flags={initial:#x}) native",
++                            );
++                        }
++                        let _ = dest;
++                        if !covered.insert((initial, flags & defined, is_count.then_some(y))) {
++                            continue;
++                        }
++                        let gpr = registers(a, b);
++                        for cc in 0..16 {
++                            let (_, reads) = predicate(cc, flags);
++                            if reads & !defined != 0 {
++                                continue;
++                            }
++                            check_program(
++                                &mut translator,
++                                producer,
++                                bits,
++                                &gpr,
++                                initial,
++                                &[Consumer::Jump(cc)],
++                                &mut results,
++                            );
++                            if cc == 10 || cc == 11 {
++                                continue;
++                            }
++                            check_program(
++                                &mut translator,
++                                producer,
++                                bits,
++                                &gpr,
++                                initial,
++                                &[Consumer::Set(cc)],
++                                &mut results,
++                            );
++                            for cmov_bits in [16, 32, 64] {
++                                check_program(
++                                    &mut translator,
++                                    producer,
++                                    bits,
++                                    &gpr,
++                                    initial,
++                                    &[Consumer::Cmov(cc, cmov_bits)],
++                                    &mut results,
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        print_results(&format!("{producer:?}"), &results);
++        total.cases += results.cases;
++        for (sum, failures) in total.failures.iter_mut().zip(results.failures) {
++            *sum += failures;
++        }
++    }
++    let mut mixed = Results::default();
++    for (a, b) in [(0, 1), (1, 0), (1, 1), (u64::MAX, 1), (1, u64::MAX)] {
++        let gpr = registers(a, b);
++        for cc in [0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15] {
++            for prefix in [
++                vec![Consumer::Set(2)],
++                vec![Consumer::Cmov(2, 64)],
++                vec![Consumer::Set(3), Consumer::Cmov(7, 64)],
++                vec![Consumer::Move],
++            ] {
++                let mut consumers = prefix;
++                consumers.push(Consumer::Jump(cc));
++                check_program(
++                    &mut translator,
++                    Producer::Cmp,
++                    64,
++                    &gpr,
++                    2,
++                    &consumers,
++                    &mut mixed,
++                );
++            }
++        }
++        check_program(
++            &mut translator,
++            Producer::Add,
++            64,
++            &gpr,
++            2,
++            &[Consumer::Move, Consumer::Jump(7)],
++            &mut mixed,
++        );
++    }
++    print_results("interleaved", &mixed);
++    total.cases += mixed.cases;
++    for (sum, failures) in total.failures.iter_mut().zip(mixed.failures) {
++        *sum += failures;
++    }
++    print_results("total", &total);
++    assert_eq!(total.failures, [0; 3]);
++}
++
++#[test]
++fn fused_word_counts() {
++    let mut translator = Translator::new();
++    for (producer, cc, label) in [
++        (Producer::Cmp, 15, "CMP+JG"),
++        (Producer::Cmp, 7, "CMP+JA"),
++        (Producer::Add, 7, "ADD+JA"),
++    ] {
++        let mut bytes = producer.bytes(64);
++        bytes.extend(Consumer::Jump(cc).bytes());
++        let block = translator.translate_fused_block(PC, &bytes, 2).unwrap();
++        assert_eq!(block.instruction_count, 2);
++        eprintln!("{label}: {} words", block.code.len() / 4);
++    }
++}

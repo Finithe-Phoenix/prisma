@@ -1,0 +1,1338 @@
+diff --git a/tools/android/parrot/AndroidManifest.xml b/tools/android/parrot/AndroidManifest.xml
+index 12ad895fc8d6e503791bf75ad491a4f57deaab1d..ffac46747390c5e408e3b448238e85c1a7a1dfdb 100644
+--- a/tools/android/parrot/AndroidManifest.xml
++++ b/tools/android/parrot/AndroidManifest.xml
+@@ -1,5 +1,5 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-    package="dev.prismaemu.linux" android:versionCode="5" android:versionName="0.5-lab">
++    package="dev.prismaemu.linux" android:versionCode="6" android:versionName="0.6-lab">
+     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+diff --git a/tools/android/parrot/DesktopActivity.java b/tools/android/parrot/DesktopActivity.java
+index 4e0a48d5c0f06e13069b6c2104f69649ef255639..0a7319f411e7e6ce885ac57d8ac35ab503b548ae 100644
+--- a/tools/android/parrot/DesktopActivity.java
++++ b/tools/android/parrot/DesktopActivity.java
+@@ -49,6 +49,84 @@ public final class DesktopActivity extends Activity {
+         }
+     }
+
++    private ResourcePanel monitor;
++    private void entry(LinearLayout bar,String name,Runnable action) {
++        TextView label=ui.label(bar,name,14,Studio.WHITE,false);
++        label.setPadding(ui.dp(11),0,ui.dp(11),0);
++        label.setGravity(Gravity.CENTER);
++        label.setSingleLine(true);
++        label.setLayoutParams(new LinearLayout.LayoutParams(-2,-1));
++        label.setOnClickListener(v->action.run());
++    }
++
++    private void firefox() {
++        android.content.Intent web=new android.content.Intent(android.content.Intent.ACTION_VIEW,
++            android.net.Uri.parse("https://www.google.com/")).setPackage("org.mozilla.firefox");
++        try {startActivity(web);}
++        catch(android.content.ActivityNotFoundException missing) {
++            Toast.makeText(this,"Instala Firefox para Android para usar este acceso.",Toast.LENGTH_LONG).show();
++        }
++    }
++
++    private void machine() {
++        if(!new File(getFilesDir(),"parrot/opt/prisma-x86/parrot.iso").isFile() ||
++           !new File(getFilesDir(),"parrot/usr/bin/qemu-system-x86_64").isFile()) {
++            Toast.makeText(this,"Falta la ISO verificada o QEMU en el perfil.",Toast.LENGTH_LONG).show();
++            return;
++        }
++        File state=new File(getFilesDir(),"parrot/tmp/prisma-ui/vm.state");
++        if(state.isFile()) {
++            new android.app.AlertDialog.Builder(this).setTitle("Máquina virtual x86")
++                .setMessage("Pausar libera CPU y conserva el estado en RAM hasta que cierres el escritorio.")
++                .setPositiveButton("Reanudar y ver",(d,w)->send("iso"))
++                .setNeutralButton("Pausar",(d,w)->send("iso-pause"))
++                .setNegativeButton("Volver",null).show();
++            return;
++        }
++        CheckBox net=new CheckBox(this);
++        net.setText("Conectar a la red de la tableta mediante NAT");
++        new android.app.AlertDialog.Builder(this).setTitle("Parrot 7.5 · x86-64")
++            .setMessage("Sesión Live sin disco persistente. Usa 2304 MiB de RAM y puede tardar más de 30 minutos en iniciar. Cierra otras aplicaciones antes de arrancar.")
++            .setView(net)
++            .setNegativeButton("Cancelar",null)
++            .setPositiveButton("Iniciar ISO",(dialog,id)->send(net.isChecked()?"iso-online":"iso")).show();
++    }
++
++    private void toolbar(FrameLayout page) {
++        LinearLayout line=ui.group(false,0);
++        line.setBackgroundColor(0xff252a34);
++        ImageView bird=new ImageView(this);
++        bird.setImageResource(getResources().getIdentifier("prisma","drawable",getPackageName()));
++        bird.setPadding(ui.dp(7),ui.dp(5),ui.dp(5),ui.dp(5));
++        bird.setContentDescription("Inicio de Prisma");
++        bird.setOnClickListener(v->dashboard());
++        line.addView(bird,ui.dp(40),-1);
++        HorizontalScrollView scroll=new HorizontalScrollView(this);
++        scroll.setHorizontalScrollBarEnabled(false);
++        LinearLayout items=ui.group(false,0);
++        scroll.addView(items,-2,-1);
++        line.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
++        entry(items,"Aplicaciones",()->send("apps"));
++        entry(items,"Lugares",()->send("files"));
++        entry(items,"Sistema",()->controls(true));
++        entry(items,"Internet",()->browse(null));
++        entry(items,"Firefox Android",this::firefox);
++        entry(items,"Terminal",()->send("term"));
++        entry(items,"ISO x86",this::machine);
++        monitor=new ResourcePanel(this,screen);
++        int width=getResources().getConfiguration().screenWidthDp;
++        line.addView(monitor,ui.dp(Math.min(405,width/3)),-1);
++        TextClock time=new TextClock(this);
++        time.setFormat24Hour("EEE d MMM  HH:mm");
++        time.setFormat12Hour("EEE d MMM  HH:mm");
++        time.setTextColor(Studio.WHITE);
++        time.setTextSize(14);
++        time.setPadding(ui.dp(12),0,ui.dp(12),0);
++        time.setGravity(Gravity.CENTER);
++        line.addView(time,-2,-1);
++        page.addView(line,new FrameLayout.LayoutParams(-1,ui.dp(38),Gravity.TOP));
++    }
++
+     private void action(String title, Runnable command) {
+         ui.space(row,6);
+         ui.button(row,title,false,command);
+@@ -87,7 +165,10 @@ public final class DesktopActivity extends Activity {
+         FrameLayout page=new FrameLayout(this);
+         page.setBackgroundColor(Studio.NIGHT);
+         screen=new Screen(this,this::send);
+-        page.addView(screen,-1,-1);
++        FrameLayout.LayoutParams area=new FrameLayout.LayoutParams(-1,-1);
++        area.topMargin=ui.dp(38);
++        page.addView(screen,area);
++        toolbar(page);
+         LinearLayout splash=ui.group(true,24);
+         splash.setGravity(Gravity.CENTER);
+         splash.setBackground(ui.panel(Studio.CARD,22));
+@@ -154,10 +235,12 @@ public final class DesktopActivity extends Activity {
+     @Override protected void onResume() {
+         super.onResume();
+         if(screen!=null)screen.onResume();
++        if(monitor!=null)monitor.start();
+         immersive();
+     }
+
+     @Override protected void onPause() {
++        if(monitor!=null)monitor.stop();
+         if(screen!=null)screen.onPause();
+         super.onPause();
+     }
+@@ -250,7 +333,8 @@ public final class DesktopActivity extends Activity {
+             boolean requested=prefs.getBoolean("virgl",false);
+             boolean virgl=requested && graphics.start();
+             String profile=prefs.getBoolean("plasma",false)?"plasma":"xfce";
+-            String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"));
++            String script=asset("desktop.sh").replace("##BRIDGE##",asset("bridge.py"))
++                .replace("##ISO##",asset("boot-iso.sh"));
+             Launch app=Launch.from(getIntent());
+             String launch=app==Launch.WEB?"":app.id;
+             Process p=Parrot.desktop(root,getApplicationInfo().nativeLibraryDir,"/bin/bash","-c",script,"desktop",launch,Integer.toString(screen.stride),
+@@ -261,6 +345,13 @@ public final class DesktopActivity extends Activity {
+                 try(BufferedWriter out=new BufferedWriter(new OutputStreamWriter(p.getOutputStream(),StandardCharsets.UTF_8))) {
+                     while(true) {
+                         String message=commands.take();
++                        // Collapse motion backlog without crossing any press or release.
++                        while(message.startsWith("move ")) {
++                            String next=commands.peek();
++                            if(next==null || !next.startsWith("move "))break;
++                            if(!commands.remove(next))break;
++                            message=next;
++                        }
+                         out.write(message);out.newLine();out.flush();
+                         if(message.equals("close")) break;
+                     }
+diff --git a/tools/android/parrot/IsoImage.java b/tools/android/parrot/IsoImage.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..dc5f7ef0b9ae6ac8d14bebf48fa197c38bd823c2
+--- /dev/null
++++ b/tools/android/parrot/IsoImage.java
+@@ -0,0 +1,54 @@
++package dev.prismaemu.linux;
++
++import java.io.*;
++import java.nio.file.*;
++import java.security.*;
++import java.util.function.IntConsumer;
++
++// One verified amd64 live image. Never overwrite the existing guest.
++final class IsoImage {
++    static final long SIZE=7772276736L;
++    static final String SHA256="37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97";
++
++    static void install(File root,InputStream input,IntConsumer progress) throws IOException {
++        File directory=new File(root,"opt/prisma-x86");
++        if(!directory.getCanonicalFile().equals(directory) ||
++            (!directory.isDirectory()&&!directory.mkdirs()))throw new IOException("Destino de ISO inválido");
++        if(directory.getUsableSpace()<SIZE+512L*1024*1024)throw new IOException("Libera 8 GB para la ISO");
++        copy(directory.toPath(),input,SIZE,SHA256,progress);
++    }
++
++    static synchronized void copy(Path directory,InputStream input,long size,String hash,
++                                  IntConsumer progress) throws IOException {
++        Path target=directory.resolve("parrot.iso");
++        if(Files.exists(target,LinkOption.NOFOLLOW_LINKS))throw new IOException("La ISO ya existe");
++        if(input==null)throw new IOException("No se pudo abrir la ISO");
++        MessageDigest digest;
++        try {digest=MessageDigest.getInstance("SHA-256");}
++        catch(NoSuchAlgorithmException e) {throw new IOException(e);}
++        Path tmp=Files.createTempFile(directory,"import-", ".partial");
++        try {
++            long total=0;
++            int previous=-1;
++            try(OutputStream out=Files.newOutputStream(tmp)) {
++                byte[] data=new byte[1024*1024];
++                int n;
++                while((n=input.read(data))!=-1) {
++                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
++                    total+=n;
++                    if(total>size)throw new IOException("Tamaño de ISO incorrecto");
++                    digest.update(data,0,n);
++                    out.write(data,0,n);
++                    int percent=(int)(total*100/size);
++                    if(percent!=previous)progress.accept(previous=percent);
++                }
++            }
++            StringBuilder actual=new StringBuilder();
++            for(byte b:digest.digest())actual.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
++            if(total!=size || !hash.equals(actual.toString()))
++                throw new IOException("La ISO no coincide con Parrot Security 7.5 amd64");
++            if(!tmp.toFile().setReadOnly())throw new IOException("No se pudo proteger la ISO");
++            Files.move(tmp,target);
++        } finally {Files.deleteIfExists(tmp);}
++    }
++}
+diff --git a/tools/android/parrot/LinuxActivity.java b/tools/android/parrot/LinuxActivity.java
+index ac494ae7a04b62c03fa20f7a984f6e6cc4a15073..121be0a1781149ff38708b8427b480e749875447 100644
+--- a/tools/android/parrot/LinuxActivity.java
++++ b/tools/android/parrot/LinuxActivity.java
+@@ -29,10 +29,59 @@ public final class LinuxActivity extends Activity {
+         return getSharedPreferences("display",0);
+     }
+
++    private static final int CHOOSE_ISO=75;
++    private Thread importer;
++
++    private void prepareIso() {
++        if(DesktopActivity.active() || child!=null || starting || importer!=null) {
++            Toast.makeText(this,"Cierra el escritorio y Bash antes de preparar la ISO.",Toast.LENGTH_LONG).show();
++            return;
++        }
++        File base=new File(getFilesDir(),"parrot");
++        if(!new File(base,"usr/bin/qemu-system-x86_64").isFile()) {
++            new android.app.AlertDialog.Builder(this).setTitle("Preparar emulación x86")
++                .setMessage("Instala QEMU desde los repositorios de Parrot. Al terminar, cierra Bash y vuelve a elegir ISO x86.")
++                .setNegativeButton("Cancelar",null)
++                .setPositiveButton("Instalar",(d,w)->send("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install qemu-system-x86 qemu-system-gui seabios && echo 'QEMU instalado.'"))
++                .show();
++        } else if(new File(base,"opt/prisma-x86/parrot.iso").isFile()) {
++            Toast.makeText(this,"ISO disponible. Pulsa ISO x86 en la barra del escritorio.",Toast.LENGTH_LONG).show();
++        } else {
++            new android.app.AlertDialog.Builder(this).setTitle("Importar ISO x86")
++                .setMessage("Elige Parrot-security-7.5_amd64.iso. Se necesitan 8 GB libres. Verificaremos la imagen antes de usarla.")
++                .setNegativeButton("Cancelar",null)
++                .setPositiveButton("Elegir archivo",(d,w)->startActivityForResult(
++                    new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
++                        .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("*/*"),CHOOSE_ISO))
++                .show();
++        }
++    }
++
++    @Override protected void onActivityResult(int code,int result,android.content.Intent data) {
++        super.onActivityResult(code,result,data);
++        if(code!=CHOOSE_ISO || result!=RESULT_OK || data==null || data.getData()==null || importer!=null)return;
++        importer=new Thread(()->{
++            try(InputStream stream=getContentResolver().openInputStream(data.getData())) {
++                IsoImage.install(new File(getFilesDir(),"parrot"),stream,
++                    percent->runOnUiThread(()->state.setText("ISO · "+percent+" %")));
++                display("\nISO verificada. Abre el escritorio y pulsa ISO x86.\n");
++            } catch(IOException|SecurityException e) {
++                display("\nNo se pudo importar la ISO. "+e.getMessage()+"\n");
++            } finally {
++                runOnUiThread(()->{
++                    importer=null;
++                    state.setText(child==null?"●   Parrot listo":"●   Bash activo");
++                });
++            }
++        },"prisma-iso");
++        importer.start();
++    }
++
+     private void chooseProfile() {
+-        String[] profiles={"XFCE · ligero","KDE Plasma","Gráficos 3D de Linux"};
++        String[] profiles={"XFCE · ligero","KDE Plasma","Gráficos 3D de Linux","Preparar ISO x86"};
+         new android.app.AlertDialog.Builder(this).setTitle("Escritorio y gráficos")
+             .setItems(profiles,(dialog,index)->{
++                if(index==3) {prepareIso();return;}
+                 if(index==2) {
+                     boolean enabled=settings().getBoolean("virgl",false);
+                     new android.app.AlertDialog.Builder(this).setTitle("Renderizado de aplicaciones")
+@@ -44,7 +93,7 @@ public final class LinuxActivity extends Activity {
+                 if(index==1 && !new File(getFilesDir(),"parrot/usr/bin/plasmashell").isFile()) {
+                     new android.app.AlertDialog.Builder(this).setTitle("Instalar KDE Plasma")
+                         .setMessage("Descarga Plasma, Dolphin y Konsole. Reserva 2 GB y deja la terminal libre hasta que termine.")
+-                        .setPositiveButton("Instalar",(d,w)->send("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install plasma-desktop kwin-x11 konsole dolphin xdg-utils libglib2.0-bin mesa-utils && echo 'Plasma instalado. Selecciona KDE Plasma.'"))
++                        .setPositiveButton("Instalar",(d,w)->send("export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y --no-remove --no-install-recommends install plasma-desktop kwin-x11 konsole dolphin ark gwenview kate kcalc okular plasma-systemmonitor xdg-utils libglib2.0-bin mesa-utils && echo 'Plasma instalado. Selecciona KDE Plasma.'"))
+                         .setNegativeButton("Cancelar",null).show();
+                     return;
+                 }
+@@ -433,6 +482,7 @@ public final class LinuxActivity extends Activity {
+         }
+     }
+     @Override public void onDestroy() {
++        if(importer!=null)importer.interrupt();
+         stop();
+         worker.shutdown();
+         super.onDestroy();
+diff --git a/tools/android/parrot/ResourcePanel.java b/tools/android/parrot/ResourcePanel.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..b8177ee2d03e5e3620ffd1d2b48bcedc1c29414e
+--- /dev/null
++++ b/tools/android/parrot/ResourcePanel.java
+@@ -0,0 +1,151 @@
++package dev.prismaemu.linux;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.graphics.*;
++import android.net.TrafficStats;
++import android.os.SystemClock;
++import android.system.Os;
++import android.system.OsConstants;
++import android.view.View;
++import android.widget.Toast;
++import java.io.*;
++import java.util.*;
++import java.util.concurrent.*;
++
++final class ResourcePanel extends View {
++    private final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final float[][] samples=new float[3][72];
++    private final int[] colors={0xff45d5ff,0xff5bed8a,0xffffac54};
++    private final String[] names={"CPU","RAM","Red"};
++    private final String[] readings={"—","—","—"};
++    private ScheduledExecutorService worker;
++    private String detail="Midiendo recursos…";
++    private int cursor;
++
++    private final Screen screen;
++    ResourcePanel(Context host,Screen screen) {
++        super(host);
++        this.screen=screen;
++        setOnClickListener(v-> Toast.makeText(host,detail,Toast.LENGTH_LONG).show());
++        setContentDescription("Recursos de Parrot");
++    }
++
++    private static final class Sample {
++        long now=SystemClock.elapsedRealtime();
++        long traffic, memory, total;
++        final Map<String,Long> ticks=new HashMap<>();
++
++        Sample(Context host) {
++            ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
++            host.getSystemService(ActivityManager.class).getMemoryInfo(info);
++            memory=info.totalMem-info.availMem;
++            total=info.totalMem;
++            int uid=android.os.Process.myUid();
++            long rx=TrafficStats.getUidRxBytes(uid),tx=TrafficStats.getUidTxBytes(uid);
++            traffic=rx<0 || tx<0?-1:rx+tx;
++            // Android restricts /proc/stat. Count only processes with our UID.
++            String[] entries=new File("/proc").list();
++            if(entries==null)return;
++            for(String pid:entries) {
++                if(!Character.isDigit(pid.charAt(0)))continue;
++                File dir=new File("/proc",pid);
++                try {
++                    if(Os.stat(dir.toString()).st_uid!=uid)continue;
++                    try(BufferedReader r=new BufferedReader(new FileReader(new File(dir,"stat")),512)) {
++                        String line=r.readLine();
++                        if(line==null)continue;
++                        String[] fields=line.substring(line.lastIndexOf(')')+2).split(" ");
++                        if(fields.length>19)ticks.put(pid+"/"+fields[19],
++                            Long.parseLong(fields[11])+Long.parseLong(fields[12]));
++                    }
++                } catch(IOException|android.system.ErrnoException|RuntimeException ignored) {
++                    // Short-lived desktop helpers can exit between listing and reading.
++                }
++            }
++        }
++    }
++
++    void start() {
++        if(worker!=null)return;
++        ScheduledExecutorService thread=Executors.newSingleThreadScheduledExecutor();
++        worker=thread;
++        screen.updates.set(0);
++        screen.transferred.set(0);
++        thread.scheduleWithFixedDelay(new Runnable() {
++            Sample previous;
++            @Override public void run() {
++                Sample s=new Sample(getContext());
++                Sample last=previous;
++                previous=s;
++                int updates=screen.updates.getAndSet(0);
++                long bytes=screen.transferred.getAndSet(0);
++                if(last==null)return;
++                long ticks=0;
++                for(Map.Entry<String,Long> entry:s.ticks.entrySet()) {
++                    Long before=last.ticks.get(entry.getKey());
++                    if(before!=null)ticks+=Math.max(0,entry.getValue()-before);
++                }
++                float seconds=Math.max(.001f,(s.now-last.now)/1000f);
++                float cpu=s.ticks.isEmpty()?-1:Math.min(1,ticks/(seconds*Os.sysconf(OsConstants._SC_CLK_TCK)
++                    *Runtime.getRuntime().availableProcessors()));
++                float rate=last.traffic<0 || s.traffic<last.traffic?-1:(s.traffic-last.traffic)/seconds;
++                post(()->{if(worker==thread)update(cpu,s,rate,updates/seconds,bytes/(1048576f*seconds));});
++            }
++        },0,1,TimeUnit.SECONDS);
++    }
++
++    void stop() {
++        if(worker!=null)worker.shutdownNow();
++        worker=null;
++    }
++
++    @Override protected void onDetachedFromWindow() {
++        stop();
++        super.onDetachedFromWindow();
++    }
++
++    private void update(float cpu,Sample sample,float rate,float updates,float bandwidth) {
++        float ram=sample.memory/(float)sample.total;
++        samples[0][cursor]=Math.max(0,cpu);
++        samples[1][cursor]=ram;
++        samples[2][cursor]=Math.max(0,rate);
++        cursor=(cursor+1)%samples[0].length;
++        readings[0]=cpu<0?"—":Math.round(cpu*100)+"%";
++        readings[1]=Math.round(ram*100)+"%";
++        readings[2]=rate<0?"—":rate>=1048576?String.format(Locale.ROOT,"%.1f M",rate/1048576):
++            Math.round(rate/1024)+" K";
++        detail="Prisma · CPU "+readings[0]+" · "+sample.ticks.size()+" procesos\n"+
++            String.format(Locale.ROOT,"Tableta · RAM %.1f / %.1f GiB",sample.memory/1073741824f,sample.total/1073741824f)+
++            "\nPrisma · Red "+(rate<0?"—":Math.round(rate/1024)+" KiB/s");
++        detail+=String.format(Locale.ROOT,"\nPantalla · %.0f cambios/s · %.1f MiB/s a GPU",updates,bandwidth);
++        setContentDescription(detail);
++        invalidate();
++    }
++
++    @Override protected void onDraw(Canvas c) {
++        float width=getWidth()/3f,h=getHeight(),unit=h/36;
++        float peak=1024;
++        for(float v:samples[2])peak=Math.max(peak,v);
++        ink.setTextSize(unit*11);
++        for(int i=0;i<3;i++) {
++            float x=i*width;
++            ink.setColor(0xff10141c);
++            c.drawRect(x+2,3,x+width-2,h-3,ink);
++            boolean labels=width>unit*90;
++            float start=x+(labels?unit*48:unit*4);
++            float step=(x+width-4-start)/samples[i].length;
++            ink.setColor(colors[i]);
++            for(int j=0;j<samples[i].length;j++) {
++                float v=samples[i][(cursor+j)%samples[i].length]/(i==2?peak:1);
++                float px=start+j*step;
++                c.drawRect(px,h-6-Math.max(1,(h-12)*v),px+step,h-6,ink);
++            }
++            if(labels) {
++                c.drawText(names[i],x+unit*7,h*.42f,ink);
++                ink.setColor(Color.WHITE);
++                c.drawText(readings[i],x+unit*7,h*.84f,ink);
++            }
++        }
++    }
++}
+diff --git a/tools/android/parrot/Screen.java b/tools/android/parrot/Screen.java
+index 1157a69895a33f8851205862f4d85cf88a4d6a9a..e28cbfed8dea9fad4220a7811302762d27ddd2e7 100644
+--- a/tools/android/parrot/Screen.java
++++ b/tools/android/parrot/Screen.java
+@@ -8,7 +8,7 @@ import android.view.*;
+ import android.view.inputmethod.*;
+ import java.io.*;
+ import java.nio.ByteBuffer;
+-import java.nio.channels.FileChannel;
++import android.os.ParcelFileDescriptor;
+ import java.util.function.Consumer;
+ import javax.microedition.khronos.egl.EGLConfig;
+ import javax.microedition.khronos.opengles.GL10;
+@@ -33,15 +33,19 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+     private final Consumer<String> input;
+     private final Object lock=new Object();
+     private final RectF box=new RectF();
+-    private final ByteBuffer pixels;
+-    private FileChannel source;
+-    private int offset;
++    static {System.loadLibrary("pr_frame");}
++    private native boolean withFrame(int fd,int start,int stride,int rows,Process process)
++        throws IOException,InterruptedException;
++    private static native int updateFrame(long handle,int width,int height,boolean reset);
++    private long frame;
++    private boolean refresh=true;
+     private volatile boolean closed;
+     private volatile long activeUntil;
+     private long last;
+-    private int fingerprint;
+     private volatile long motionUntil;
+     private int program, texture;
++    final java.util.concurrent.atomic.AtomicInteger updates=new java.util.concurrent.atomic.AtomicInteger();
++    final java.util.concurrent.atomic.AtomicLong transferred=new java.util.concurrent.atomic.AtomicLong();
+     private boolean loaded;
+     private IOException failure;
+     private float startX,startY;
+@@ -59,7 +63,6 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+         rows=automatic?edge:(mode==2?800:1200);
+         initialW=W=automatic?Math.min(edge,size.x):stride;
+         initialH=H=automatic?Math.min(edge,size.y):rows;
+-        pixels=ByteBuffer.allocateDirect(stride*rows*4);
+         this.input=input;
+         setContentDescription("Escritorio de Parrot");
+         setEGLContextClientVersion(3);
+@@ -72,11 +75,11 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+         @Override public void doFrame(long now) {
+             if(closed) return;
+             boolean active=SystemClock.uptimeMillis()<Math.max(activeUntil,motionUntil);
+-            if(now-last>=15_000_000L) {
++            if(now-last>=(active?7_500_000L:15_000_000L)) {
+                 requestRender();
+                 last=now;
+             }
+-            Choreographer.getInstance().postFrameCallbackDelayed(this,active?0:90);
++            Choreographer.getInstance().postFrameCallbackDelayed(this,active?0:80);
+         }
+     };
+
+@@ -105,7 +108,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+         closed=true;
+         removeCallbacks(resize);
+         post(()->Choreographer.getInstance().removeFrameCallback(tick));
+-        synchronized(lock) { source=null; }
++
+     }
+
+     private static int shader(int kind,String code) {
+@@ -145,6 +148,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+         loaded=false;
++        refresh=true;
+     }
+
+     Runnable firstFrame;
+@@ -177,31 +181,20 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+
+     @Override public void onDrawFrame(GL10 unused) {
+         glClear(GL_COLOR_BUFFER_BIT);
++        int result;
+         synchronized(lock) {
+-            if(source==null || failure!=null || closed) return;
+-            pixels.clear();
+-            pixels.limit(viewHeight*stride*4);
+-            try {
+-                while(pixels.hasRemaining()) {
+-                    if(source.read(pixels,offset+pixels.position())<=0)
+-                        throw new EOFException("Se perdió la pantalla");
+-                }
+-            } catch(IOException e) {failure=e;return;}
++            if(frame==0 || failure!=null || closed)return;
++            result=updateFrame(frame,viewWidth,viewHeight,refresh);
++            if(result<0) {failure=new IOException("Dimensiones de pantalla inválidas");return;}
++            refresh=false;
+         }
+-        pixels.flip();
+-        // Keep video and autonomous animations responsive after the last gesture.
+-        int hash=1;
+-        int color=0;
+-        for(int i=0;i<pixels.limit();i+=4092) {
+-            int sample=pixels.getInt(i);
+-            hash=31*hash+sample;
+-            color|=sample;
++        if(result>=2) {
++            motionUntil=SystemClock.uptimeMillis()+300;
++            updates.incrementAndGet();
++            transferred.addAndGet((long)(result/2)*viewWidth*4);
+         }
+-        if(hash!=fingerprint) motionUntil=SystemClock.uptimeMillis()+300;
+-        fingerprint=hash;
+-        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,viewWidth,viewHeight,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+         glDrawArrays(GL_TRIANGLES,0,3);
+-        if(!loaded && (color & 0xffffff00)!=0) {
++        if(!loaded && (result&1)!=0) {
+             loaded=true;
+             post(()->{
+                 setContentDescription("Escritorio de Parrot activo");
+@@ -227,20 +220,23 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+                xwd.getInt(44)!=32 || xwd.getInt(48)!=stride*4 ||
+                start<100 || start>65536 || fd.length()<start+size)
+                 throw new IOException("Formato de pantalla XWD incompatible");
+-            synchronized(lock) {
+-                if(closed) return;
+-                offset=(int)start;
+-                source=fd.getChannel();
++            try(ParcelFileDescriptor copy=ParcelFileDescriptor.dup(fd.getFD())) {
++                if(!withFrame(copy.getFd(),(int)start,stride,rows,process))
++                    throw new IOException("No se pudo mapear la pantalla");
+             }
+-            try {
+-                while(!closed && process.isAlive()) {
+-                    synchronized(lock) {if(failure!=null) throw failure;}
+-                    Thread.sleep(150);
+-                }
+-            } finally {synchronized(lock) {source=null;}}
+         }
+     }
+
++    private void serve(long handle,Process process) throws IOException,InterruptedException {
++        try {
++            synchronized(lock) {frame=handle;}
++            while(!closed && process.isAlive()) {
++                synchronized(lock) {if(failure!=null) throw failure;}
++                Thread.sleep(150);
++            }
++        } finally {synchronized(lock) {frame=0;}}
++    }
++
+     @Override public boolean onCheckIsTextEditor() {return true;}
+
+     @Override public InputConnection onCreateInputConnection(EditorInfo info) {
+@@ -315,6 +311,7 @@ final class Screen extends GLSurfaceView implements GLSurfaceView.Renderer {
+             }
+             if(!dragging && !secondary && Math.hypot(x-startX,y-startY)>18) {
+                 dragging=true;
++                requestUnbufferedDispatch(e);
+                 input.accept("down "+point(startX,startY));
+             }
+             if(dragging) input.accept("move "+point(x,y));
+diff --git a/tools/android/parrot/boot-iso.sh b/tools/android/parrot/boot-iso.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..5913f78b9d38dd0dbe908814f5cd9789d064d0b3
+--- /dev/null
++++ b/tools/android/parrot/boot-iso.sh
+@@ -0,0 +1,63 @@
++#!/bin/bash
++# Direct live boot of the verified Parrot 7.5 amd64 image. No host disk or NIC.
++set -eu
++umask 077
++cd /opt/prisma-x86
++test "$(stat -c %s parrot.iso)" = 7772276736
++exec 9>session.lock
++flock -n 9 || exit 3
++python3 - <<'PY'
++import hashlib
++import os
++from pathlib import Path
++import tempfile
++
++expected={
++    "kernel":"a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606",
++    "initrd":"afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac",
++}
++
++def checksum(path):
++    with path.open("rb") as stream:
++        digest=hashlib.sha256()
++        while part:=stream.read(1048576):
++            digest.update(part)
++        return digest.hexdigest()
++
++with open("parrot.iso","rb") as iso:
++    for name,offset,length in (("kernel",7720818688,14328320),("initrd",7481993216,238509386)):
++        dest=Path(name)
++        if not dest.is_symlink() and dest.is_file() and dest.stat().st_size==length and checksum(dest)==expected[name]:
++            continue
++        iso.seek(offset)
++        with tempfile.NamedTemporaryFile(dir=".",delete=False) as out:
++            try:
++                while length:
++                    part=iso.read(min(length,1048576))
++                    if not part:
++                        raise ValueError("Truncated image")
++                    out.write(part)
++                    length-=len(part)
++                out.close()
++                if checksum(Path(out.name))!=expected[name]:
++                    raise ValueError("Image boot file checksum mismatch")
++                os.replace(out.name,dest)
++            finally:
++                Path(out.name).unlink(missing_ok=True)
++PY
++export GDK_SCALE=1
++unset GALLIUM_DRIVER VTEST_SOCKET_NAME
++# Keep the guest window reachable at the native tablet size.
++(
++    win=$(timeout 15 xdotool search --sync --onlyvisible --class "^Qemu-system-x86_64$" | head -1)
++    if [ -n "$win" ]; then wmctrl -ir "$win" -b add,maximized_vert,maximized_horz; fi
++) 9>&- </dev/null &
++network=none
++if [ "${1:-}" = "--online" ]; then network=user,model=e1000; fi
++exec qemu-system-x86_64 -name "Parrot 7.5 x86_64" -machine pc \
++  -accel tcg,thread=multi,tb-size=128 -cpu max -smp 3 -m 2304 \
++  -nic "$network" -nodefaults -no-reboot -vga std -usb -device usb-tablet \
++  -drive file=parrot.iso,format=raw,media=cdrom,readonly=on,if=ide,index=2 \
++  -kernel kernel -initrd initrd -serial file:boot.log -monitor none -qmp stdio \
++  -append "boot=live hostname=parrot components noautomount noeject console=tty0 console=ttyS0,115200n8" \
++  -display gtk,gl=off,zoom-to-fit=on
+diff --git a/tools/android/parrot/bridge.py b/tools/android/parrot/bridge.py
+index 6325d6693201f3c50d635706d03349a6b0237f48..11d069bdec6268334b5cb15bb24e386d97972b82 100644
+--- a/tools/android/parrot/bridge.py
++++ b/tools/android/parrot/bridge.py
+@@ -1,11 +1,13 @@
+ """Local input bridge for the private Parrot X display."""
+
+ import ctypes as c
++import json
+ import os
+ import re
+ import select
+ import subprocess
+ import sys
++import threading
+
+ APPS = {
+     "term": ["xfce4-terminal", "--disable-server"],
+@@ -85,6 +87,7 @@ class Pointer:
+
+
+ WINDOW_CLASS = {
++    "iso": "qemu-system-x86_64",
+     "term": APPS["term"][0],
+     "editor": "mousepad",
+     "code": "geany",
+@@ -117,6 +120,95 @@ def activate(app):
+     return result.returncode == 0
+
+
++class Machine:
++    """Use a private QMP pipe so pause leaves GTK and X11 responsive."""
++
++    def __init__(self, directory):
++        self.marker = os.path.join(directory, "vm.state")
++        self.proc = None
++        self.watcher = None
++        self.clear()
++
++    def clear(self):
++        try:
++            os.unlink(self.marker)
++        except FileNotFoundError:
++            pass
++
++    def send(self, name):
++        if not self.proc or self.proc.poll() is not None:
++            return
++        try:
++            req = {"execute": name}
++            if name == "qmp_capabilities":
++                req["id"] = "initial"
++            self.proc.stdin.write((json.dumps(req) + "\n").encode())
++            self.proc.stdin.flush()
++        except (OSError, ValueError):
++            pass
++
++    def watch(self):
++        try:
++            with self.proc.stdout as stream:
++                for line in stream:
++                    reply = json.loads(line)
++                    if "QMP" in reply:
++                        state = "starting"
++                    elif reply.get("event") in ("STOP", "RESUME"):
++                        state = "paused" if reply["event"] == "STOP" else "running"
++                    elif reply.get("id") == "initial" and "return" in reply:
++                        state = "running"
++                    else:
++                        continue
++                    with open(self.marker + ".new", "w", encoding="ascii") as out:
++                        out.write(state)
++                    os.replace(self.marker + ".new", self.marker)
++        except (OSError, ValueError):
++            pass
++        finally:
++            self.clear()
++
++    def command(self, action):
++        if self.proc and self.proc.poll() is None:
++            if action == "iso-pause":
++                self.send("stop")
++            elif action in ("iso", "iso-online"):
++                self.send("cont")
++                activate("iso")
++            return
++        if action not in ("iso", "iso-online"):
++            return
++        self.close()
++        try:
++            args = ["prisma-iso"]
++            if action == "iso-online":
++                args.append("--online")
++            self.proc = subprocess.Popen(
++                args, stdin=subprocess.PIPE, stdout=subprocess.PIPE
++            )
++        except OSError:
++            return
++        self.watcher = threading.Thread(target=self.watch)
++        self.watcher.start()
++        self.send("qmp_capabilities")
++
++    def close(self):
++        if self.proc:
++            self.send("quit")
++            try:
++                self.proc.stdin.close()
++            except OSError:
++                pass
++            try:
++                self.proc.wait(timeout=1)
++            except subprocess.TimeoutExpired:
++                self.proc.kill()
++                self.proc.wait()
++            self.watcher.join()
++            self.proc = None
++        self.clear()
++
++
+ def launch(app, children):
+     if app not in APPS or activate(app):
+         return
+@@ -225,6 +317,7 @@ def resize(data, fit=False):
+ def main():
+     if len(sys.argv) == 4 and sys.argv[1] == "--resize":
+         sys.exit(0 if resize(" ".join(sys.argv[2:])) else 1)
++    machine = Machine(os.getenv("XDG_RUNTIME_DIR", "."))
+     pointer = Pointer()
+     children = []
+     try:
+@@ -238,12 +331,15 @@ def main():
+                 resize(app[5:], fit=True)
+             elif app == "fit":
+                 fit_window()
++            elif app in ("iso", "iso-online", "iso-pause"):
++                machine.command(app)
+             elif app in APPS:
+                 launch(app, children)
+             else:
+                 pointer.event(line)
+     finally:
+         pointer.close()
++        machine.close()
+         for child in children:
+             if child.poll() is None:
+                 child.terminate()
+diff --git a/tools/android/parrot/build.sh b/tools/android/parrot/build.sh
+index 5cff0f6c696a0e413ce3ad2bde4817338be99ea7..e8c38036ac52758b152d7839003a056fdd11e7df 100644
+--- a/tools/android/parrot/build.sh
++++ b/tools/android/parrot/build.sh
+@@ -12,8 +12,12 @@ t="$out/term/data/data/com.termux/files/usr"
+ cd "$work"
+ mkdir -p classes lib/arm64-v8a
+ mkdir assets
++llvm="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
++"$llvm/aarch64-linux-android29-clang++" -std=c++20 -O3 -Wall -Wextra -Werror \
++    -fno-exceptions -fno-rtti -fPIC -shared -static-libstdc++ -fvisibility=hidden \
++    "$src/display_frame.cpp" -lGLESv3 -o lib/arm64-v8a/libpr_frame.so
+ cp "$out/parrot.tar.gz" assets/parrot.bin
+-cp "$src/desktop.sh" "$src/bridge.py" assets/
++cp "$src/desktop.sh" "$src/bridge.py" "$src/boot-iso.sh" assets/
+ cp "$t/libexec/virglrenderer/virgl_test_server" lib/arm64-v8a/libpr_virgl.so
+ cp "$t/libexec/virglrenderer/libvirglrenderer.so" lib/arm64-v8a/
+ cp "$t/share/doc/virglrenderer"/COPYING-* assets/
+@@ -23,7 +27,7 @@ cp -L "$t/lib/libandroid-shmem.so" "$t/lib/libtalloc.so" lib/arm64-v8a/
+ javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$sdk:$bt/core-lambda-stubs.jar" -d classes "$src"/*.java
+ "$bt/d8" --min-api 29 --lib "$sdk" --output . classes/dev/prismaemu/linux/*.class
+ "$bt/aapt" package -f -S "$src/res" -M "$src/AndroidManifest.xml" -I "$sdk" -F base.apk
+-"$bt/aapt" add base.apk assets/parrot.bin assets/desktop.sh assets/bridge.py assets/COPYING-* classes.dex lib/arm64-v8a/*.so
++"$bt/aapt" add base.apk assets/parrot.bin assets/desktop.sh assets/bridge.py assets/boot-iso.sh assets/COPYING-* classes.dex lib/arm64-v8a/*.so
+ python3 - "$out/parrot.tar.gz" <<'CHECK'
+ from hashlib import sha256
+ from zipfile import ZipFile
+diff --git a/tools/android/parrot/desktop.sh b/tools/android/parrot/desktop.sh
+index e41cdd2bce502c9105a8d9f28142170bdbfb2a34..e64364aba671a75d7f60918c6c4dec9420b83598 100644
+--- a/tools/android/parrot/desktop.sh
++++ b/tools/android/parrot/desktop.sh
+@@ -49,6 +49,10 @@ mkdir -p "$XDG_RUNTIME_DIR/bin" "$XDG_RUNTIME_DIR/share/xfce4/helpers" \
+ export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
+ export XDG_DATA_DIRS="$XDG_RUNTIME_DIR/share:/usr/local/share:/usr/share"
+ export BROWSER=prisma-web
++cat >"$XDG_RUNTIME_DIR/bin/prisma-iso" <<'ISO'
++##ISO##
++ISO
++chmod 700 "$XDG_RUNTIME_DIR/bin/prisma-iso"
+ cat >"$XDG_RUNTIME_DIR/bin/prisma-web" <<'WEB'
+ #!/usr/bin/python3
+ import os, sys, tempfile
+@@ -152,7 +156,7 @@ if [ "$PRISMA_EDGE" != 0 ]; then
+     python3 -c "$PRISMA_INPUT" --resize "$4" "$5"
+ fi
+ gpu="$XDG_RUNTIME_DIR/gpu.txt"
+-rm -f "$gpu"
++rm -f "$gpu" "$XDG_RUNTIME_DIR/virgl.ready"
+ if [ "${7:-}" = virgl ]; then
+     export VTEST_SOCKET_NAME="$XDG_RUNTIME_DIR/virgl.sock" GALLIUM_DRIVER=virpipe
+     # GLX probes can fail X_GetImage on an unmapped window even with a
+@@ -164,8 +168,12 @@ if [ "${7:-}" = virgl ]; then
+         touch "$XDG_RUNTIME_DIR/virgl.ready"
+     fi
+ fi
+-dbus-run-session -- bash -c '
++# D-Bus helpers and the non-compositing WM do not need renderer clients.
++env -u GALLIUM_DRIVER -u VTEST_SOCKET_NAME dbus-run-session -- bash -c '
+ set -eu
++if [ -f "$XDG_RUNTIME_DIR/virgl.ready" ]; then
++    export VTEST_SOCKET_NAME="$XDG_RUNTIME_DIR/virgl.sock" GALLIUM_DRIVER=virpipe
++fi
+ if [ "$PRISMA_DESKTOP" = plasma ]; then
+     # This lightweight session has no startplasma helper to build KService.
+     kbuildsycoca6 || true
+@@ -180,19 +188,19 @@ if [ "$PRISMA_DESKTOP" = plasma ]; then
+         sed -i "s|^launchers=applications:systemsettings\.desktop,applications:org\.kde\.discover\.desktop$|launchers=applications:prisma-web.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop|" "$panel"
+         touch "$XDG_CONFIG_HOME/.prisma-panel"
+     fi
+-    /usr/lib/aarch64-linux-gnu/libexec/kglobalacceld &
+-    kwin_x11 --replace &
++    env -u GALLIUM_DRIVER -u VTEST_SOCKET_NAME /usr/lib/aarch64-linux-gnu/libexec/kglobalacceld &
++    env -u GALLIUM_DRIVER -u VTEST_SOCKET_NAME kwin_x11 --replace &
+     wm=$!
+     plasmashell &
+     shell=$!
+     sleep 1
+     kill -0 "$shell"
+-    if [ -e /usr/share/backgrounds/echo.jpg ] && [ ! -e "$XDG_CONFIG_HOME/.echo" ]; then
++    if [ -e /usr/share/backgrounds/debri.jpg ] && [ ! -e "$XDG_CONFIG_HOME/.debri" ]; then
+         (
+             for ((i=0;i<25;i++)); do
+                 if wmctrl -lx 2>/dev/null | grep -q plasmashell; then
+-                    if plasma-apply-wallpaperimage /usr/share/backgrounds/echo.jpg; then
+-                        touch "$XDG_CONFIG_HOME/.echo"
++                    if plasma-apply-wallpaperimage /usr/share/backgrounds/debri.jpg; then
++                        touch "$XDG_CONFIG_HOME/.debri"
+                         break
+                     fi
+                 fi
+@@ -238,6 +246,10 @@ if [ -e "$XDG_CONFIG_HOME/.echo" ]; then
+         Echo|Echo-hdpi) setprop xfwm4 /general/theme string "$decoration" ;;
+     esac
+ fi
++if [ -e /usr/share/backgrounds/debri.jpg ] && [ ! -e "$XDG_CONFIG_HOME/.debri" ]; then
++    setprop xfce4-desktop /backdrop/screen0/monitorscreen/workspace0/last-image string /usr/share/backgrounds/debri.jpg
++    touch "$XDG_CONFIG_HOME/.debri"
++fi
+ xfwm4 --compositor=off &
+ xfsettingsd --no-daemon &
+ xfdesktop &
+diff --git a/tools/android/parrot/display_frame.cpp b/tools/android/parrot/display_frame.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b9faccbc30dd8cd041cbf3285a4d5cade19fe3b
+--- /dev/null
++++ b/tools/android/parrot/display_frame.cpp
+@@ -0,0 +1,30 @@
++#include "display_frame.h"
++
++#include <GLES3/gl3.h>
++#include <jni.h>
++
++// The Java callback publishes the borrowed pointer only while this stack
++// frame is alive. It revokes access under the GL lock, even on interruption.
++extern "C" JNIEXPORT jboolean JNICALL Java_dev_prismaemu_linux_Screen_withFrame(
++    JNIEnv* env, jobject screen, jint fd, jint start, jint stride, jint rows,
++    jobject process) {
++  prisma::DisplayFrame frame(fd, start, stride, rows);
++  if (!frame.valid()) return JNI_FALSE;
++  auto cls = env->GetObjectClass(screen);
++  if (!cls) return JNI_FALSE;
++  auto run = env->GetMethodID(cls, "serve", "(JLjava/lang/Process;)V");
++  if (!run) return JNI_FALSE;
++  env->CallVoidMethod(screen, run, reinterpret_cast<jlong>(&frame), process);
++  return JNI_TRUE;
++}
++
++extern "C" JNIEXPORT jint JNICALL Java_dev_prismaemu_linux_Screen_updateFrame(
++    JNIEnv*, jclass, jlong handle, jint width, jint height, jboolean reset) {
++  auto* frame = reinterpret_cast<prisma::DisplayFrame*>(handle);
++  if (!frame) return -1;
++  return frame->update(width, height, reset,
++                       [width](int y, int count, const uint32_t* data) {
++                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, count,
++                                         GL_RGBA, GL_UNSIGNED_BYTE, data);
++                       });
++}
+diff --git a/tools/android/parrot/display_frame.h b/tools/android/parrot/display_frame.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b11faeac3f7e8e237b1b0f55a582f629a71d975a
+--- /dev/null
++++ b/tools/android/parrot/display_frame.h
+@@ -0,0 +1,89 @@
++#pragma once
++
++#include <sys/mman.h>
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace prisma {
++class DisplayFrame final {
++ public:
++  DisplayFrame(int fd, int start, int stride, int rows)
++      : stride_(stride), rows_(rows), start_(start) {
++    if (start < 100 || start > 65536 || start % 4 || stride < 1 ||
++        stride > 4096 || rows < 1 || rows > 4096)
++      return;
++    size_ = static_cast<size_t>(start) + 4ULL * stride * rows;
++    struct stat st{};
++    if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
++        st.st_size < static_cast<off_t>(size_))
++      return;
++    cache_ = static_cast<uint32_t*>(mmap(nullptr, size_ - start_,
++                                         PROT_READ | PROT_WRITE,
++                                         MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
++    if (cache_ == MAP_FAILED) return;
++    map_ = mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd, 0);
++  }
++
++  DisplayFrame(const DisplayFrame&) = delete;
++  DisplayFrame& operator=(const DisplayFrame&) = delete;
++  ~DisplayFrame() {
++    if (valid()) munmap(map_, size_);
++    if (cache_ != MAP_FAILED) munmap(cache_, size_ - start_);
++  }
++  bool valid() const { return map_ != MAP_FAILED; }
++
++  // Compare whole bands, not sampled pixels. Even a blinking text cursor
++  // must appear. Coalesce adjacent bands into one GLES transfer.
++  template <typename Upload>
++  int update(int width, int height, bool reset, Upload upload) {
++    if (!valid() || width < 1 || width > stride_ || height < 1 ||
++        height > rows_)
++      return -1;
++    const auto* src = reinterpret_cast<const uint32_t*>(
++        static_cast<const uint8_t*>(map_) + start_);
++    const bool full = reset || width != width_ || height != height_;
++    width_ = width;
++    height_ = height;
++    int first = -1;
++    int changed = 0;
++    for (int y = 0; y < height; y += 32) {
++      const int count = std::min(32, height - y);
++      const size_t bytes = static_cast<size_t>(count) * stride_ * 4;
++      const int pos = y * stride_;
++      if (full || memcmp(cache_ + pos, src + pos, bytes) != 0) {
++        if (first < 0) first = y;
++        memcpy(cache_ + pos, src + pos, bytes);
++        if (!visible_) {
++          for (int i = 0; i < count * stride_; i += 67) {
++            if ((cache_[pos + i] & 0xffffffu) != 0) {
++              visible_ = true;
++              break;
++            }
++          }
++        }
++      } else if (first >= 0) {
++        upload(first, y - first, cache_ + first * stride_);
++        changed += y - first;
++        first = -1;
++      }
++    }
++    if (first >= 0) {
++      upload(first, height - first, cache_ + first * stride_);
++      changed += height - first;
++    }
++    return changed * 2 + static_cast<int>(visible_);
++  }
++
++ private:
++  int stride_, rows_, start_;
++  int width_ = 0, height_ = 0;
++  bool visible_ = false;
++  size_t size_ = 0;
++  void* map_ = MAP_FAILED;
++  uint32_t* cache_ = static_cast<uint32_t*>(MAP_FAILED);
++};
++}  // namespace prisma
+diff --git a/tools/android/parrot/test_boot.py b/tools/android/parrot/test_boot.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..204350185bf5f0d339090053a347f198f37a0cc9
+--- /dev/null
++++ b/tools/android/parrot/test_boot.py
+@@ -0,0 +1,74 @@
++"""Exercise the exact live launcher against a small fixture without starting a VM."""
++
++import fcntl
++from hashlib import sha256
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++
++class BootImage(unittest.TestCase):
++    def setUp(self):
++        tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(tmp.cleanup)
++        self.root = Path(tmp.name)
++        self.iso = self.root / "parrot.iso"
++        self.iso.write_bytes(b"____ramdisk__linux")
++        script = Path(__file__).with_name("boot-iso.sh").read_text()
++        self.script = (
++            script.replace("cd /opt/prisma-x86", 'cd "$GUEST"')
++            .replace("7772276736", str(self.iso.stat().st_size))
++            .replace("7481993216,238509386", "4,7")
++            .replace("7720818688,14328320", "13,5")
++            .replace("a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606",
++                     sha256(b"linux").hexdigest())
++            .replace("afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac",
++                     sha256(b"ramdisk").hexdigest())
++        )
++        for name, content in (
++            ("xdotool", "exit 1"),
++            ("qemu-system-x86_64", 'printf "%s\\n" "$@" > invoked'),
++        ):
++            stub = self.root / name
++            stub.write_text("#!/bin/sh\n" + content + "\n")
++            stub.chmod(0o700)
++
++    def boot(self, *options):
++        result = subprocess.run(
++            ["bash", "-c", self.script, "desktop", *options],
++            env={"GUEST": str(self.root), "PATH": str(self.root) + ":" + os.environ["PATH"]},
++            capture_output=True, timeout=5, check=False,
++        )
++        return result.returncode
++
++    def test_verified_boot_and_cache_repair(self):
++        (self.root / "kernel").write_bytes(b"wrong")
++        self.assertEqual(self.boot(), 0)
++        self.assertEqual((self.root / "kernel").read_bytes(), b"linux")
++        self.assertEqual((self.root / "initrd").read_bytes(), b"ramdisk")
++        args = (self.root / "invoked").read_text().splitlines()
++        self.assertEqual(args[args.index("-nic") + 1], "none")
++        self.assertEqual(args.count("-drive"), 1)
++        self.assertIn("readonly=on", args[args.index("-drive") + 1])
++        self.assertIn("boot=live", args[args.index("-append") + 1])
++        self.assertEqual(self.boot(), 0)
++
++    def test_optional_network(self):
++        self.assertEqual(self.boot("--online"), 0)
++        args = (self.root / "invoked").read_text().splitlines()
++        self.assertEqual(args[args.index("-nic") + 1], "user,model=e1000")
++        self.assertEqual(args[args.index("-qmp") + 1], "stdio")
++
++    def test_bad_boot_file_or_length(self):
++        for content in (b"____ramdisk__error", b"short"):
++            self.iso.write_bytes(content)
++            self.assertNotEqual(self.boot(), 0)
++            self.assertFalse((self.root / "invoked").exists())
++
++    def test_duplicate_vm(self):
++        with (self.root / "session.lock").open("w") as lock:
++            fcntl.flock(lock, fcntl.LOCK_EX)
++            self.assertEqual(self.boot(), 3)
++            self.assertFalse((self.root / "invoked").exists())
+diff --git a/tools/android/parrot/test_graphics.py b/tools/android/parrot/test_graphics.py
+index 2e13ab17f0327bf3b2e6c53ceafbd4b0c95750f1..48ec6fd3f6c0a556c6d19fc2d8284897ea359299 100644
+--- a/tools/android/parrot/test_graphics.py
++++ b/tools/android/parrot/test_graphics.py
+@@ -11,7 +11,7 @@ class GraphicsSelection(unittest.TestCase):
+     def probe(self, mode, renderer, status):
+         script = Path(__file__).with_name("desktop.sh").read_text()
+         start = script.index('gpu="$XDG_RUNTIME_DIR/gpu.txt"')
+-        end = script.index("dbus-run-session", start)
++        end = script.index("# D-Bus helpers", start)
+         with tempfile.TemporaryDirectory() as tmp:
+             stub = Path(tmp) / "eglinfo"
+             stub.write_text(
+diff --git a/tools/android/parrot/test_machine.py b/tools/android/parrot/test_machine.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..fcb852b957122fc18446aaa103526ce1ba84ea90
+--- /dev/null
++++ b/tools/android/parrot/test_machine.py
+@@ -0,0 +1,74 @@
++"""Control a short-lived model, or QEMU when explicitly requested."""
++
++import os
++from pathlib import Path
++import tempfile
++import time
++import unittest
++from unittest.mock import patch
++
++import bridge
++
++
++class VmControl(unittest.TestCase):
++    def wait_state(self, wanted):
++        deadline = time.monotonic() + 8
++        while time.monotonic() < deadline:
++            if self.state.is_file() and self.state.read_text() == wanted:
++                return
++            time.sleep(0.05)
++        self.fail(f"Missing state {wanted}")
++
++    def test_pause_resume_close(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            program = Path(tmp) / "prisma-iso"
++            if os.getenv("PRISMA_QEMU_TEST") == "1":
++                program.write_text(
++                    "#!/bin/bash\nexec qemu-system-x86_64 -nodefaults -m 64 "
++                    "-nic none -display none -monitor none -qmp stdio -S\n"
++                )
++            else:
++                program.write_text(
++                    """#!/usr/bin/env python3
++import json,sys
++print('{"QMP":{}}', flush=True)
++for line in sys.stdin:
++    request = json.loads(line)
++    command = request["execute"]
++    if command == "quit":
++        break
++    elif command == "qmp_capabilities":
++        print(json.dumps({"return": {}, "id": request["id"]}), flush=True)
++    else:
++        print(json.dumps({"event": "STOP" if command=="stop" else "RESUME"}), flush=True)
++"""
++                )
++            program.chmod(0o700)
++            self.state = Path(tmp) / "vm.state"
++            machine = bridge.Machine(tmp)
++            with patch.dict(os.environ, PATH=tmp + ":" + os.environ["PATH"]), patch.object(
++                bridge, "activate", return_value=True
++            ):
++                try:
++                    machine.command("iso-pause")
++                    self.assertIsNone(machine.proc)
++                    machine.command("iso")
++                    child = machine.proc
++                    self.wait_state("running")
++                    machine.command("iso")
++                    time.sleep(0.2)
++                    machine.command("iso-pause")
++                    self.wait_state("paused")
++                    machine.command("iso")
++                    self.wait_state("running")
++                    self.assertIs(child, machine.proc)
++                finally:
++                    machine.close()
++            self.assertIsNotNone(child.poll())
++            self.assertTrue(child.stdin.closed)
++            self.assertTrue(child.stdout.closed)
++            self.assertFalse(self.state.exists())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/android/parrot/tests/IsoImageTest.java b/tools/android/parrot/tests/IsoImageTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba1c671a913b43deba0988255f36e9b7191e4fbe
+--- /dev/null
++++ b/tools/android/parrot/tests/IsoImageTest.java
+@@ -0,0 +1,43 @@
++package dev.prismaemu.linux;
++
++import java.io.*;
++import java.nio.file.*;
++import java.util.*;
++
++public final class IsoImageTest {
++    private static final String HASH="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
++    private static ByteArrayInputStream stream(String content) {
++        return new ByteArrayInputStream(content.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
++    }
++
++    private static void reject(Path temp,String content) throws Exception {
++        try {
++            IsoImage.copy(temp,stream(content),3,HASH,n->{});
++            throw new AssertionError("Accepted invalid input");
++        } catch(IOException expected) {}
++    }
++
++    public static void main(String[] args) throws Exception {
++        Path dir=Files.createTempDirectory("prisma-iso");
++        Path iso=dir.resolve("parrot.iso");
++        try {
++            reject(dir,"abd");
++            reject(dir,"ab");
++            reject(dir,"abcd");
++            Thread.currentThread().interrupt();
++            try {reject(dir,"abc");} finally {Thread.interrupted();}
++            try(java.util.stream.Stream<Path> files=Files.list(dir)) {
++                if(files.count()!=0)throw new AssertionError("Partial image left behind");
++            }
++            List<Integer> reports=new ArrayList<>();
++            IsoImage.copy(dir,stream("abc"),3,HASH,reports::add);
++            if(!reports.equals(Collections.singletonList(100)))throw new AssertionError("Progress");
++            reject(dir,"abc");
++            if(!Files.readString(iso).equals("abc"))throw new AssertionError("Existing ISO modified");
++            System.out.println("ISO import OK: valid, corrupt, short, long, cancel, no overwrite");
++        } finally {
++            Files.deleteIfExists(iso);
++            Files.delete(dir);
++        }
++    }
++}
+diff --git a/tools/android/parrot/tests/frame_test.cpp b/tools/android/parrot/tests/frame_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4f32450df297d80dadbc97fe42d6aea77279eaf3
+--- /dev/null
++++ b/tools/android/parrot/tests/frame_test.cpp
+@@ -0,0 +1,55 @@
++#include <unistd.h>
++
++#include <cassert>
++#include <cerrno>
++#include <cstdio>
++#include <fstream>
++#include <string>
++
++#include "../display_frame.h"
++
++int main() {
++  char path[] = "/tmp/prisma-frame.XXXXXX";
++  int fd = mkstemp(path);
++  assert(fd >= 0);
++  assert(!unlink(path));
++  assert(ftruncate(fd, 128 + 4 * 40 * 70) == 0);
++  assert(!prisma::DisplayFrame(fd, 128, 40, 71).valid());
++  assert(!prisma::DisplayFrame(fd, 129, 39, 60).valid());
++  for (int i = 0; i < 25; ++i) {
++    void* mapping = nullptr;
++    {
++      prisma::DisplayFrame frame(fd, 128, 40, 70);
++      assert(frame.valid());
++      int rows = 0;
++      auto upload = [&](int y, int count, const uint32_t* pixels) {
++        assert(y >= 0 && y + count <= 70 && pixels);
++        if (!y) mapping = const_cast<uint32_t*>(pixels);
++        rows += count;
++      };
++      assert(frame.update(40, 70, false, upload) >= 140);
++      assert(rows == 70);
++      rows = 0;
++      assert(frame.update(40, 70, false, upload) < 2);
++      assert(rows == 0);
++      uint32_t pixel = i + 1;
++      assert(pwrite(fd, &pixel, 4, 128 + 4 * (40 * 37 + 17)) == 4);
++      assert(frame.update(40, 70, false, upload) >= 64);
++      assert(rows == 32);
++      rows = 0;
++      frame.update(20, 60, false, upload);
++      frame.update(20, 60, true, upload);
++      assert(rows == 120);
++      assert(frame.update(42, 60, false, upload) == -1);
++    }
++    unsigned char state = 0;
++    assert(mapping);
++    assert(mincore(mapping, 1, &state) == -1 && errno == ENOMEM);
++  }
++  assert(!close(fd));
++  std::ifstream maps("/proc/self/maps");
++  assert(maps.good());
++  for (std::string line; getline(maps, line);)
++    assert(line.find(path) == std::string::npos);
++  puts("Frame lifetime and partial uploads OK");
++}
