@@ -82,12 +82,51 @@ y las descripciones de [SYSCALL](https://www.felixcloutier.com/x86/syscall)
 y [SYSRET](https://www.felixcloutier.com/x86/sysret) documentan los campos
 y las transiciones usadas para diseñar las pruebas.
 
-### Límite actual
+## Memoria paginada y arranque protegido
 
-La implementación cubre las codificaciones de las pruebas. La inyección de
-la interrupción es determinista y carece de APIC y reloj. Solo se entrega
-el fallo de protección previsto. Otros problemas, incluidos descriptores
-inválidos y fallos durante la entrega, devuelven un error al diagnóstico.
-Faltan paginación, permisos por página, cambios de modo, fallos anidados y
-validación general del ISA. No habilitar la entrada de código de una ISO en
-esta ruta de pruebas.
+El despachador de [CPU](../../shell/prisma-system/src/cpu.rs) obtiene solo
+los bytes necesarios para el subconjunto admitido. El código de las pruebas
+permanece fijo. Las instrucciones de registro permitidas pasan por el JIT
+de Prisma. Para la fase de 32 bits solo se traduce MOV r32,imm32. Usamos
+el mismo efecto en registros inicialmente extendidos con ceros. Un byte
+INC o DEC de 32 bits no se interpreta como prefijo REX.
+
+La cuarta imagen arranca con segmentos planos de 32 bits ya cargados,
+CR0.PE activo y paginación apagada. La RAM física de 56 KiB contiene la
+GDT y las tablas iniciales. El código en 0x8100 carga GDTR con seis bytes,
+activa CR4.PAE, escribe CR3 con 0xd000, programa EFER.LME y NXE y activa
+CR0.PG. La raíz de la dirección cero se deja inválida. La instrucción
+siguiente se obtiene con traducción de páginas y código de compatibilidad.
+El salto lejano exige un descriptor de código presente en CPL 0 con L=1
+y D=0 antes de transferir el control a 0x2000. LMA depende del estado
+activo. Véase [AMD, activación del modo largo](https://www.cs.wm.edu/~smherwig/readings/manuals/amd/sdm/amd64_arch_programmers_manual-vol2-system_programming.pdf#page=553).
+
+La [MMU](../../shell/prisma-system/src/mmu.rs) admite 48 bits lineales y 40
+físicos en cuatro niveles. Las hojas de 4 KiB, 2 MiB y 1 GiB pueden apuntar
+fuera del respaldo físico. Ese acceso se rechaza como error del modelo.
+Se combinan los permisos U/S, R/W y NX a través de los niveles, se comprueba
+CR0.WP y se actualizan A y D. Una escritura que cruza dos páginas valida
+ambos destinos antes de copiar los datos. Los bits de las tablas pueden
+cambiar durante la traducción. Las entradas de TLB por vCPU guardan números
+de página invitados. Escribir CR0, CR3, CR4 o cambiar NXE las invalida.
+INVLPG [RAX] vacía la TLB completa, también para hojas grandes.
+
+La lectura desde CPL 3 en 0x10000 provoca #PF(4). El manejador lee CR2,
+escribe la PTE en 0xb080, ejecuta INVLPG e IRETQ. El procesador reintenta el
+mismo MOV. Después se suma uno y se guarda 42 en 0xc000. El programa
+comprueba también las marcas A y D. El despachador entrega fallos de página
+tanto en la obtención de instrucciones como en operandos. Si falla la
+entrega de #GP por paginación, intenta entregar #PF. Una segunda excepción
+contributiva durante #GP o un nuevo fallo de página o de descriptor durante
+#PF llevan a #DF. Si también falla la entrega de #DF por estas causas, se
+detiene esa vCPU hasta recrearla. Véase [Intel, clasificación de excepciones](https://www.intel.cn/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf#page=214).
+
+### Límites del modelo
+
+CPUID expone un perfil de prueba de Prisma con MSR, PAE, SYSCALL, NX,
+páginas de 1 GiB, modo largo y anchos de dirección. No anuncia SIMD.
+La cobertura de cada familia es parcial. Faltan modo real y paginación
+heredada, excepciones de 32 bits, más formas de operandos y descriptores,
+invalidación de código automodificable y validación general del ISA.
+El vector 32 se inyecta de forma determinista. Faltan reloj, APIC y una
+consola del kernel. Mantener cerrada la entrada de código externo.

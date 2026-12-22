@@ -2,10 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.11-lab en la tableta incluye la [prueba de CPU](CPU-SM-X910.md).
-Pasaron tres ciclos con interrupción, cambio de pila y de privilegio,
-IRETQ, SWAPGS y llamadas rápidas de invitado. Son programas integrados
-en Rust con RAM de prueba acotada. Faltan paginación y kernel.
+El APK 0.13-lab instalado incluye la [prueba de CPU](CPU-SM-X910.md).
+Tres ciclos idénticos verificaron el salto de 32 a 64 bits y la reparación
+de una página por el invitado, además de interrupciones y llamadas
+rápidas. Siguen pendientes el kernel y el arranque desde disco.
+
 Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,
 con copia local y respaldo en la rama de archivo. Quedan dos archivos previos

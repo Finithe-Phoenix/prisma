@@ -2,7 +2,8 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba de CPU 0.11](HANDOFF/CPU-SM-X910.md) verifica eventos y llamadas rápidas en Rust.
+La [prueba de CPU 0.13](HANDOFF/CPU-SM-X910.md) verifica en la tableta
+el salto de 32 a 64 bits, la paginación y el retorno de excepciones en Rust.
 El arranque del kernel por Prisma sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -99,9 +100,13 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [ ] Ampliar el modelo de estado con registros de control y de segmento,
   MSR, tablas de descriptores, niveles de privilegio, cambios de modo,
   interrupciones, excepciones precisas y retorno al contexto interrumpido.
-- [ ] Probar CPUID e INVLPG y ampliar la cobertura de accesos inválidos
-  y codificaciones de sistema más allá de las imágenes integradas. Mantener las
-  restricciones del modo usuario. Validar el orden de memoria antes de SMP.
+- [x] En el [programa de prueba](HANDOFF/CPU-SM-X910.md), verificar
+  CR0, CR3, CR4, el salto de 32 a 64 bits, CPUID, entrega de #PF, INVLPG y
+  reintento desde CPL 3 en la SM-X910. Probar fallos anidados en el host.
+- [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
+  más allá de las imágenes integradas. Mantener las restricciones del modo
+  usuario. Validar el orden de memoria antes de SMP.
+
 - [x] Elegir una única ruta de CPU para el APK y demostrar que el código de
   diagnóstico x86 pasa por ella. Comparar registros, memoria y excepciones
   con resultados de referencia y rechazar instrucciones desconocidas.
@@ -112,9 +117,11 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 
 ### 2. Máquina mínima · F3-SYS-002
 
-- [ ] Modelar RAM física, MMU, tablas de páginas, permisos, fallos de página,
-  TLB e invalidación por cambio de espacio de direcciones o de código.
-  Cubrir límites de página y escrituras automodificables.
+- [x] Probar RAM física acotada, tablas de cuatro niveles, permisos,
+  fallos de página, cruce de páginas y vaciado de TLB con CR3 e INVLPG.
+- [ ] Extender la MMU al mapa del kernel. Verificar los cambios de espacio
+  de direcciones y la invalidación de código automodificable.
+
 - [ ] Empezar con una vCPU, consola serie, mapa de memoria, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.
   Definir contratos para dispositivos VirtIO de bloque, red, entrada y GPU.

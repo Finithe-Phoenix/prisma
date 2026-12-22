@@ -4,7 +4,72 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
-## Actualización de la SM-X910 · APK 0.11-lab
+## Arranque protegido y paginación · APK 0.13-lab
+
+La versión 0.12 incorporó la MMU en `f8570179` y el despacho compartido en
+`8eb8027a`. La versión 0.13 añade entrada de 32 a 64 bits en `275fd8c3`.
+Ambas se instalaron conservando el paquete y la huella del archivo testigo.
+Tres ciclos por versión dieron informes idénticos dentro de cada serie.
+En la tableta se actualizó la aplicación. El escritorio ARM64 sigue aparte.
+No se ha cargado ningún kernel ni disco del sistema amd64.
+
+Para repetir, cerrar el escritorio, pulsar **CPU x86-64**, registrar la
+salida y cerrar el diálogo. Repetir otras dos veces. Además de los resultados
+de 0.11, verificar en 0.13 las tres líneas siguientes.
+
+```text
+32 bits → 64 bits · JIT × 6
+CPUID · #PF(4) · CR2=0x10000
+INVLPG · 0x10000 → 0xc000 · dato=42
+```
+
+La primera línea corresponde al código de entrada protegido. Las otras
+dos aparecen también en 0.12. La prueba verifica la dirección guardada
+por #PF y el dato en la RAM física después de volver al mismo MOV.
+
+### Matriz de la ruta de sistema
+
+| Operación | Decodificación y ejecución | Fallo o control comprobado | Evidencia |
+| --- | --- | --- | --- |
+| MOV r32,imm32 | Selección en cpu.rs, IR y JIT ARM64 | Detención sin JIT del programa inicial | Tableta, seis MOV del arranque |
+| MOV CR0/3/4, RDMSR y WRMSR | control.rs, fast.rs y mmu.rs, interpretados | Faltan PAE o LME, cambio de LME activo, reserva de bits | boot_tests.rs, paging_tests.rs y arranque en tableta |
+| LGDT y salto EA ptr16:32 | cpu.rs y events.rs, interpretados | Descriptor de datos, selector nulo o fuera de límite | boot_tests.rs, salto a 0x2000 en tableta |
+| CPUID | mmu.rs, interpretado | Hojas desconocidas a cero, anchos 40 y 48 | paging_tests.rs y hoja 0x80000008 en tableta |
+| MOV moffs64, INVLPG y retorno | cpu.rs, mmu.rs y events.rs, interpretados | #PF de usuario, CR2, IRETQ, permisos, NX y cruce de página | Tabla reparada por el invitado en la SM-X910. Invalidez de entrada previa probada en host |
+| ADD EAX,imm8 | Selección en cpu.rs, IR y JIT ARM64 | Comprobación del dato final en RAM | Tableta, 41 pasa a 42 |
+| #GP seguido de #PF, #DF con IST y fallo de #DF | Despacho en cpu.rs, puertas y pilas en events.rs | Entrega serial, pila alternativa y parada de la vCPU | Solo host en paging_tests.rs |
+
+El siguiente corte debe ampliar las formas de operando, registrar
+instrucciones aritméticas con sus banderas y cubrir el código que cambia
+mientras se ejecuta. No inferir cobertura de x87, SIMD o atómicos de la
+ruta de sistema a partir de las pruebas del traductor de usuario.
+
+### Evidencia de las dos versiones
+
+```text
+APK 0.12    7bf656525693b918a86bfcb3b9e47924fe8a5798a662025c50fb5ce2f9392dc8
+Informe     0b370d3229fb6fbea748aea69a34a69b3a1cffdcba90550ef7db481ce9ae5e7d
+APK 0.13    696145449bdced369cb572c7325b9fc5efc279eb8136047909b65ad7cb141d10
+Informe     216a59d4d543ce170bce2110c2eaf65e139dcd50e93189df82dd2437ffa6aae8
+```
+
+Registros en `~/prisma-logs/F3-WN-019-20261221/`. El prefijo `sys001f`
+corresponde a 0.12, `sys001g` a 0.13 y `fluidSys001` a los APK.
+El primer ciclo guardó el fallo de la expectativa antigua sobre MOV CR0.
+Se corrigió la prueba para distinguir CR1 desconocido del valor inválido de
+CR0. Otras correcciones restablecieron RIP después de WRMSR en la prueba de
+NX, aclararon el cálculo del código de error y actualizaron la importación
+de una prueba tras extraer cpu.rs. Los registros iniciales se conservaron.
+
+En 0.13 pasaron 33 pruebas de Rust en el host, las mismas 33 con ASan y
+detección de fugas, Clippy para el host y Android ARM64, formato, 22 pruebas
+de integración del paquete y 1 181 casos del núcleo con 7 674 verificaciones.
+Los ensayos de control en el host preparan explícitamente los inmediatos de
+MOV donde no se puede ejecutar ARM64. La ejecución JIT se comprobó en el
+dispositivo. Las trazas y capturas locales tienen prefijos `sys001f-` y
+`sys001g-` en `Prisma/diagnostics/SM-X910-20261221/desktop` bajo LocalAppData.
+
+## Historial del APK 0.11-lab
 
 El 21 de diciembre de 2026 se actualizó el mismo paquete y se comprobó la
 huella instalada. Se completaron tres ciclos de **CPU x86-64** en 0.10 y
@@ -53,14 +118,9 @@ de la tableta, con ADB para instalar el APK y recoger evidencia.
   `sys001e` y `fluidSys001`. Informes locales del dispositivo `sys001e-*.txt`
   y captura `sys001e-cpu-1.png`.
 
-### Alcance pendiente de F3-SYS-001
+### Límites en 0.11
 
-Completar CPUID según capacidades realmente soportadas, registros de
-control, transición de modos y propagación de excepciones y fallos
-anidados. Comprobar los efectos de INVLPG con una MMU y TLB reales.
-Las direcciones de prueba son lineales sin paginación. No hay APIC,
-controlador de disco ni arranque de un kernel. Mantener aislada la entrada
-de código externo. Consultar el [RFC 0024](../rfc/0024-system-cpu-probe.md).
+En 0.11 las direcciones eran lineales, sin paginación. La evolución se documenta en el [RFC 0024](../rfc/0024-system-cpu-probe.md).
 
 ## Historial del APK 0.9
 
