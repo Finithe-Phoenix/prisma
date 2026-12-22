@@ -215,9 +215,104 @@ fn gpr_from_sib_index(index: u8, prefixes: &PrefixSet) -> Gpr {
     gpr_from_index((index & 0x7) | rex_ext)
 }
 
+/// Memory forms of the descriptor-table and TLB operations used in long mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemMemory {
+    Lgdt,
+    Lidt,
+    Invlpg,
+}
+
+/// Decode a single optional REX and a 0F 01 memory operand, without reading it.
+pub fn system_memory64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<(SystemMemory, u64, usize), super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    if start != usize::from(matches!(bytes.first(), Some(0x40..=0x4f))) {
+        return Err(DecodeError::UnsupportedOpcode(1));
+    }
+    if bytes.get(start..start + 2).ok_or(DecodeError::Truncated)? != [15, 1] {
+        return Err(DecodeError::UnsupportedOpcode(1));
+    }
+    let (mr, offset) = parse_modrm(bytes, start + 2)?;
+    let op = match mr.reg {
+        2 => SystemMemory::Lgdt,
+        3 => SystemMemory::Lidt,
+        7 => SystemMemory::Invlpg,
+        _ => return Err(DecodeError::UnsupportedOpcode(1)),
+    };
+    let (sib, disp_offset) = if mr.mod_ != 3 && mr.rm == 4 {
+        let (sib, next) = parse_sib(bytes, offset)?;
+        (Some(sib), next)
+    } else {
+        (None, offset)
+    };
+    let (mode, len) = decode_addr(&mr, sib.as_ref(), &p, bytes, disp_offset)?;
+    let reg = |r: Gpr| registers[r as usize];
+    let addr = match mode {
+        AddrMode::BaseDisp { base, disp } => reg(base).wrapping_add_signed(disp),
+        AddrMode::Indexed {
+            base,
+            index,
+            scale,
+            disp,
+        } => base
+            .map_or(0, reg)
+            .wrapping_add(reg(index).wrapping_mul(u64::from(scale)))
+            .wrapping_add_signed(disp),
+        AddrMode::RipRelative { disp } => pc.wrapping_add(len as u64).wrapping_add_signed(disp),
+        AddrMode::Absolute { disp } => disp.cast_unsigned(),
+        AddrMode::Register(_) => return Err(DecodeError::InvalidModRm(start + 2)),
+    };
+    Ok((op, addr, len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_memory_uses_64_bit_addressing_and_only_consumes_its_operand() {
+        use super::SystemMemory::{Invlpg, Lgdt, Lidt};
+        let mut regs = [0; 16];
+        regs[7] = 0x1234;
+        regs[12] = 5;
+        regs[13] = 0x3000;
+        for (bytes, op, expected) in [
+            (&[15, 1, 0x1f][..], Lidt, 0x1234),
+            (&[0x43, 15, 1, 0x54, 0xa5, 0xfc], Lgdt, 0x3010),
+            (&[15, 1, 0x1d, 0xf9, 0xff, 0xff, 0xff], Lidt, 0x2000),
+            (
+                &[15, 1, 0x3c, 0x25, 0xff, 0xff, 0xff, 0xff],
+                Invlpg,
+                u64::MAX,
+            ),
+            (&[0x41, 15, 1, 0xbd, 0, 1, 0, 0], Invlpg, 0x3100),
+        ] {
+            for i in 0..bytes.len() {
+                assert_eq!(
+                    super::system_memory64(&bytes[..i], 0x2000, &regs),
+                    Err(crate::DecodeError::Truncated)
+                );
+            }
+            assert_eq!(
+                super::system_memory64(&[bytes, &[0xe9]].concat(), 0x2000, &regs),
+                Ok((op, expected, bytes.len()))
+            );
+        }
+        for bytes in [
+            &[15, 1, 0xdf][..],
+            &[15, 1, 0xf8],
+            &[15, 1, 0x20],
+            &[0x67, 15, 1, 0x1f],
+            &[0xf0, 15, 1, 0x1f],
+        ] {
+            assert!(super::system_memory64(bytes, 0, &regs).is_err());
+        }
+    }
 
     #[test]
     fn parse_modrm_basic() {
