@@ -1583,3 +1583,122 @@ fn fs_inc_checks_both_pages_and_excludes_indirect_control_flow() {
         assert_eq!(bad.rip, ENTRY);
     }
 }
+
+#[test]
+fn kernel_sete_writes_adjacent_bytes_using_live_flags() {
+    let code = [
+        15, 0x94, 0x44, 0x24, 0x2a, 0x48, 0x85, 0xc9, 15, 0x94, 0x44, 0x24, 0x2b,
+    ];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = 0xc000;
+    for (zf, rcx) in [(true, 1), (false, 0)] {
+        m.rip = ENTRY;
+        m.frame.gpr[1] = rcx;
+        m.frame.rflags = 0x203 | (u64::from(zf) << 6);
+        m.frame.cf = 1;
+        m.ram.write(0xc029, &[0xa5; 4]).unwrap();
+        let flags = m.frame.rflags;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 5, flags, 1));
+        m.step(&mut t).unwrap();
+        let flags = m.frame.rflags;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 13, flags, 0));
+        assert_eq!(
+            m.ram.read::<4>(0xc029).unwrap(),
+            [0xa5, zf.into(), (rcx == 0).into(), 0xa5]
+        );
+    }
+    assert!(m.decoded.hits >= 3);
+}
+
+#[test]
+fn setcc_memory_all_conditions_and_flag_combinations() {
+    let mut t = Translator::for_dispatch();
+    for i in 0..16 {
+        // R13 + 2*R9 - 8. REX.W must not widen the store.
+        let code = [0x4b, 15, 0x90 + i, 0x44, 0x4d, 0xf8];
+        let mut m = raw(&code);
+        m.frame.gpr[13] = 0xc000;
+        m.frame.gpr[9] = 5;
+        let regs = m.frame.gpr;
+        for bits in 0..32u8 {
+            let [o, s, z, p, c] = [16, 8, 4, 2, 1].map(|mask| bits & mask != 0);
+            let expected = [
+                o,
+                !o,
+                c,
+                !c,
+                z,
+                !z,
+                c || z,
+                !c && !z,
+                s,
+                !s,
+                p,
+                !p,
+                s != o,
+                s == o,
+                z || s != o,
+                !z && s == o,
+            ];
+            let flags = 0x212
+                | (u64::from(o) << 11)
+                | (u64::from(s) << 7)
+                | (u64::from(z) << 6)
+                | (u64::from(p) << 2)
+                | u64::from(c);
+            m.rip = ENTRY;
+            m.frame.rflags = flags;
+            m.frame.cf = flags & 1;
+            m.ram.write(0xc000, &[0xa5; 10]).unwrap();
+            m.step(&mut t).unwrap();
+            let mut after = [0xa5; 10];
+            after[2] = u8::from(expected[i as usize]);
+            assert_eq!(
+                m.ram.read::<10>(0xc000).unwrap(),
+                after,
+                "cc={i} flags={flags:x}"
+            );
+            assert_eq!(m.frame.gpr, regs);
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (ENTRY + 6, flags, flags & 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn setcc_rip_relative_fault_and_retry_even_for_false() {
+    let mut t = Translator::for_dispatch();
+    let mut code = vec![15, 0x9b, 5];
+    code.extend_from_slice(&((0x4000 - ENTRY - 7) as i32).to_le_bytes());
+    let mut m = raw(&code);
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    m.ram.write(0xb020, &0x4001u64.to_le_bytes()).unwrap();
+    m.ram.write(0x3fff, &[0xff; 3]).unwrap();
+    assert_eq!(
+        crate::scalar::step(&mut m, &mut t),
+        Err(Error::PageFault(3))
+    );
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags, m.frame.cf),
+        (ENTRY, 0x4000, 0x247, 1)
+    );
+    assert_eq!(m.ram.read::<3>(0x3fff).unwrap(), [0xff; 3]);
+    m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.read::<3>(0x3fff).unwrap(), [0xff, 0, 0xff]);
+    assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 7, 0x247, 1));
+    let mut bad = raw(&[0xf0, 15, 0x94, 3]);
+    bad.frame.gpr[3] = 0x4000;
+    assert_eq!(
+        crate::scalar::step(&mut bad, &mut t),
+        Err(Error::Unsupported)
+    );
+    assert_eq!(bad.rip, ENTRY);
+}

@@ -191,7 +191,7 @@ fn supported(code: &[u8]) -> bool {
         [0x80 | 0x81 | 0x83, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 4 | 5 | 6 | 7),
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => matches!((m >> 3) & 7, 0 | 2 | 3),
-        [15, 0xb0 | 0xb1, 0..=0xbf, ..] => true,
+        [15, 0x90..=0x9f | 0xb0 | 0xb1, 0..=0xbf, ..] => true,
         [15, 0x1f
         | 0x40..=0x4f
         | 0x80..=0x8f

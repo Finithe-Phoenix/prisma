@@ -8374,13 +8374,13 @@ fn decode_setcc(
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
 
-    let condition = opcode & 0x0f;
-    let cc = if matches!(condition, 0x02 | 0x03) {
-        push_carry_jcc_flags(stmts, condition == 0x02)
-    } else {
-        jcc_condition(opcode).ok_or(crate::DecodeError::UnsupportedOpcode(opcode))?
-    };
     let (modrm, _after) = modrm::parse_modrm(bytes, cursor + 1)?;
+    let condition = opcode & 0x0f;
+    let cc = match condition {
+        0x02 | 0x03 => push_carry_jcc_flags(stmts, condition == 0x02),
+        0x0a | 0x0b if modrm.mod_ != 3 => push_parity_jcc_flags(stmts, condition == 0x0a),
+        _ => jcc_condition(opcode).ok_or(crate::DecodeError::UnsupportedOpcode(opcode))?,
+    };
 
     let one = alloc_ref(stmts);
     stmts.push(Stmt::new(
@@ -16278,6 +16278,34 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn decode_parity_setcc_memory_reads_pf_without_updating_flags() {
+        for (op, expected) in [(0x9a, CondCode::Ne), (0x9b, CondCode::Eq)] {
+            let d = decode_one(&[15, op, 3], 0).unwrap();
+            assert_eq!(d.bytes_consumed, 3);
+            assert!(matches!(d.stmts[0].op, Op::LoadRflags(_)));
+            assert!(matches!(
+                d.stmts[1].op,
+                Op::Constant(Constant { value: 4, .. })
+            ));
+            assert!(d
+                .stmts
+                .iter()
+                .any(|s| matches!(s.op,Op::Select(Select{cc,..}) if cc==expected)));
+            assert!(matches!(
+                d.stmts.last().unwrap().op,
+                Op::StoreMem(StoreMem {
+                    size: OpSize::I8,
+                    ..
+                })
+            ));
+            assert!(!d
+                .stmts
+                .iter()
+                .any(|s| matches!(s.op, Op::StoreRflagsFromNzcv(_))));
+        }
     }
 
     #[test]
