@@ -60,6 +60,7 @@ pub use decode::{
 };
 pub use modrm::{
     segment_store64, system_division64, system_double_shift64, system_fpu_memory64,
-    system_memory64, system_scan_memory64, system_shift_memory64, Division, Divisor, DoubleShift,
-    FpuAccess, FpuMemory, MemoryScan, MemoryShift, SelectorDestination, ShiftTarget, SystemMemory,
+    system_legacy_integer64, system_memory64, system_scan_memory64, system_shift_memory64,
+    Division, Divisor, DoubleShift, FpuAccess, FpuMemory, LegacyInteger, MemoryScan, MemoryShift,
+    SelectorDestination, ShiftTarget, SystemMemory,
 };

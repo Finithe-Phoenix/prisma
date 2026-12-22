@@ -675,6 +675,86 @@ fn fpu_operands_use_the_end_of_the_instruction_and_extended_sib() {
     }
 }
 
+/// Unprefixed integer MMX and CMPXCHG8B operands in the long-mode system CPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LegacyInteger {
+    pub opcode: u8,
+    pub reg: usize,
+    pub rm: usize,
+    pub wide: bool,
+    pub offset: Option<u64>,
+    pub segment: Option<SegmentReg>,
+    pub count: Option<u8>,
+    pub bytes_consumed: usize,
+}
+
+pub fn system_legacy_integer64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<Option<LegacyInteger>, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    if p.operand_override
+        || p.addr_override
+        || p.rep.is_some()
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Ok(None);
+    }
+    if *bytes.get(start).ok_or(DecodeError::Truncated)? != 15 {
+        return Ok(None);
+    }
+    let op = *bytes.get(start + 1).ok_or(DecodeError::Truncated)?;
+    if !matches!(op,0x60..=0x6b|0x6e|0x6f|0x71..=0x77|0x7e|0x7f|0xc7|0xd1..=0xd3|0xd5|0xd8|0xd9|0xdb..=0xdd|0xdf|0xe1|0xe2|0xe5|0xe8|0xe9|0xeb..=0xed|0xef|0xf1..=0xf3|0xf5|0xf8..=0xfa|0xfc..=0xfe)
+    {
+        return Ok(None);
+    }
+    if p.lock && op != 0xc7 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let mut result = LegacyInteger {
+        opcode: op,
+        reg: 0,
+        rm: 0,
+        wide: p.rex.w,
+        offset: None,
+        segment: p.segment,
+        count: None,
+        bytes_consumed: start + 2,
+    };
+    if op != 0x77 {
+        let (mr, after) = parse_modrm(bytes, start + 2)?;
+        result.reg = usize::from(mr.reg);
+        result.rm = usize::from(mr.rm);
+        if op == 0xc7 && (p.rex.w || mr.reg != 1 || mr.mod_ == 3) {
+            return Ok(None);
+        }
+        if matches!(op, 0x71..=0x73) {
+            if mr.mod_ != 3 || !matches!(mr.reg, 2 | 4 | 6) || (mr.reg == 4 && op == 0x73) {
+                return Err(DecodeError::InvalidModRm(start + 2));
+            }
+            result.count = Some(*bytes.get(after).ok_or(DecodeError::Truncated)?);
+            result.bytes_consumed = after + 1;
+        } else if mr.mod_ == 3 {
+            // Only the GPR side of MOVD/MOVQ has an extended register bank.
+            if matches!(op, 0x6e | 0x7e) && p.rex.b {
+                result.rm += 8;
+            }
+            result.bytes_consumed = after;
+        } else {
+            let (addr, len) = system_address64(bytes, pc, registers, &p, mr, after)?;
+            result.offset = Some(addr);
+            result.bytes_consumed = len;
+        }
+    }
+    if result.bytes_consumed > 15 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    Ok(Some(result))
+}
+
 fn system_address64(
     bytes: &[u8],
     pc: u64,
@@ -713,6 +793,41 @@ fn system_address64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mmx_and_cx8_decode_exact_lengths_and_do_not_shadow_sse_or_cx16() {
+        let mut regs = [0; 16];
+        regs[13] = 0x1300;
+        regs[12] = 3;
+        let code = [0xf0, 0x43, 0x0f, 0xc7, 0x4c, 0xa5, 0x10];
+        for end in 0..code.len() {
+            assert_eq!(
+                system_legacy_integer64(&code[..end], 0, &regs),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let a = system_legacy_integer64(&code, 0, &regs).unwrap().unwrap();
+        assert_eq!((a.offset, a.bytes_consumed), (Some(0x131c), 7));
+        let rip = system_legacy_integer64(&[15, 0x6f, 5, 0xff, 0xff, 0xff, 0xff], 0x8000, &regs)
+            .unwrap()
+            .unwrap();
+        assert_eq!((rip.offset, rip.bytes_consumed), (Some(0x8006), 7));
+        for no in [
+            &[0x66, 15, 0xef, 0xc1][..],
+            &[0xf3, 15, 0x7e, 0xd8],
+            &[0x48, 15, 0xc7, 8],
+            &[15, 0x80],
+        ] {
+            assert_eq!(system_legacy_integer64(no, 0, &regs), Ok(None));
+        }
+        for bad in [
+            &[15, 0x73, 0xe0, 4][..],
+            &[0xf0, 15, 0x77],
+            &[15, 0x71, 0, 0],
+        ] {
+            assert!(system_legacy_integer64(bad, 0, &regs).is_err());
+        }
+    }
 
     #[test]
     fn memory_scan_uses_exact_end_and_respects_prefixes() {

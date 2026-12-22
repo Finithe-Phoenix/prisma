@@ -173,6 +173,7 @@ fn completed(serial: &str, reason: Error) -> bool {
 /// Only the lab binaries named in the built-in manifest can enter this machine.
 pub fn run(dir: &Path) -> io::Result<()> {
     let mut m = load_with_ram(&read(dir, "vmlinuz", LENGTH)?, MEMORY).map_err(invalid)?;
+    m.baseline = true;
     let mut files =
         initramfs::archive(&read(dir, "busybox", initramfs::BUSYBOX_SIZE)?).map_err(invalid)?;
     populate(&mut files, dir)?;

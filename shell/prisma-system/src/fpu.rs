@@ -40,6 +40,7 @@ const SUMMARY_BUSY: u16 = 0x8080;
 const C1: u16 = 1 << 9;
 const TOP: u16 = 7 << 11;
 type Extended = [u8; 10];
+pub(super) mod mmx;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct State {

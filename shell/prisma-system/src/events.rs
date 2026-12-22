@@ -143,6 +143,7 @@ pub(super) struct Machine {
     pub(super) post: u8,
     pub(super) rtc: super::rtc::Rtc,
     pub(super) cycles: u64,
+    pub(super) baseline: bool,
     pub(super) cache: super::jit::Cache,
     pub(super) decoded: super::scalar::DecodeCache,
     pub(super) shutdown: bool,

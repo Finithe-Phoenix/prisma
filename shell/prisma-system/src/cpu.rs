@@ -65,6 +65,17 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     if long {
+        if m.baseline && super::fpu::mmx::candidate(code) {
+            if let Some(op) = prisma_decoder::system_legacy_integer64(code, pc, &m.frame.gpr)
+                .map_err(|_| Error::Unsupported)?
+            {
+                super::fpu::mmx::execute(m, op)?;
+                m.control.after_ordinary();
+                m.frame.rflags &= !(1 << 16);
+                m.rip = pc.wrapping_add(op.bytes_consumed as u64);
+                return Ok(());
+            }
+        }
         if let Some(len) = super::scalar::special_op(m, code)? {
             m.control.after_ordinary();
             m.frame.rflags &= !(1 << 16);
@@ -223,9 +234,11 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             2
         }
         [15, 0xa2, ..] => {
-            #[cfg(test)]
             let feature_leaf = m.frame.gpr[0] as u32 == 1;
             super::mmu::cpuid(&mut m.frame);
+            if feature_leaf && m.baseline {
+                m.frame.gpr[RDX] |= (1 << 8) | (1 << 15) | (1 << 23); // CX8, CMOV, MMX
+            }
             #[cfg(test)]
             if feature_leaf {
                 m.frame.gpr[2] &= m.profile.mask();
@@ -296,6 +309,14 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
     loop {
         bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
         n += 1;
+        if long && m.baseline && super::fpu::mmx::candidate(&bytes[..n]) {
+            match prisma_decoder::system_legacy_integer64(&bytes[..n], m.rip, &m.frame.gpr) {
+                Ok(Some(_)) => return Ok(bytes),
+                Ok(None) => {}
+                Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                Err(_) => return Err(Error::Unsupported),
+            }
+        }
         // Read enough to distinguish MOVDQU from a string repeat.
         if long
             && bytes[0] == 0xf3
