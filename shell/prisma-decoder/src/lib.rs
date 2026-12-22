@@ -59,7 +59,7 @@ pub use decode::{
     decode_one, decode_one_at, system_bit_memory64, system_segment_mov_imm64, Decoded,
 };
 pub use modrm::{
-    segment_store64, system_division64, system_memory64, system_scan_memory64,
-    system_shift_memory64, Division, Divisor, MemoryScan, MemoryShift, SelectorDestination,
-    SystemMemory,
+    segment_store64, system_division64, system_fpu_memory64, system_memory64, system_scan_memory64,
+    system_shift_memory64, Division, Divisor, FpuAccess, FpuMemory, MemoryScan, MemoryShift,
+    SelectorDestination, SystemMemory,
 };

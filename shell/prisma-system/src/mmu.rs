@@ -111,7 +111,7 @@ impl Paging {
             }
             3 if value & !PHYS == 0 => self.cr3 = value & (TABLE | 0x18),
             4 if (self.mode == Mode::Protected32 || value & PAE != 0)
-                && value & !(PAE | PGE | 16) == 0 =>
+                && value & !(PAE | PGE | 16 | (1 << 9) | (1 << 10)) == 0 =>
             {
                 self.cr4 = value
             }
@@ -145,7 +145,7 @@ pub(super) fn cpuid(frame: &mut CpuStateFrame) {
             u32::from_le_bytes(*b" CPU"),
             u32::from_le_bytes(*b"ma64"),
         ],
-        1 => [0x600, 0, 0, (1 << 5) | (1 << 6)], // MSR and PAE
+        1 => [0x600, 0, 0, 1 | (1 << 5) | (1 << 6) | (1 << 24)], // x87, MSR, PAE, FXSR
         0x8000_0000 => [0x8000_0008, 0, 0, 0],
         0x8000_0001 => [0, 0, 0, (1 << 11) | (1 << 20) | (1 << 26) | (1 << 29)],
         0x8000_0008 => [48 << 8 | PHYS_BITS, 0, 0, 0],
@@ -316,6 +316,12 @@ impl Machine {
             self.ram.copy_into(next, &mut value[split..width])?;
         }
         Ok(u64::from_le_bytes(value))
+    }
+
+    // Check the complete operand before committing, preserving software bytes 464..512.
+    pub(super) fn store_fx(&mut self, addr: u64, data: &[u8; 464]) -> Result<(), Error> {
+        self.fragments(addr, 512, Access::Write, self.control.cpl)?;
+        self.store(addr, data, self.control.cpl)
     }
 
     pub(super) fn store(&mut self, addr: u64, data: &[u8], cpl: u8) -> Result<(), Error> {

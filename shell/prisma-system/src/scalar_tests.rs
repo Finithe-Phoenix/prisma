@@ -642,7 +642,7 @@ fn kernel_flags_check_restores_flags_and_stack() {
     }
     assert_eq!((m.rip, m.frame.gpr[RSP]), (ENTRY + 12, rsp));
     assert_eq!((m.frame.cf, m.frame.rflags), (1, 0x247));
-    assert_eq!(m.frame.gpr[2], 0x60);
+    assert_eq!(m.frame.gpr[2], 0x0100_0061);
 }
 
 #[test]
@@ -3775,15 +3775,13 @@ fn bswap_last_byte_at_page_end_and_rejected_encodings() {
 }
 
 #[test]
-fn system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring() {
-    // Same four encodings as examples/coverage.rs. A user translator emitting
-    // code does not mean the kernel has the corresponding architectural state.
+fn system_profile_rejects_unadvertised_vector_examples_without_retiring() {
+    // User-mode translation does not guarantee system-mode support.
     let mut t = Translator::for_dispatch();
     for code in [
-        &[0xd9, 0xe8][..],         // FLD1
-        &[0x66, 15, 0xef, 0xc0],   // PXOR XMM0,XMM0
-        &[0xc5, 0xfc, 0x58, 0xc1], // VADDPS YMM0,YMM0,YMM1
-        &[0xc5, 0xfd, 0xfe, 0xc1], // VPADDD YMM0,YMM0,YMM1
+        &[0x66, 15, 0xef, 0xc0][..], // PXOR XMM0,XMM0
+        &[0xc5, 0xfc, 0x58, 0xc1],   // VADDPS YMM0,YMM0,YMM1
+        &[0xc5, 0xfd, 0xfe, 0xc1],   // VPADDD YMM0,YMM0,YMM1
     ] {
         let mut m = raw(code);
         m.interpret_only = !cfg!(target_arch = "aarch64");
@@ -3794,7 +3792,10 @@ fn system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring(
                 m.frame.gpr[1] = 0;
                 system(&mut m, &[15, 0xa2]).unwrap();
                 if leaf == 1 {
-                    assert_eq!(m.frame.gpr[2] & (1 | (1 << 25) | (1 << 26)), 0);
+                    assert_eq!(
+                        m.frame.gpr[2] & (1 | (1 << 24) | (1 << 25) | (1 << 26)),
+                        1 | (1 << 24)
+                    );
                     assert_eq!(m.frame.gpr[1] & ((1 << 26) | (1 << 27) | (1 << 28)), 0);
                 } else {
                     assert_eq!(m.frame.gpr[3] & (1 << 5), 0);
@@ -3987,4 +3988,338 @@ fn pop_rsp_restores_interrupt_stack_without_skipping_a_return_address() {
         );
         assert_eq!((m.frame.gpr[RSP], m.rip), (0xdffc, ENTRY));
     }
+}
+
+// The test machine has an identity map except where the fault tests replace a PTE.
+const FX: u64 = 0xc000;
+fn fx_machine(code: &[u8]) -> Machine {
+    let mut m = raw(code);
+    m.control.paging.write(4, 0x620).unwrap();
+    m.frame.gpr[3] = FX;
+    m
+}
+
+#[test]
+fn x87_context_roundtrip_keeps_logical_stack_physical_tags_xmm_and_software_bytes() {
+    let mut t = Translator::for_dispatch();
+    let mut m = fx_machine(&[
+        0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xdf, 0xe0, 0x48, 15, 0xae, 3, 0xdb, 0xe3, 0x48, 15,
+        0xae, 0xb,
+    ]);
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    m.frame.gpr[0] = u64::MAX;
+    m.ram.write(FX, &[0x5a; 512]).unwrap();
+    for i in 0..16 {
+        assert!(m.frame.set_xmm(i, [i as u8 + 2; 16]));
+    }
+    for _ in 0..5 {
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+    }
+    assert_eq!(m.rip, ENTRY + 12);
+    assert_eq!(m.frame.gpr[0], 0xffff_ffff_ffff_3000);
+    let buf = m.ram.read::<512>(FX).unwrap();
+    assert_eq!(&buf[..5], &[0x7f, 3, 0, 0x30, 0xc0]);
+    assert_eq!(&buf[8..16], &(ENTRY + 4).to_le_bytes());
+    assert_eq!(&buf[24..32], &[0x80, 0x1f, 0, 0, 0xbf, 0xff, 0, 0]);
+    assert_eq!(&buf[32..42], &[0; 10]);
+    assert_eq!(&buf[48..58], &[0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]);
+    for i in 0..16 {
+        assert_eq!(&buf[160 + i * 16..176 + i * 16], &[i as u8 + 2; 16]);
+    }
+    assert_eq!(&buf[464..], &[0x5a; 48]);
+    let state = m.fpu.clone();
+    m.step(&mut t).unwrap();
+    assert_ne!(state, m.fpu);
+    assert_eq!(m.frame.xmm(15), Some([17; 16]));
+    for i in 0..16 {
+        assert!(m.frame.set_xmm(i, [0; 16]));
+    }
+    m.step(&mut t).unwrap();
+    assert_eq!(m.fpu, state);
+    for i in 0..16 {
+        assert_eq!(m.frame.xmm(i), Some([i as u8 + 2; 16]));
+    }
+    assert_eq!(m.fpu_usage.restores, 1);
+    assert_eq!(m.fpu_usage.init, Some(ENTRY));
+    assert_eq!(m.fpu_usage.save, Some((ENTRY + 8, FX, 0xffbf)));
+    assert_eq!(m.rip, ENTRY + 18);
+}
+
+#[test]
+fn x87_state_is_private_and_fninit_does_not_zero_register_contents() {
+    let mut a = fx_machine(&[]);
+    let mut b = fx_machine(&[]);
+    system(&mut a, &[0xd9, 0xe8]).unwrap();
+    assert_ne!(a.fpu, b.fpu);
+    system(&mut a, &[0xdb, 0xe3]).unwrap();
+    for m in [&mut a, &mut b] {
+        system(m, &[15, 0xae, 3]).unwrap();
+        assert_eq!(m.ram.read::<5>(FX).unwrap(), [0x7f, 3, 0, 0, 0]);
+    }
+    assert_eq!(
+        a.ram.read::<3>(FX + 32 + 7 * 16 + 7).unwrap(),
+        [0x80, 0xff, 0x3f]
+    );
+    assert_eq!(b.ram.read::<3>(FX + 32 + 7 * 16 + 7).unwrap(), [0; 3]);
+}
+
+#[test]
+fn fxrstor_invalid_mxcsr_and_alignment_fault_before_context_change() {
+    let mut m = fx_machine(&[]);
+    system(&mut m, &[0xd9, 0xe8]).unwrap();
+    assert!(m.frame.set_xmm(11, [0xa5; 16]));
+    let before = m.fpu.clone();
+    let pc = m.rip;
+    for invalid in [0x40u32, 1 << 16, 1 << 31] {
+        m.ram.write(FX + 24, &invalid.to_le_bytes()).unwrap();
+        assert_eq!(
+            system(&mut m, &[15, 0xae, 11]),
+            Err(Error::Control(Fault::Protection))
+        );
+        assert_eq!((m.rip, m.fpu_usage.restores), (pc, 0));
+        assert_eq!(m.fpu, before);
+        assert_eq!(m.frame.xmm(11), Some([0xa5; 16]));
+    }
+    for addr in [FX + 1, FX + 8, 0x8000_0000_0000, u64::MAX - 15] {
+        m.frame.gpr[3] = addr;
+        for op in [3, 11] {
+            assert_eq!(
+                system(&mut m, &[15, 0xae, op]),
+                Err(Error::Control(Fault::Protection))
+            );
+            assert_eq!(m.rip, pc);
+        }
+    }
+    m.frame.gpr[3] = FX;
+    m.control.paging.write(4, 32).unwrap();
+    system(&mut m, &[15, 0xae, 11]).unwrap();
+    assert_eq!(m.frame.xmm(11), Some([0xa5; 16]));
+}
+
+#[test]
+fn fxsave_second_page_protection_and_fxrstor_missing_page_are_restartable() {
+    for offset in [0xf00, 0xe30] {
+        let mut m = fx_machine(&[]);
+        let addr = FX + offset;
+        m.frame.gpr[3] = addr;
+        m.ram.write(addr, &[0xaa; 512]).unwrap();
+        system(&mut m, &[0xd9, 0xe8]).unwrap();
+        let pc = m.rip;
+        let state = m.fpu.clone();
+        let map = |m: &mut Machine, value: u64| {
+            m.ram.write(0xb068, &value.to_le_bytes()).unwrap();
+            m.control.paging.flush();
+        };
+        map(&mut m, 0xd001);
+        assert_eq!(system(&mut m, &[15, 0xae, 3]), Err(Error::PageFault(3)));
+        assert_eq!((m.control.cr2, m.rip, m.fpu_usage.save), (0xd000, pc, None));
+        assert_eq!(m.ram.read::<512>(addr).unwrap(), [0xaa; 512]);
+        map(&mut m, 0xd003);
+        system(&mut m, &[15, 0xae, 3]).unwrap();
+        system(&mut m, &[0xdb, 0xe3]).unwrap();
+        let clean = m.fpu.clone();
+        map(&mut m, 0);
+        assert_eq!(system(&mut m, &[15, 0xae, 11]), Err(Error::PageFault(0)));
+        assert_eq!(m.fpu, clean);
+        assert_eq!((m.control.cr2, m.rip), (0xd000, pc + 5));
+        map(&mut m, 0xd003);
+        system(&mut m, &[15, 0xae, 11]).unwrap();
+        assert_eq!(m.fpu, state);
+    }
+}
+
+#[test]
+fn x87_nm_and_wait_have_distinct_cr0_rules_and_restart_at_original_rip() {
+    for (bits, code) in [
+        (8, &[0xdb, 0xe3][..]),
+        (4, &[0xd9, 0xe8]),
+        (10, &[0x9b]),
+        (4, &[15, 0xae, 3]),
+        (8, &[15, 0xae, 11]),
+    ] {
+        let mut m = fx_machine(code);
+        m.load_table(0x2800, false).unwrap();
+        m.load_table(0x2810, true).unwrap();
+        m.ram.write(IDT + 7 * 16, &gate(IRQ)).unwrap();
+        m.frame.gpr[3] = 0x10001;
+        let state = m.fpu.clone();
+        m.control.paging.write(0, 0x8001_0011 | bits).unwrap();
+        assert_eq!(
+            m.step(&mut Translator::for_dispatch()),
+            Ok(Step::Exception(Event::DeviceUnavailable))
+        );
+        assert_eq!((m.rip, m.ram.word(m.frame.gpr[RSP])), (IRQ, Ok(ENTRY)));
+        assert_eq!(m.fpu, state);
+        assert_eq!(m.control.cr2, 0);
+    }
+    let mut m = fx_machine(&[]);
+    for bits in [0, 2, 4, 8, 12] {
+        m.control.paging.write(0, 0x8001_0011 | bits).unwrap();
+        system(&mut m, &[0x9b]).unwrap();
+    }
+    m.control.cpl = 3;
+    assert_eq!(system(&mut m, &[15, 6]), Err(Error::Privilege));
+    assert_eq!(m.control.paging.read(0) & 12, 12);
+    m.control.cpl = 0;
+    system(&mut m, &[15, 6]).unwrap();
+    assert_eq!(m.control.paging.read(0) & 12, 4);
+}
+
+#[test]
+fn x87_stack_overflow_masked_and_pending_unmasked_fault() {
+    let mut m = fx_machine(&[]);
+    for _ in 0..9 {
+        system(&mut m, &[0xd9, 0xe8]).unwrap();
+    }
+    system(&mut m, &[0xdf, 0xe0]).unwrap();
+    assert_eq!(m.frame.gpr[0], 0x3a41);
+    system(&mut m, &[0xdd, 0x3b]).unwrap();
+    assert_eq!(m.ram.read::<2>(FX).unwrap(), [0x41, 0x3a]);
+    system(&mut m, &[0xd9, 0x3b]).unwrap();
+    assert_eq!(m.ram.read::<2>(FX).unwrap(), [0x7f, 3]);
+    system(&mut m, &[0xdb, 0xe2]).unwrap();
+    m.ram.write(FX, &0x37eu16.to_le_bytes()).unwrap();
+    system(&mut m, &[0xd9, 0x2b]).unwrap();
+    system(&mut m, &[0xd9, 0xee]).unwrap();
+    system(&mut m, &[0xdf, 0xe0]).unwrap();
+    assert_eq!(m.frame.gpr[0], 0xbac1);
+    assert_eq!(system(&mut m, &[0x9b]), Err(Error::Unsupported));
+    m.control.paging.write(0, 0x8001_0031).unwrap();
+    let pc = m.rip;
+    for op in [&[0x9b][..], &[0xd9, 0xe8], &[0xd9, 0x2b]] {
+        assert_eq!(system(&mut m, op), Err(Error::FloatingPoint));
+        assert_eq!(m.rip, pc);
+    }
+    m.load_table(0x2800, false).unwrap();
+    m.load_table(0x2810, true).unwrap();
+    m.ram.write(IDT + 16 * 16, &gate(IRQ)).unwrap();
+    m.ram.write(pc, &[0x9b]).unwrap();
+    assert_eq!(
+        m.step(&mut Translator::for_dispatch()),
+        Ok(Step::Exception(Event::FloatingPoint))
+    );
+    assert_eq!(m.ram.word(m.frame.gpr[RSP]), Ok(pc));
+    system(&mut m, &[0xdb, 0xe2]).unwrap();
+    system(&mut m, &[0x9b]).unwrap();
+}
+
+#[test]
+fn fpu_instruction_fetch_at_page_end_is_bounded_and_gs_is_applied() {
+    let mut t = Translator::for_dispatch();
+    for code in [
+        &[0x9b][..],
+        &[0xdb, 0xe3],
+        &[0xd9, 0xe8],
+        &[0x65, 0x48, 15, 0xae, 3],
+    ] {
+        let mut m = fx_machine(&[]);
+        m.rip = 0x3000 - code.len() as u64;
+        m.frame.gpr[3] = 0;
+        m.frame.gs_base = FX;
+        m.ram.write(m.rip, code).unwrap();
+        m.ram.write(0xb018, &0u64.to_le_bytes()).unwrap();
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!(m.rip, 0x3000);
+        if code[0] == 0x65 {
+            assert_eq!(m.ram.read::<2>(FX).unwrap(), [0x7f, 3]);
+        }
+    }
+    let mut m = fx_machine(&[]);
+    m.rip = 0x2ffd;
+    m.ram.write(m.rip, &[15, 0xae, 5]).unwrap();
+    m.ram.write(0xb018, &0u64.to_le_bytes()).unwrap();
+    assert!(matches!(instruction(&mut m), Err(Error::PageFault(_))));
+    assert_eq!((m.rip, m.control.cr2), (0x2ffd, 0x3000));
+}
+
+#[test]
+fn fxsave64_preserves_high_pointers_and_legacy_form_truncates_them() {
+    let mut m = fx_machine(&[]);
+    let ip = 0xffff_ffff_812f_1d0fu64;
+    let data = 0xffff_ffff_83c4_ade0u64;
+    m.ram.write(FX + 8, &ip.to_le_bytes()).unwrap();
+    m.ram.write(FX + 16, &data.to_le_bytes()).unwrap();
+    system(&mut m, &[0x48, 15, 0xae, 11]).unwrap();
+    m.frame.gpr[3] += 512;
+    system(&mut m, &[0x48, 15, 0xae, 3]).unwrap();
+    assert_eq!(m.ram.word(FX + 520), Ok(ip));
+    assert_eq!(m.ram.word(FX + 528), Ok(data));
+    system(&mut m, &[15, 0xae, 3]).unwrap();
+    assert_eq!(m.ram.word(FX + 520), Ok(ip & 0xffff_ffff));
+    assert_eq!(m.ram.word(FX + 528), Ok(data & 0xffff_ffff));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn compare_x87_stack_and_abridged_tags_with_native_fxsave64() {
+    #[repr(align(16))]
+    struct Area([u8; 512]);
+    let mut caller = Area([0; 512]);
+    let mut native = Area([0x55; 512]);
+    // SAFETY: x86-64 has FXSR. The fixed sequence uses aligned 512-byte buffers
+    // and restores the caller's FP state before any Rust code can run.
+    unsafe {
+        core::arch::asm!(
+            "fxsave64 [{old}]",
+            "fninit",
+            "fld1",
+            "fldz",
+            "fld1",
+            "fxsave64 [{out}]",
+            "fxrstor64 [{old}]",
+            old=in(reg)caller.0.as_mut_ptr(),
+            out=in(reg)native.0.as_mut_ptr(),
+            options(nostack, preserves_flags)
+        );
+    }
+    let mut m = fx_machine(&[]);
+    m.ram.write(FX, &[0x55; 512]).unwrap();
+    for op in [[0xdb, 0xe3], [0xd9, 0xe8], [0xd9, 0xee], [0xd9, 0xe8]] {
+        system(&mut m, &op).unwrap();
+    }
+    system(&mut m, &[0x48, 15, 0xae, 3]).unwrap();
+    let guest = m.ram.read::<512>(FX).unwrap();
+    for range in [0..5, 32..42, 48..58, 64..74, 464..512] {
+        assert_eq!(guest[range.clone()], native.0[range]);
+    }
+}
+
+#[test]
+fn linux_fpu_sequence_enables_osfxsr_and_preserves_instruction_order() {
+    // Linux enables OSFXSR/OSXMMEXCPT and clears EM/TS before FNINIT.
+    let mut code = vec![0x0f, 0x22, 0xe0, 0x0f, 0x22, 0xc1, 0xdb, 0xe3, 15, 0xae, 5];
+    code.extend_from_slice(&((FX - ENTRY - 15) as u32).to_le_bytes());
+    let mut m = raw(&code);
+    m.frame.gpr[0] = 0x620;
+    m.frame.gpr[1] = 0x8001_0033;
+    m.control.paging.write(0, 0x8001_003f).unwrap();
+    let mut t = Translator::for_dispatch();
+    for _ in 0..4 {
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+    }
+    assert_eq!(m.rip, ENTRY + 15);
+    assert_eq!(m.fpu_usage.init, Some(ENTRY + 6));
+    assert_eq!(m.fpu_usage.save, Some((ENTRY + 8, FX, 0xffbf)));
+    assert_eq!(m.ram.read::<4>(FX + 28), Ok(0xffbfu32.to_le_bytes()));
+    assert!(m.fpu_usage.summary().contains("MXCSR_MASK 0xffbf"));
+}
+
+#[test]
+fn x87_user_mode_operates_only_on_user_mappings() {
+    let mut m = fx_machine(&[0xd9, 0xe8, 15, 0xae, 3, 0xdb, 0xe3, 15, 0xae, 11]);
+    let mut t = Translator::for_dispatch();
+    m.control.cpl = 3;
+    m.frame.rflags = 0x247;
+    m.step(&mut t).unwrap();
+    let state = m.fpu.clone();
+    assert_eq!(system(&mut m, &[15, 0xae, 3]), Err(Error::PageFault(7)));
+    assert_eq!(m.control.cr2, FX);
+    assert_eq!(m.rip, ENTRY + 2);
+    m.frame.gpr[3] = 0xa000;
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.fpu, state);
+    assert_eq!(m.frame.rflags, 0x247);
+    assert_eq!(m.rip, ENTRY + 10);
 }

@@ -265,3 +265,64 @@ fn timer_latches_while_masked_and_respects_sti_shadow() {
     assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::Interrupt(32))));
     assert_eq!(m.cycles, 338);
 }
+
+#[test]
+fn int3_delivers_vector_three_while_masked_and_iret_resumes_after_cc() {
+    let mut t = Translator::for_dispatch();
+    for (kind, flags) in [(0x8e, 2), (0x8e, 0x202), (0x8f, 0x202)] {
+        let mut m = configured();
+        let mut g = gate(IRQ);
+        g[5] = kind;
+        m.ram.write(IDT + 48, &g).unwrap();
+        m.rip = 0x2fff;
+        m.ram.write(m.rip, &[0xcc]).unwrap();
+        m.ram.write(IRQ, &[0x48, 0xcf]).unwrap();
+        m.frame.rflags = flags;
+        assert_eq!(m.step(&mut t), Ok(Step::Exception(Event::Breakpoint)));
+        assert_eq!((m.rip, m.frame.gpr[RSP], m.cycles), (IRQ, RETURN - 40, 1));
+        assert_eq!(m.ram.word(RETURN - 40), Ok(0x3000));
+        assert_eq!(m.ram.word(RETURN - 24), Ok(flags));
+        assert_eq!(m.frame.rflags, if kind == 0x8f { flags } else { 2 });
+        assert_eq!(m.step(&mut t), Ok(Step::Returned));
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags),
+            (0x3000, RETURN, flags)
+        );
+    }
+}
+
+#[test]
+fn int3_user_gate_checks_dpl_and_presence_before_committing_rip() {
+    let mut t = Translator::for_dispatch();
+    for access in [0xee, 0x8e, 0x6e, 0xe9] {
+        let mut m = configured();
+        let mut g = gate(IRQ);
+        g[5] = access;
+        m.ram.write(IDT + 48, &g).unwrap();
+        m.ram.write(IDT + 11 * 16, &gate(GP)).unwrap();
+        m.ram.write(USER, &[0xcc]).unwrap();
+        m.iretq().unwrap();
+        let outcome = m.step(&mut t);
+        if access == 0xee {
+            assert_eq!(outcome, Ok(Step::Exception(Event::Breakpoint)));
+            assert_eq!(m.ram.word(KSTACK - 40), Ok(USER + 1));
+            assert_eq!(m.ram.word(KSTACK - 24), Ok(0x202));
+            m.iretq().unwrap();
+            assert_eq!(
+                (m.rip, m.control.cpl, m.frame.gpr[RSP]),
+                (USER + 1, 3, USTACK)
+            );
+        } else {
+            let event = if access == 0x6e {
+                Event::SegmentNotPresent(26)
+            } else {
+                Event::GeneralProtection(26)
+            };
+            assert_eq!(outcome, Ok(Step::Exception(event)));
+            assert_eq!((m.rip, m.cycles), (GP, 0));
+            assert_eq!(m.ram.word(KSTACK - 48), Ok(26));
+            assert_eq!(m.ram.word(KSTACK - 40), Ok(USER));
+            assert_eq!(m.ram.word(KSTACK - 24), Ok(0x10202));
+        }
+    }
+}

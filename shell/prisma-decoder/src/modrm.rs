@@ -486,6 +486,110 @@ pub fn system_scan_memory64(
     })
 }
 
+/// Memory operands of the long-mode x87 control and FX state instructions.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FpuAccess {
+    LoadControl,
+    StoreControl,
+    StoreStatus,
+    Save,
+    Restore,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FpuMemory {
+    pub access: FpuAccess,
+    pub offset: u64,
+    pub segment: Option<SegmentReg>,
+    pub wide: bool,
+    pub bytes_consumed: usize,
+}
+
+pub fn system_fpu_memory64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<FpuMemory, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    let op = *bytes.get(start).ok_or(DecodeError::Truncated)?;
+    if p.addr_override
+        || p.operand_override
+        || p.lock
+        || p.rep.is_some()
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let pos = match op {
+        15 if *bytes.get(start + 1).ok_or(DecodeError::Truncated)? == 0xae => start + 2,
+        0xd9 | 0xdd => start + 1,
+        _ => return Err(DecodeError::UnsupportedOpcode(op)),
+    };
+    let (mr, next) = parse_modrm(bytes, pos)?;
+    if mr.mod_ == 3 {
+        return Err(DecodeError::InvalidModRm(pos));
+    }
+    let access = match (op, mr.reg) {
+        (15, 0) => FpuAccess::Save,
+        (15, 1) => FpuAccess::Restore,
+        (0xd9, 5) => FpuAccess::LoadControl,
+        (0xd9, 7) => FpuAccess::StoreControl,
+        (0xdd, 7) => FpuAccess::StoreStatus,
+        _ => return Err(DecodeError::InvalidModRm(pos)),
+    };
+    let (offset, bytes_consumed) = system_address64(bytes, pc, registers, &p, mr, next)?;
+    if bytes_consumed > 15 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    Ok(FpuMemory {
+        access,
+        offset,
+        segment: p.segment,
+        wide: p.rex.w,
+        bytes_consumed,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn fpu_operands_use_the_end_of_the_instruction_and_extended_sib() {
+    use super::DecodeError;
+    let mut regs = [0; 16];
+    let bytes = [15, 0xae, 5, 0xeb, 0x63, 0x16, 0];
+    for n in 0..bytes.len() {
+        assert_eq!(
+            system_fpu_memory64(&bytes[..n], 0, &regs),
+            Err(DecodeError::Truncated)
+        );
+    }
+    let a = system_fpu_memory64(&bytes, 0xffff_ffff_83ae_49ee, &regs).unwrap();
+    assert_eq!(a.access, FpuAccess::Save);
+    assert_eq!(
+        (a.offset, a.wide, a.bytes_consumed),
+        (0xffff_ffff_83c4_ade0, false, 7)
+    );
+    regs[13] = 0x100;
+    regs[12] = 8;
+    let b = system_fpu_memory64(&[0x65, 0x4b, 15, 0xae, 0x4c, 0xa5, 0xf0], 0, &regs).unwrap();
+    assert_eq!(b.access, FpuAccess::Restore);
+    assert_eq!(
+        (b.segment, b.wide, b.offset, b.bytes_consumed),
+        (Some(SegmentReg::Gs), true, 0x110, 7)
+    );
+    for bad in [
+        &[15, 0xae, 0xc0][..],
+        &[15, 0xae, 0x10],
+        &[0x66, 15, 0xae, 0],
+        &[0xf0, 15, 0xae, 0],
+        &[0x67, 0xd9, 0x38],
+        &[0xf3, 15, 0xae, 0],
+    ] {
+        assert!(system_fpu_memory64(bad, 0, &regs).is_err());
+    }
+}
+
 fn system_address64(
     bytes: &[u8],
     pc: u64,

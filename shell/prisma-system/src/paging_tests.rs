@@ -25,7 +25,7 @@ fn widths_and_features_are_guest_owned() {
     }
     m.frame.gpr[0] = 1;
     system(&mut m, &[15, 0xa2]).unwrap();
-    assert_eq!(m.frame.gpr[2], 0x60);
+    assert_eq!(m.frame.gpr[2], 0x0100_0061);
 }
 
 #[test]

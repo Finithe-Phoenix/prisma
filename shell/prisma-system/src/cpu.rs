@@ -73,6 +73,26 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         }
     }
     let len = match code {
+        [15, 6, ..] if long => {
+            m.privileged()?;
+            let cr0 = m.control.paging.read(0);
+            m.control
+                .paging
+                .write(0, cr0 & !8)
+                .map_err(Error::Control)?;
+            2
+        }
+        [0x9b, ..] | [0xdb, 0xe2 | 0xe3, ..] | [0xdf, 0xe0, ..] | [0xd9, 0xe8 | 0xee, ..] => {
+            super::fpu::execute(m, code)?
+        }
+        _ if long
+            && matches!(
+                super::scalar::operands(code),
+                [15, 0xae, 0..=0xbf, ..] | [0xd9 | 0xdd, 0..=0xbf, ..]
+            ) =>
+        {
+            super::fpu::execute(m, code)?
+        }
         [0xe4..=0xe7 | 0xec..=0xef, ..] | [0x66, 0xe4..=0xe7 | 0xec..=0xef, ..] => {
             use super::io::Width;
             let i = usize::from(code[0] == 0x66);
@@ -185,7 +205,13 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             return Ok(());
         }
         [15, 0xa2, ..] => {
+            #[cfg(test)]
+            let legacy = m.legacy_features && m.frame.gpr[0] as u32 == 1;
             super::mmu::cpuid(&mut m.frame);
+            #[cfg(test)]
+            if legacy {
+                m.frame.gpr[2] &= !(1 | (1 << 24));
+            }
             2
         }
         [0x48, op @ (0xa1 | 0xa3), address @ ..] if address.len() >= 8 => {
@@ -281,7 +307,23 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
                 _ => {}
             }
         }
+        if long
+            && matches!(
+                super::scalar::operands(&bytes[..n]),
+                [15, 0xae, ..] | [0xd9 | 0xdd, ..]
+            )
+        {
+            match super::scalar::operands(&bytes[..n]) {
+                [15, 0xae, 0xc0..=0xff, ..] | [0xd9 | 0xdd, 0xc0..=0xff, ..] => return Ok(bytes),
+                _ => match prisma_decoder::system_fpu_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
+                    Ok(_) => return Ok(bytes),
+                    Err(DecodeError::Truncated) if n < bytes.len() => continue,
+                    Err(_) => return Err(Error::Unsupported),
+                },
+            }
+        }
         let len = match body {
+            [0xdb | 0xdf, ..] if long => 2,
             [] | [15] | [15, 1] => continue,
             [0xea, ..] if !long => 7,
             [0x8c, ..] | [0x66, 0x8c, ..] | [0x66, 0x40..=0x4f, 0x8c, ..] if long => {
@@ -386,7 +428,10 @@ impl Machine {
                             | Event::PageFault(_),
                             _,
                         ) => Event::DoubleFault,
-                        (Event::Interrupt(_), Error::PageFault(code)) => Event::PageFault(code),
+                        (
+                            Event::Interrupt(_) | Event::FloatingPoint | Event::DeviceUnavailable,
+                            Error::PageFault(code),
+                        ) => Event::PageFault(code),
                         _ => return Err(err),
                     };
                 }
@@ -404,6 +449,10 @@ impl Machine {
             }
         }
         let code = instruction(self)?;
+        if code[0] == 0xcc && self.control.paging.mode == Mode::Long64 {
+            self.deliver(Event::Breakpoint)?;
+            return Ok(Step::Exception(Event::Breakpoint));
+        }
         // 32-bit MOV r32,imm32 has identical effects in our zero-extended bootstrap.
         if self.control.paging.mode != Mode::Long64 && !matches!(code[0], 0xb8..=0xba) {
             system(self, &code)?;
@@ -463,9 +512,15 @@ impl Machine {
             self.cycles = self.cycles.saturating_add(1);
         }
         match result {
+            Err(Error::DeviceUnavailable) => self.raise(Event::DeviceUnavailable),
+            Err(Error::FloatingPoint) => self.raise(Event::FloatingPoint),
             Err(Error::Divide) => self.raise(Event::DivideError),
-            Err(Error::InvalidLdt(code)) => self.raise(Event::GeneralProtection(code)),
-            Err(Error::AbsentLdt(code)) => self.raise(Event::SegmentNotPresent(code)),
+            Err(Error::InvalidLdt(code) | Error::GateProtection(code)) => {
+                self.raise(Event::GeneralProtection(code))
+            }
+            Err(Error::AbsentLdt(code) | Error::GateNotPresent(code)) => {
+                self.raise(Event::SegmentNotPresent(code))
+            }
             Err(Error::PageFault(code)) => self.raise(Event::PageFault(code)),
             Err(Error::Control(Fault::Protection) | Error::Privilege) => {
                 self.raise(Event::GeneralProtection(0))

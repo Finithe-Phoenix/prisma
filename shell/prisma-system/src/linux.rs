@@ -137,6 +137,8 @@ struct StopContext {
     maskable: bool,
     irq_count: usize,
     first_irq: Option<(u8, usize, u64, u64)>,
+    breakpoint: Option<(usize, u64, u64)>,
+    breakpoint_return: Option<(usize, u64)>,
     resumed: Option<usize>,
 }
 
@@ -193,6 +195,7 @@ impl StopContext {
 
 #[derive(Debug)]
 struct Report {
+    fpu: super::fpu::Usage,
     steps: usize,
     path: u64,
     moved: Option<u64>,
@@ -387,10 +390,19 @@ fn trace(
                 context.irq_count += 1;
                 context.first_irq.get_or_insert((vector, steps + 1, pc, sp));
             }
+            Ok(Step::Exception(Event::Breakpoint)) => {
+                context.breakpoint.get_or_insert((steps + 1, pc, m.rip));
+            }
             Ok(Step::Exception(event)) => {
                 context.exception = Some((event, pc, steps + 1, m.control.cr2))
             }
             Ok(step) => {
+                if step == Step::Returned
+                    && context.breakpoint.is_some()
+                    && context.breakpoint_return.is_none()
+                {
+                    context.breakpoint_return = Some((steps + 1, m.rip));
+                }
                 if step == Step::Returned && context.resumed.is_none() {
                     if let Some((_, _, resume, stack)) = context.first_irq {
                         if (m.rip, m.frame.gpr[prisma_runtime::executor::gpr::RSP])
@@ -448,7 +460,15 @@ fn trace(
             );
         }
         #[cfg(test)]
-        if m.interpret_only && steps >= 983_936_038 {
+        if m.interpret_only && !m.legacy_features && steps == 1_183_143_221 {
+            assert_eq!(
+                (m.rip, path),
+                (0xffff_ffff_83ae_39d0, 0xc265_059f_444c_e4fe)
+            );
+        }
+        #[cfg(test)]
+        // Exact post-entry traces below use the pre-x87 CPUID profile.
+        if m.interpret_only && m.legacy_features && steps >= 983_936_038 {
             // Inspect only the five bytes at this physical text location.
             // Never modify a guest mapping or read through a host pointer.
             if steps == 983_936_038 {
@@ -711,6 +731,7 @@ fn trace(
             m.fetch(m.rip).unwrap_or_default()
         },
         reason,
+        fpu: m.fpu_usage,
         serial: String::from_utf8_lossy(&m.serial.tx).into_owned(),
         dropped: m.serial.dropped,
     }
@@ -755,6 +776,16 @@ fn run(
         },
     };
     let interrupts = r.context.irq_summary();
+    let fpu = r.fpu.summary();
+    let mut breakpoint = String::new();
+    if let Some((step, pc, handler)) = r.context.breakpoint {
+        breakpoint.push_str(&format!("INT3 {pc:#x} → {handler:#x} · paso {step}\n"));
+        if let Some((step, target)) = r.context.breakpoint_return {
+            breakpoint.push_str(&format!(
+                "Primer IRETQ tras INT3 → {target:#x} · paso {step}\n"
+            ));
+        }
+    }
     let (name, digest) = if r.check.size == 0 {
         ("1 MiB en 0x1000000".to_owned(), r.output)
     } else {
@@ -771,7 +802,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}{interrupts}Sin initrd ni disco. Arranque incompleto.\n\
+         {jump}{interrupts}{fpu}{breakpoint}Sin initrd ni disco. Arranque incompleto.\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -820,6 +851,15 @@ mod tests {
 
     #[test]
     fn verified_lab_image() {
+        verify_profile(false);
+    }
+
+    #[test]
+    fn verified_lab_image_legacy() {
+        verify_profile(true);
+    }
+
+    fn verify_profile(legacy: bool) {
         let Ok(path) = std::env::var("PRISMA_LAB_VMLINUZ") else {
             return;
         };
@@ -835,17 +875,27 @@ mod tests {
         );
         assert_eq!(m.ram.read::<1>(PARAMS + 0x1e8).unwrap(), [3]);
         m.interpret_only = true;
+        m.legacy_features = legacy;
         let limit = std::env::var("PRISMA_LAB_STEPS")
             .ok()
             .map(|v| v.parse::<usize>().unwrap().clamp(SHORT_RUN, EXTENDED))
             .unwrap_or(SHORT_RUN);
+        let limit = if legacy {
+            limit.min(1_179_599_283)
+        } else {
+            limit
+        };
         let mut ticks = 0;
         let r = trace(m, limit, |n, _, _, _| {
             assert_eq!(n, ticks << 20);
             ticks += 1;
             Ok(true)
         });
-        println!("HOST IR {r:?}");
+        if legacy {
+            println!("LEGACY IR {r:?}");
+        } else {
+            println!("HOST IR {r:?}");
+        }
         assert!(r.steps >= limit.min(LIMIT), "{r:?}");
         assert!(ticks > 0);
         if limit >= 134_217_728 {
@@ -857,6 +907,26 @@ mod tests {
         }
         if limit >= 983_936_039 {
             assert!(r.steps >= limit.min(1_179_599_283), "{r:?}");
+        }
+        if !legacy && limit >= 1_183_143_221 {
+            assert!(r.steps >= 1_183_143_221, "{r:?}");
+            assert_eq!(r.fpu.init, Some(0xffff_ffff_812f_1d0f));
+            assert_eq!(
+                r.fpu.save,
+                Some((0xffff_ffff_83ae_49ee, 0xffff_ffff_83c4_ade0, 0xffbf))
+            );
+            assert!(r.serial.contains("x86/fpu: x87 FPU will use FXSAVE"));
+            assert!(!r.serial.contains("Giving up, no FPU found"));
+            assert_eq!(
+                r.context.first_irq,
+                Some((
+                    0x30,
+                    1_179_598_703,
+                    0xffff_ffff_8129_9437,
+                    0xffff_ffff_8320_3e08
+                ))
+            );
+            assert_eq!(r.context.resumed, Some(1_179_603_260));
         }
         if limit >= 1_179_599_282 {
             assert!(r.serial.contains("legacy console [ttyS0] enabled"));

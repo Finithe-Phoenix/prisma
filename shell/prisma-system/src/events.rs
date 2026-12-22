@@ -14,6 +14,8 @@ const TF: u64 = 1 << 8;
 pub(super) enum Error {
     Address,
     Divide,
+    DeviceUnavailable,
+    FloatingPoint,
     Shutdown,
     GuestPanic,
     Cancelled,
@@ -23,6 +25,8 @@ pub(super) enum Error {
     Limit,
     Descriptor,
     NotPresent,
+    GateProtection(u32),
+    GateNotPresent(u32),
     InvalidLdt(u32),
     AbsentLdt(u32),
     Privilege,
@@ -114,6 +118,9 @@ impl Table {
 pub(super) enum Event {
     DoubleFault,
     DivideError,
+    Breakpoint,
+    DeviceUnavailable,
+    FloatingPoint,
     Interrupt(u8),
     GeneralProtection(u32),
     SegmentNotPresent(u32),
@@ -134,6 +141,10 @@ pub(super) struct Machine {
     pub(super) decoded: super::scalar::DecodeCache,
     pub(super) shutdown: bool,
     pub(super) frame: CpuStateFrame,
+    pub(super) fpu: super::fpu::State,
+    pub(super) fpu_usage: super::fpu::Usage,
+    #[cfg(test)]
+    pub(super) legacy_features: bool,
     pub(super) control: Control,
     pub(super) rip: u64,
     pub(super) cs: u16,
@@ -421,18 +432,42 @@ impl Machine {
         let (vector, error) = match event {
             Event::DoubleFault => (8, Some(0)),
             Event::DivideError => (0, None),
+            Event::Breakpoint => (3, None),
+            Event::DeviceUnavailable => (7, None),
+            Event::FloatingPoint => (16, None),
             Event::Interrupt(n) if self.control.accepts_maskable(&self.frame) => (n, None),
             Event::Interrupt(_) => return Err(Error::Masked),
             Event::SegmentNotPresent(code) => (11, Some(code)),
             Event::GeneralProtection(code) => (13, Some(code)),
             Event::PageFault(code) => (14, Some(code)),
         };
-        let gate = self.load::<16>(self.idtr.address(u16::from(vector) * 16, 16)?, 0)?;
-        if !matches!(gate[5] & 0x1f, 14 | 15) || gate[4] & 0xf8 != 0 || gate[12..] != [0; 4] {
-            return Err(Error::Descriptor);
+        let software = event == Event::Breakpoint;
+        let idt_error = (u32::from(vector) << 3) | 2;
+        let gate_addr = self.idtr.address(u16::from(vector) * 16, 16).map_err(|e| {
+            if software && e == Error::Limit {
+                Error::GateProtection(idt_error)
+            } else {
+                e
+            }
+        })?;
+        let gate = self.load::<16>(gate_addr, 0)?;
+        if !matches!(gate[5] & 0x1f, 14 | 15)
+            || gate[4] & 0xf8 != 0
+            || gate[12..] != [0; 4]
+            || (software && self.control.cpl > ((gate[5] >> 5) & 3))
+        {
+            return Err(if software {
+                Error::GateProtection(idt_error)
+            } else {
+                Error::Descriptor
+            });
         }
         if gate[5] & 0x80 == 0 {
-            return Err(Error::NotPresent);
+            return Err(if software {
+                Error::GateNotPresent(idt_error)
+            } else {
+                Error::NotPresent
+            });
         }
         let target = canonical(u64::from_le_bytes([
             gate[0], gate[1], gate[6], gate[7], gate[8], gate[9], gate[10], gate[11],
@@ -457,16 +492,16 @@ impl Machine {
         } else {
             old_rsp
         };
-        // The saved flags for a fault set RF. The handler starts with RF clear.
+        // A software breakpoint is a trap. Only faults force RF in the saved image.
         let saved = self.frame.rflags
-            | if !matches!(event, Event::Interrupt(_)) {
+            | if !matches!(event, Event::Interrupt(_) | Event::Breakpoint) {
                 RF
             } else {
                 0
             };
         let words = [
             u64::from(error.unwrap_or_default()),
-            self.rip,
+            self.rip.wrapping_add(u64::from(software)),
             self.cs.into(),
             saved,
             old_rsp,
