@@ -2,10 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.13-lab instalado incluye la [prueba de CPU](CPU-SM-X910.md).
+El APK 0.14-lab instalado incluye la [prueba de CPU](CPU-SM-X910.md).
 Tres ciclos idénticos verificaron el salto de 32 a 64 bits y la reparación
 de una página por el invitado, además de interrupciones y llamadas
-rápidas. Siguen pendientes el kernel y el arranque desde disco.
+rápidas. Se comprobó la reutilización de dos traducciones y el reemplazo
+de una instrucción por el invitado. Siguen pendientes el kernel y el arranque desde disco.
 
 Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva
 sus datos. El borrador QEMU de 17 archivos quedó fuera del árbol de trabajo,

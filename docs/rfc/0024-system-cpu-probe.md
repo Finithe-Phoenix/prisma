@@ -121,12 +121,36 @@ contributiva durante #GP o un nuevo fallo de página o de descriptor durante
 #PF llevan a #DF. Si también falla la entrega de #DF por estas causas, se
 detiene esa vCPU hasta recrearla. Véase [Intel, clasificación de excepciones](https://www.intel.cn/content/dam/www/public/us/en/documents/manuals/64-ia-32-architectures-software-developer-vol-3a-part-1-manual.pdf#page=214).
 
+### Reutilización de código ejecutable en 0.14
+
+La [caché por vCPU](../../shell/prisma-system/src/jit.rs) conserva hasta
+32 traducciones de una instrucción. Cada entrada posee un bloque sellado
+por [prisma-runtime](../../shell/prisma-runtime/src/executor.rs). El dueño
+mantiene el mapeo ejecutable durante la llamada y lo libera con el Drop de
+ExecBuffer al reemplazar la entrada, limpiar la caché o destruir la máquina.
+Una traducción fallida deja libre su posición. No se cambia una página de
+código ejecutable a modo escritura para actualizarla.
+
+En cada paso la MMU vuelve a comprobar la ejecución antes de consultar la
+caché. Solo se reutiliza código cuando coinciden el modo, la dirección
+lineal y todos los bytes de la instrucción. La comparación cubre escrituras
+por un alias físico y evita conservar un puntero a la RAM del invitado.
+Este criterio presupone operaciones de registro sin direcciones físicas
+incrustadas y una sola vCPU. Extenderlo antes de enlazar bloques o integrar
+operandos de memoria en el JIT.
+
+La quinta imagen ejecuta tres veces ADD en 0x270a mediante LOOP, deja 41
+en RAM y coloca MOV EAX,42 seguido de HLT escribiendo en 0x1070a. Tras
+JMP al mismo RIP se exige el valor 42, dos reutilizaciones y una
+sustitución. El contador mide la reutilización en esa prueba, sin
+extrapolarlo al tiempo de cuadro del escritorio.
+
 ### Límites del modelo
 
 CPUID expone un perfil de prueba de Prisma con MSR, PAE, SYSCALL, NX,
 páginas de 1 GiB, modo largo y anchos de dirección. No anuncia SIMD.
 La cobertura de cada familia es parcial. Faltan modo real y paginación
 heredada, excepciones de 32 bits, más formas de operandos y descriptores,
-invalidación de código automodificable y validación general del ISA.
+invalidación de bloques enlazados y validación general del ISA.
 El vector 32 se inyecta de forma determinista. Faltan reloj, APIC y una
 consola del kernel. Mantener cerrada la entrada de código externo.

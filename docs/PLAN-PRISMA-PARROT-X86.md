@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba de CPU 0.13](HANDOFF/CPU-SM-X910.md) verifica en la tableta
+La [prueba de CPU 0.14](HANDOFF/CPU-SM-X910.md) verifica en la tableta
 el salto de 32 a 64 bits, la paginación y el retorno de excepciones en Rust.
 El arranque del kernel por Prisma sigue pendiente.
 
@@ -119,8 +119,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
 
 - [x] Probar RAM física acotada, tablas de cuatro niveles, permisos,
   fallos de página, cruce de páginas y vaciado de TLB con CR3 e INVLPG.
-- [ ] Extender la MMU al mapa del kernel. Verificar los cambios de espacio
-  de direcciones y la invalidación de código automodificable.
+- [x] Verificar en la tableta la reutilización de una traducción y su
+  reemplazo cuando cambian los bytes por un alias de memoria.
+- [ ] Extender la MMU al mapa del kernel. Verificar cambios de espacio
+  y la invalidación de bloques enlazados.
 
 - [ ] Empezar con una vCPU, consola serie, mapa de memoria, reloj, temporizadores,
   interrupciones y APIC. Modelar PCI y ACPI según los requiera el kernel.

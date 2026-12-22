@@ -4,6 +4,35 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Código modificado y reutilización · APK 0.14-lab
+
+Sobre la versión anterior se añadieron una [caché de traducciones](../../shell/prisma-system/src/jit.rs)
+por vCPU y una quinta imagen. Al pulsar **CPU x86-64** la tableta
+presentó los mismos resultados del arranque protegido y la línea
+`JIT · reutilizaciones 2 · cambios 1`. Se comprobó la huella del APK
+instalado y los tres informes fueron idénticos. Se conservó la huella del
+archivo testigo de Parrot ARM64. El ensayo sigue sin kernel ni disco.
+
+| Operación | Decodificación y ejecución | Control | Evidencia |
+| --- | --- | --- | --- |
+| LOOP y JMP corto | cpu.rs, interpretados | RCX y banderas, desplazamiento negativo, destino no canónico | scenario_tests.rs y tres ciclos físicos |
+| ADD reemplazado por MOV | cpu.rs y jit.rs, IR y JIT ARM64 | Dos aciertos y una sustitución tras escritura por un alias físico | SM-X910, RAM 41 antes de modificar el código y RAX 42 al detenerse |
+| Permiso de ejecución | MMU antes de consultar la caché | NX tras la escritura por alias | scenario_tests.rs, host |
+
+```text
+APK 0.14    2a98eae1a9a6c8074cb8fe882f717515fb5252ae0cffeca9eae35f981fcdecce
+Informe     6da094b1e6ecfb86a8e67024281e9b44cbbf5a7c12ca81e5391961f47a715bca
+```
+
+El módulo de ejecución y el de sistema pasaron 274 pruebas de Rust en
+conjunto. LeakSanitizer detectó 100 bytes retenidos por la prueba de
+truncado de Utsname en el host. La prueba ahora usa una cadena estática de
+la misma longitud. Tras el cambio pasaron las 171 pruebas de biblioteca
+con ASan y detección de fugas. Los registros locales de esta revisión
+tienen prefijos `sys001h` y `fluidSys001h`, incluido el primer fallo.
+Ver el [RFC 0024](../rfc/0024-system-cpu-probe.md) para los límites de
+reutilización. Esta medición no determina los FPS del escritorio.
+
 ## Arranque protegido y paginación · APK 0.13-lab
 
 La versión 0.12 incorporó la MMU en `f8570179` y el despacho compartido en
@@ -39,9 +68,8 @@ por #PF y el dato en la RAM física después de volver al mismo MOV.
 | ADD EAX,imm8 | Selección en cpu.rs, IR y JIT ARM64 | Comprobación del dato final en RAM | Tableta, 41 pasa a 42 |
 | #GP seguido de #PF, #DF con IST y fallo de #DF | Despacho en cpu.rs, puertas y pilas en events.rs | Entrega serial, pila alternativa y parada de la vCPU | Solo host en paging_tests.rs |
 
-El siguiente corte debe ampliar las formas de operando, registrar
-instrucciones aritméticas con sus banderas y cubrir el código que cambia
-mientras se ejecuta. No inferir cobertura de x87, SIMD o atómicos de la
+Ampliar las formas de operando y registrar instrucciones aritméticas
+con sus banderas. No inferir cobertura de x87, SIMD o atómicos de la
 ruta de sistema a partir de las pruebas del traductor de usuario.
 
 ### Evidencia de las dos versiones
