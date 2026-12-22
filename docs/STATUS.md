@@ -11,10 +11,10 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.16 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó 533 079
+El [APK 0.17 de laboratorio](HANDOFF/CPU-SM-X910.md) ejecutó 16 777 216
 instrucciones del descompresor de Parrot amd64 por ciclo en la SM-X910.
-En tres ciclos se recibió el mismo mensaje serie y la misma huella que
-en el intérprete de pruebas. El siguiente opcode pendiente es CDQE.
+En tres ciclos coincidieron el recorrido del intérprete de pruebas y
+el SHA-256 del primer MiB del ELF frente a una referencia independiente.
 No hay aún una consola interactiva del kernel.
 
 ## Inventario anterior

@@ -2,9 +2,10 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba de kernel 0.16](HANDOFF/CPU-SM-X910.md) ejecuta en la SM-X910
-las primeras 533 079 instrucciones del descompresor amd64 de Parrot.
-Hay salida serie temprana. El arranque completo del kernel sigue pendiente.
+La [prueba de kernel 0.17](HANDOFF/CPU-SM-X910.md) ejecuta en la SM-X910
+16 777 216 instrucciones del descompresor amd64 por ciclo. Coincidió el
+primer MiB del ELF con la referencia independiente. El arranque completo
+del kernel sigue pendiente.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·

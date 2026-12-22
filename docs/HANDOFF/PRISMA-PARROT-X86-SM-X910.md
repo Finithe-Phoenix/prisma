@@ -2,9 +2,10 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.16-lab en la SM-X910 ejecuta el descompresor del kernel de
-Parrot amd64 con Prisma. La [prueba de kernel](CPU-SM-X910.md) llega
-a COM1 y se detiene en CDQE en 0x4da7793. No se ha alcanzado una terminal.
+El APK 0.17-lab en la SM-X910 ejecuta el descompresor del kernel de
+Parrot amd64 con Prisma. La [prueba de kernel](CPU-SM-X910.md) alcanza
+16 777 216 instrucciones y comprueba el primer MiB del ELF. La parada
+es por presupuesto de prueba. No se ha alcanzado una terminal.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
 Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva

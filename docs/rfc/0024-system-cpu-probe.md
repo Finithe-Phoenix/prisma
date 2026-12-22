@@ -231,3 +231,31 @@ configuración de uso normal. La traza se detiene al detectar una
 instrucción pendiente o un límite de 1 048 576 instrucciones. El contador
 de REP representa una instrucción por repetición completa, no una por
 elemento. Cada REP tiene además un límite de 4 194 304 elementos.
+
+### Verificación del ELF y cachés en 0.17
+
+El límite físico sube a 16 777 216 instrucciones. El ensayo corto en
+WSL usa 1 048 576 y la prueba extendida permite ajustar el presupuesto
+con `PRISMA_LAB_STEPS` hasta 2^30. La variable solo existe en el
+binario de pruebas. El cálculo final de SHA-256 lee una vista prestada
+de la RAM física, a partir de 0x1000000. El laboratorio compara el primer
+MiB con una referencia independiente obtenida en WSL del flujo Zstandard
+del vmlinuz. Solo la prueba del host contiene el valor esperado. La
+comparación cubre ese intervalo y ese instante. La reubicación posterior
+del ELF puede volver a cambiarlo.
+
+Se añaden las extensiones de signo del acumulador, rotaciones, corrimientos
+de 16 bits, exploración de bits con prefijo F3 bajo el CPUID actual,
+operaciones aritméticas de byte, NOP con prefijos e IMUL con memoria e
+inmediatos. Las lecturas de memoria pasan por la MMU y el intérprete
+retiene el resultado hasta que la operación pueda completarse. Las
+operaciones de byte sin REX que nombran AH, CH, DH y BH se resuelven en
+el intérprete del modo sistema. Su representación genérica en el IR aún
+necesita distinguirlas de SPL, BPL, SIL y DIL para el JIT.
+
+Las cachés por vCPU tienen cuatro vías por conjunto con reemplazo LRU.
+Se permiten hasta 128 conjuntos de código ejecutable y 512 de IR. El
+límite es de entradas, no de bytes. Un fallo en una traducción de
+reemplazo libera el mapeo anterior de esa vía. El código se vuelve a leer
+con los permisos vigentes en cada acceso. Se mantienen las pruebas de
+alias, cambio de modo, colisiones, orden LRU y destrucción.

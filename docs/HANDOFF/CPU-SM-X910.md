@@ -4,9 +4,95 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Primer MiB del ELF comprobado · APK 0.17-lab
+
+La versión instalada es `dev.prismaemu.linux` 0.17-lab. **Kernel amd64**
+ejecuta código de la imagen verificada de Parrot 7.5 en el motor Rust.
+Tres ciclos físicos retiraron 16 777 216 instrucciones cada uno. Pararon
+al alcanzar el presupuesto, con la próxima instrucción en 0x4dbde99. El
+descompresor sigue trabajando. No se ha iniciado la consola ni se ha
+conectado el initramfs o un disco. **Abrir escritorio** sigue siendo ARM64.
+
+| Medida | Resultado por ciclo en la SM-X910 |
+| --- | --- |
+| Instrucciones vía JIT ARM64 | 6 771 146 |
+| Reutilizaciones del JIT | 6 761 744 |
+| Reutilizaciones de IR | 14 894 234 |
+| Huella de RIP y registros generales | `d26966d888f54e17` |
+| COM1 | Mensaje de nokaslr, cero bytes omitidos |
+
+La huella coincidió con el intérprete de pruebas del host. Además, se
+comparó la RAM física en `[0x1000000, 0x1100000)` con el primer MiB de la
+salida de una descompresión independiente en WSL. El código de Prisma
+produjo esos bytes ejecutando el descompresor x86. Ningún dato de la
+salida de referencia se cargó en la máquina. El mismo vmlinuz conserva su
+SHA-256. El archivo testigo del perfil ARM64 tampoco cambió.
+
+```text
+APK 0.17    0ba7d09a0cb12311782a6007e2c695f45b3602e692b8fc9c52e29b38d61617bc
+Informe     c731c9a39fc593e5db381083320ff2d08f147ff5583b39aca1cec94efbe7796f
+Primer MiB  696036e519a75bc0a2cdcccbe966a87cde452dfb58e661e908ecd8adc8d9cc7e
+```
+
+La huella de 0.16 a 533 079 instrucciones es histórica. Se identificó
+una lectura de SPL en lugar de AH durante `MOVZX EDI, AH` en 0x4dc3150.
+Después de corregirla, los puntos de control del intérprete son
+`418b7ceaf0b6eb69` a 533 079 y `f84fb804f207f3a3` a 1 048 576. En el
+ensayo corto la caché pasó de 849 147 a 972 247 reutilizaciones de IR
+con las mismas instrucciones antes de corregir AH. El cambio de caché
+por sí solo conservó el recorrido. No extrapolar a FPS de escritorio.
+
+### Reproducción de 0.17
+
+Usar el mismo vmlinuz verificado y el procedimiento de 0.16. En WSL,
+definir `PRISMA_LAB_VMLINUZ` como se muestra abajo y comprobar que el
+registro contenga `HOST IR`. Establecer el presupuesto en 16777216 para
+comparar con la tableta. El comando siguiente cubre también el ensayo
+largo y comprueba en el paso 16 777 216 el SHA-256 del primer MiB.
+
+```bash
+PRISMA_LAB_STEPS=134217728 cargo +stable test --release --locked --offline \
+  --manifest-path shell/Cargo.toml -p prisma-system --lib -- --nocapture
+```
+
+Para reproducir la referencia del host, usar exclusivamente esta imagen
+verificada. Leer dos enteros little-endian de 32 bits en 0x248 y 0x24c
+del vmlinuz. Sumar el primero a 0x5000 y tomar la longitud del segundo
+menos los cuatro bytes finales. El flujo Zstandard comienza en 0x52cc.
+La función ZSTD_decompress de libzstd en WSL dio 64 253 108 bytes.
+Calcular SHA-256 de los primeros 1 048 576. Esta comparación parcial
+no demuestra que todo el ELF o todas sus reubicaciones sean correctas.
+
+El ensayo largo final en WSL alcanzó 134 217 728 instrucciones,
+con huella `e0a7b249518da68a` y el mismo primer MiB. El presupuesto se agotó
+en el descompresor. Este conteo pertenece exclusivamente al host.
+
+### Validaciones de 0.17
+
+Los tres informes de kernel y los tres de CPU se repitieron por separado.
+Tras cerrar los diagnósticos se observaron 15 795 KiB asignados en el
+heap nativo y cero mapeos rwxp del proceso en esa muestra. El asignador
+puede mantener páginas libres residentes temporalmente. No es una
+prueba de estabilidad prolongada. Las capturas y los informes locales
+llevan el prefijo `sys001k-`. Las pruebas de Rust dieron 296 + 5 casos
+del decodificador y 63 de sistema, con 359 de biblioteca bajo ASan
+y detección de fugas. También pasaron 22 pruebas de integración Python,
+1 181 casos del núcleo C++ y Clippy para host y Android ARM64.
+Los registros se guardan en `~/prisma-logs/F3-WN-019-20261221/` con
+prefijos `sys001k`, `fluidSys001k` y `sys001iFinalK`.
+
+Se conservaron los primeros fallos. `sys001iCDQE` detectó que la
+ruta F3 interceptaba REP MOVSQ. `sys001iCache` expuso una expectativa
+de posición de caché obsoleta y el error de registro alto.
+`sys001iCacheB` detectó el cambio de huella, aislado con
+`sys001kAlias`. En `sys001iLongWord` el caso de prueba de IMUL
+apuntaba a dos páginas ausentes. Ahora lee desde 0xdffc y solo la
+segunda página está ausente. El fallo conserva destino y banderas
+y deja 0xe000 en CR2.
+
 ## Salida serie del descompresor · APK 0.16-lab
 
-La tableta tiene instalado `dev.prismaemu.linux` 0.16-lab. En **Kernel
+En este corte la tableta tenía instalado `dev.prismaemu.linux` 0.16-lab. En **Kernel
 amd64** se entra directamente en el vmlinuz de la ISO, con una vCPU y
 96 MiB de RAM. Tres ejecuciones en la SM-X910 devolvieron informes
 idénticos y el mismo recorrido que el intérprete de pruebas del host.
