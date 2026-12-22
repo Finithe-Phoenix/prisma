@@ -545,10 +545,15 @@ fn trace(
                 }
                 1_061_575_814 => assert_eq!(m.rip, 0xffff_ffff_8133_8021),
                 // Linux handles these WRMSR probes via its exception table.
-                _ if m.rip == 0xffff_ffff_8133_7dcf && steps <= 1_061_578_217 => {
-                    println!(
-                        "WRMSR probe step={steps} index={:#x}",
-                        m.frame.gpr[1] as u32
+                1_061_575_826 | 1_061_576_563 | 1_061_577_282 => {
+                    let index = match steps {
+                        1_061_575_826 => 0x174,
+                        1_061_576_563 => 0x175,
+                        _ => 0x176,
+                    };
+                    assert_eq!(
+                        (m.rip, m.frame.gpr[1] as u32),
+                        (0xffff_ffff_8133_7dcf, index)
                     );
                 }
                 1_061_578_217 => {
@@ -559,6 +564,11 @@ fn trace(
                     assert_eq!(m.frame.gpr[RSI] as u16, 0);
                 }
                 1_061_578_218 => assert_eq!(m.rip, 0xffff_ffff_8133_80b0),
+                1_061_578_242 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8217_c00b, 0xa5ef_6887_0773_7984)
+                ),
+                1_061_578_243 => assert_eq!(m.rip, 0xffff_ffff_8217_c00e),
                 _ => {}
             }
         }
@@ -723,7 +733,7 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_061_578_218), "{r:?}");
+            assert!(r.steps >= limit.min(1_061_578_243), "{r:?}");
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
         assert_eq!(r.dropped, 0);

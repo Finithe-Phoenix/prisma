@@ -3217,3 +3217,102 @@ fn lldt_privilege_precedes_descriptor_access_and_split_read_can_retry() {
     m.step(&mut Translator::for_dispatch()).unwrap();
     assert_eq!((m.rip, m.ldt_selector()), (ENTRY + 3, Ok(8)));
 }
+
+#[test]
+fn debug_registers_roundtrip_all_gprs_and_reset_with_the_vcpu() {
+    for (index, source, result) in [
+        (0, 0xffff_ffff_8100_0000, 0xffff_ffff_8100_0000),
+        (1, 1 << 39, 1 << 39),
+        (2, 0x1234, 0x1234),
+        (3, 0x8000_0000, 0x8000_0000),
+        (6, 0xe00f, 0xffff_efff),
+        (7, 0x300, 0x700),
+    ] {
+        for reg in 0..16 {
+            let rex = 0x40 | ((reg >> 3) as u8);
+            let mr = 0xc0 | (index << 3) | (reg as u8 & 7);
+            let mut m = raw(&[rex, 15, 0x23, mr, rex, 15, 0x21, mr]);
+            let mut t = Translator::for_dispatch();
+            m.frame.gpr[reg] = source;
+            m.frame.rflags = 0x247;
+            m.frame.cf = 1;
+            m.step(&mut t).unwrap();
+            m.frame.gpr[reg] = 0;
+            m.step(&mut t).unwrap();
+            assert_eq!((m.rip, m.frame.gpr[reg]), (ENTRY + 8, result));
+            assert_eq!((m.frame.rflags, m.frame.cf), (0x247, 1));
+        }
+    }
+    let mut m = raw(&[15, 0x21, 0xc0, 15, 0x21, 0xf1, 15, 0x21, 0xfa]);
+    let mut t = Translator::for_dispatch();
+    for _ in 0..3 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(&m.frame.gpr[..3], &[0, 0xffff_0ff0, 0x400]);
+}
+
+#[test]
+fn kernel_debug_reset_and_aliases_use_only_guest_registers() {
+    let mut m = raw(&[
+        15, 0x23, 0xfe, // MOV DR7, RSI
+        15, 0x21, 0xe9, // MOV RCX, DR5
+        15, 0x23, 0xe6, // MOV DR4, RSI
+        15, 0x21, 0xf2, // MOV RDX, DR6
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[6] = 0;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, ENTRY + 3);
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[1], 0x400);
+    m.frame.gpr[6] = 1;
+    m.step(&mut t).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[2], 0xffff_0ff1);
+    for value in [1, 0x80, 1 << 13] {
+        m.frame.gpr[6] = value;
+        assert_eq!(
+            system(&mut m, &[15, 0x23, 0xfe]),
+            Err(Error::Control(Fault::Unsupported))
+        );
+        assert_eq!(m.rip, ENTRY + 12);
+    }
+    system(&mut m, &[15, 0x21, 0xf8]).unwrap();
+    assert_eq!(m.frame.gpr[0], 0x400);
+}
+
+#[test]
+fn debug_faults_precede_register_and_shadow_changes() {
+    for mr in [0xf6, 0xfe] {
+        let mut m = raw(&[15, 0x23, mr]);
+        m.load_table(0x2800, false).unwrap();
+        m.load_table(0x2810, true).unwrap();
+        m.frame.gpr[6] = 1 << 32;
+        assert_eq!(
+            m.step(&mut Translator::for_dispatch()),
+            Ok(Step::Exception(Event::GeneralProtection(0)))
+        );
+        assert_eq!(m.ram.word(m.frame.gpr[RSP] + 8), Ok(ENTRY));
+    }
+    let mut m = raw(&[]);
+    m.control.cpl = 3;
+    m.frame.rflags = 0x3202;
+    m.control.after_segment(true);
+    let before = m.frame.gpr;
+    for dir in [0x21, 0x23] {
+        assert_eq!(
+            system(&mut m, &[15, dir, 0xc6]),
+            Err(Error::Control(Fault::Protection))
+        );
+        assert_eq!(m.frame.gpr, before);
+        assert!(!m.control.accepts_maskable(&m.frame));
+    }
+    m.control.cpl = 0;
+    m.rip = 0xdffd;
+    m.ram.write(m.rip, &[15, 0x21, 0xfe]).unwrap();
+    assert_eq!(&instruction(&mut m).unwrap()[..3], &[15, 0x21, 0xfe]);
+    m.rip += 1;
+    m.ram.write(m.rip, &[15, 0x23]).unwrap();
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(0)));
+    assert_eq!(m.control.cr2, 0xe000);
+}

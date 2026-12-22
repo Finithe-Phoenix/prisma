@@ -14,6 +14,8 @@ pub(super) enum Fault {
 pub(super) enum Instruction {
     Read(u8, usize),
     Write(u8, usize),
+    ReadDebug(u8, usize),
+    WriteDebug(u8, usize),
     Hlt,
     Cli,
     Sti,
@@ -31,6 +33,21 @@ fn decode(bytes: &[u8]) -> Result<(Instruction, usize), Fault> {
         [0xf4, ..] => (Hlt, 1),
         [0xfa, ..] => (Cli, 1),
         [0xfb, ..] => (Sti, 1),
+        [15, dir @ (0x21 | 0x23), mr @ 0xc0..=0xff, ..] if rex & 4 == 0 => {
+            let dr = (mr >> 3) & 7;
+            // CR4.DE is not available in the current profile.
+            let dr = match dr {
+                4 | 5 => dr + 2,
+                _ => dr,
+            };
+            let reg = usize::from((mr & 7) | ((rex & 1) << 3));
+            let op = if *dir == 0x23 {
+                Instruction::WriteDebug(dr, reg)
+            } else {
+                Instruction::ReadDebug(dr, reg)
+            };
+            (op, 3)
+        }
         // Only canonical ModRM register forms. REX.R selects a different CR.
         [0x0f, dir @ (0x20 | 0x22), mr @ 0xd0..=0xd7, ..] if rex & 4 == 0 => {
             let reg = usize::from((mr & 7) | ((rex & 1) << 3));
@@ -63,12 +80,38 @@ fn decode(bytes: &[u8]) -> Result<(Instruction, usize), Fault> {
     Ok((op, width + usize::from(rex != 0)))
 }
 
+// Private to this vCPU. Never use the host debugger or host debug registers.
+struct DebugRegisters([u64; 8]);
+
+impl Default for DebugRegisters {
+    fn default() -> Self {
+        Self([0, 0, 0, 0, 0, 0, 0xffff_0ff0, 0x400])
+    }
+}
+
+impl DebugRegisters {
+    fn write(&mut self, index: u8, value: u64) -> Result<(), Fault> {
+        let next = match index {
+            0..=3 => value,
+            6 | 7 if value >> 32 != 0 => return Err(Fault::Protection),
+            6 => (value & 0xe00f) | 0xffff_0ff0,
+            // Active breakpoints and general detect require #DB delivery.
+            7 if value & 0x20ff != 0 => return Err(Fault::Unsupported),
+            7 => (value & 0xffff_0300) | 0x400,
+            _ => return Err(Fault::Unsupported),
+        };
+        self.0[usize::from(index)] = next;
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Control {
     pub(super) cpl: u8,
     pub(super) cr2: u64,
     pub(super) halted: bool,
     pub(super) paging: super::mmu::Paging,
+    debug: DebugRegisters,
     shadow: bool,
 }
 
@@ -110,11 +153,15 @@ impl Control {
         if let Instruction::Write(index, reg) = op {
             self.paging.write(index, frame.gpr[reg])?;
         }
+        if let Instruction::WriteDebug(index, reg) = op {
+            self.debug.write(index, frame.gpr[reg])?;
+        }
         // STI only inhibits recognition through the following instruction
         // if it actually changed IF from zero to one.
         self.shadow = matches!(op, Instruction::Sti) && frame.rflags & IF == 0;
         match op {
-            Instruction::Write(..) => {}
+            Instruction::Write(..) | Instruction::WriteDebug(..) => {}
+            Instruction::ReadDebug(index, reg) => frame.gpr[reg] = self.debug.0[usize::from(index)],
             Instruction::Read(index, reg) => frame.gpr[reg] = self.paging.read(index),
             Instruction::Hlt => self.halted = true,
             Instruction::Cli => frame.rflags &= !IF,
