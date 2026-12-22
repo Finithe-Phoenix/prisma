@@ -41,7 +41,7 @@ Una sola tarea activa a la vez. Las etapas numeradas en el
 [plan maestro](PLAN-PRISMA-PARROT-X86.md) definen las pruebas de salida.
 Conservar el entorno ARM64 de referencia. Wine, Windows y DeX en pausa.
 
-- [ ] F3-SYS-000: Verificar respaldo y rutas de apertura. Eliminar sustituciones externas y comprobar el error local de Firefox.
+- [~|codex] F3-SYS-000: Verificar respaldo y rutas de apertura. Eliminar sustituciones externas y comprobar el error local de Firefox.
 - [ ] F3-SYS-001: Auditar la CPU y ejecutar un diagnóstico privilegiado mediante Prisma Core en el APK.
 - [ ] F3-SYS-002: Integrar MMU, RAM, reloj e interrupciones y alcanzar la consola del kernel mínimo.
 - [ ] F3-SYS-003: Pasar de BusyBox amd64 al kernel oficial y al cargador de la ISO con pruebas separadas.
