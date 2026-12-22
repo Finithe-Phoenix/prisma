@@ -907,10 +907,34 @@ fn shift_memory(m: &mut Machine, code: &[u8]) -> Result<u64> {
     m.frame.cf = flags & CF;
     Ok(d.bytes_consumed as u64)
 }
+fn string_element(m: &mut Machine, op: u8, size: Size) -> Result<()> {
+    use prisma_runtime::executor::gpr::{RDI, RSI};
+    let width = size.bit_width() as usize / 8;
+    let delta = if m.frame.rflags & 1024 != 0 {
+        -(width as i64)
+    } else {
+        width as i64
+    };
+    let copy = matches!(op, 0xa4 | 0xa5);
+    let source = m.frame.gpr[RSI];
+    let dest = m.frame.gpr[RDI];
+    let value = if copy {
+        read(m, source, size)?
+    } else {
+        m.frame.gpr[0]
+    };
+    m.store(dest, &value.to_le_bytes()[..width], m.control.cpl)?;
+    if copy {
+        m.frame.gpr[RSI] = source.wrapping_add_signed(delta);
+    }
+    m.frame.gpr[RDI] = dest.wrapping_add_signed(delta);
+    Ok(())
+}
+
 // Retire a string instruction element by element. A fault leaves RSI, RDI
 // and RCX pointing at the first uncommitted element for the retry.
 pub(super) fn repeat(m: &mut Machine) -> Result<()> {
-    use prisma_runtime::executor::gpr::{RCX, RDI, RSI};
+    use prisma_runtime::executor::gpr::RCX;
     // The operand-size and REP prefixes can occur in either order.
     let second = match m.fetch::<2>(m.rip)? {
         [0x66, 0xf3] => 0x66,
@@ -968,31 +992,14 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         }
         _ => return Err(Error::Unsupported),
     };
-    let width = size.bit_width() as usize / 8;
-    let delta = if m.frame.rflags & 1024 != 0 {
-        -(width as i64)
-    } else {
-        width as i64
-    };
-    let copy = op == 0xa4 || op == 0xa5;
+
     // The first PT_LOAD alone copies 4,200,148 qwords. Keep REP bounded
     // to at most 64 MiB without bypassing per-element fault semantics.
     if m.frame.gpr[RCX] > 8_388_608 {
         return Err(Error::Limit);
     }
     while m.frame.gpr[RCX] != 0 {
-        let source = m.frame.gpr[RSI];
-        let dest = m.frame.gpr[RDI];
-        let value = if copy {
-            read(m, source, size)?
-        } else {
-            m.frame.gpr[0]
-        };
-        m.store(dest, &value.to_le_bytes()[..width], m.control.cpl)?;
-        if copy {
-            m.frame.gpr[RSI] = source.wrapping_add_signed(delta);
-        }
-        m.frame.gpr[RDI] = dest.wrapping_add_signed(delta);
+        string_element(m, op, size)?;
         m.frame.gpr[RCX] -= 1;
     }
     m.rip = m.rip.wrapping_add(len);
@@ -1116,6 +1123,19 @@ fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
 
 // Long-mode operations outside the general IR interpreter.
 pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    // Compilers can finish REP STOSQ with a single STOSD and STOSW.
+    if let [op @ (0xa4 | 0xa5 | 0xaa | 0xab), ..]
+    | [0x66 | 0x40..=0x4f, op @ (0xa4 | 0xa5 | 0xaa | 0xab), ..] = code
+    {
+        let size = match (*op, code[0]) {
+            (0xa4 | 0xaa, _) => Size::I8,
+            (_, 0x66) => Size::I16,
+            (_, 0x48..=0x4f) => Size::I64,
+            _ => Size::I32,
+        };
+        string_element(m, *op, size)?;
+        return Ok(Some(if code[0] == *op { 1 } else { 2 }));
+    }
     if matches!(operands(code), [15, 0xa4 | 0xa5 | 0xac | 0xad, ..]) {
         return double_shift(m, code).map(Some);
     }

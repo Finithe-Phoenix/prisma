@@ -1582,6 +1582,75 @@ fn segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip() 
 }
 
 #[test]
+fn single_string_store_handles_systemd_tail_with_zero_count() {
+    let mut m = raw(&[0xf3, 0x48, 0xab, 0xab, 0x66, 0xab]);
+    m.frame.gpr[1] = 1;
+    m.frame.gpr[7] = 0xd000;
+    m.frame.gpr[0] = 0x0123456789abcdef;
+    let mut t = Translator::for_dispatch();
+    for (offset, n) in [(3, 8), (4, 12), (6, 14)] {
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.rip, m.frame.gpr[1], m.frame.gpr[7]),
+            (ENTRY + offset, 0, 0xd000 + n)
+        );
+    }
+    assert_eq!(m.ram.word(0xd000), Ok(m.frame.gpr[0]));
+    assert_eq!(m.ram.word(0xd008), Ok(0xcdef89abcdef));
+}
+
+#[test]
+fn single_string_elements_preserve_count_and_retry_on_fault() {
+    for (op, size) in [
+        (&[0xa4][..], 1),
+        (&[0x66, 0xa5], 2),
+        (&[0xa5], 4),
+        (&[0x48, 0xa5], 8),
+        (&[0xaa], 1),
+        (&[0x48, 0xab], 8),
+    ] {
+        let mut m = raw(op);
+        let copy = op.last().unwrap() & 8 == 0;
+        let mut t = Translator::for_dispatch();
+        m.frame.gpr[0] = 0x0123456789abcdef;
+        m.frame.gpr[1] = u64::MAX;
+        m.frame.gpr[6] = 0xd000;
+        m.frame.gpr[7] = 0x4000;
+        m.frame.rflags = 0x646;
+        m.ram
+            .write(0xd000, &0xfedcba9876543210u64.to_le_bytes())
+            .unwrap();
+        m.ram.write(0xb020, &0u64.to_le_bytes()).unwrap();
+        assert_eq!(
+            crate::scalar::special_op(&mut m, op),
+            Err(Error::PageFault(2))
+        );
+        assert_eq!(
+            (m.rip, m.frame.gpr[6], m.frame.gpr[7]),
+            (ENTRY, 0xd000, 0x4000)
+        );
+        m.ram.write(0xb020, &0x4003u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut t).unwrap();
+        let value = if copy {
+            0xfedcba9876543210
+        } else {
+            m.frame.gpr[0]
+        };
+        assert_eq!(
+            m.ram.word(0x4000),
+            Ok(value & (u64::MAX >> (64 - 8 * size)))
+        );
+        assert_eq!(m.rip, ENTRY + op.len() as u64);
+        assert_eq!(
+            (m.frame.gpr[6], m.frame.gpr[7]),
+            (if copy { 0xd000 - size } else { 0xd000 }, 0x4000 - size)
+        );
+        assert_eq!((m.frame.gpr[1], m.frame.rflags), (u64::MAX, 0x646));
+    }
+}
+
+#[test]
 fn rep_ret_pops_once_and_preserves_flags_and_count() {
     for interpret in [true, false] {
         let mut m = raw(&[0xf3, 0xc3, 0x90, 0x66]);
