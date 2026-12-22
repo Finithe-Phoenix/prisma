@@ -2,6 +2,8 @@
 use super::events::{Error, Machine};
 
 const ADDRESS: u16 = 0xcf8;
+const FORWARD: u16 = 0xcfa;
+const SELECT: u16 = 0xcfb;
 const DATA: u16 = 0xcfc;
 const ENABLE: u32 = 1 << 31;
 
@@ -36,6 +38,14 @@ impl PciConfig {
                 self.address = value & (ENABLE | 0x00ff_fffc);
             }
             return Ok(self.address);
+        }
+        // The bridge has a fixed mechanism 1. Linux also probes legacy
+        // byte ports. An absent mechanism 2 does not latch those writes.
+        if width == Width::Byte {
+            match (port, write) {
+                (SELECT, Some(0 | 1)) | (ADDRESS | FORWARD, _) => return Ok(width.mask()),
+                _ => {}
+            }
         }
         let lane = port.wrapping_sub(DATA);
         let valid = match width {
@@ -98,10 +108,11 @@ mod tests {
         a.frame.gpr[0] = u64::MAX;
         a.port(ADDRESS, Width::Dword, true).unwrap();
         assert_eq!(a.frame.gpr[0], u64::MAX);
-        for size in [Width::Byte, Width::Word] {
-            for write in [false, true] {
-                assert_eq!(a.port(ADDRESS, size, write), Err(Error::Port(ADDRESS)));
-            }
+        for write in [false, true] {
+            assert_eq!(
+                a.port(ADDRESS, Width::Word, write),
+                Err(Error::Port(ADDRESS))
+            );
         }
         a.port(ADDRESS, Width::Dword, false).unwrap();
         assert_eq!(a.frame.gpr[0], 0x80ff_fffc);
@@ -110,6 +121,38 @@ mod tests {
         assert_eq!(b.port(DATA, Width::Word, false), Err(Error::Port(DATA)));
         drop(a);
         assert_eq!(Machine::default().pci.address, 0);
+    }
+
+    #[test]
+    fn legacy_selector_does_not_modify_the_config_address_or_enable_type_two() {
+        let mut cfg = PciConfig::default();
+        for address in [0, 0x8000_0010, 0x80ff_fffc] {
+            cfg.access(ADDRESS, Width::Dword, Some(address)).unwrap();
+            for value in [1, 0] {
+                cfg.access(SELECT, Width::Byte, Some(value)).unwrap();
+                for port in [ADDRESS, FORWARD] {
+                    cfg.access(port, Width::Byte, Some(0)).unwrap();
+                    assert_eq!(cfg.access(port, Width::Byte, None), Ok(0xff));
+                    assert_eq!(cfg.access(port, Width::Word, None), Err(Error::Port(port)));
+                }
+                assert_eq!(cfg.access(ADDRESS, Width::Dword, None), Ok(address));
+            }
+        }
+        for port in [0xcf7, 0xcf9, 0xc000, 0xcfff] {
+            assert_eq!(cfg.access(port, Width::Byte, None), Err(Error::Port(port)));
+            assert_eq!(
+                cfg.access(port, Width::Byte, Some(0)),
+                Err(Error::Port(port))
+            );
+        }
+        assert_eq!(
+            cfg.access(SELECT, Width::Word, Some(1)),
+            Err(Error::Port(SELECT))
+        );
+        assert_eq!(
+            cfg.access(SELECT, Width::Byte, Some(2)),
+            Err(Error::Port(SELECT))
+        );
     }
 
     #[test]

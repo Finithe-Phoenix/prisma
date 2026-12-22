@@ -486,6 +486,15 @@ fn trace(
                     assert_eq!(m.fences, 126);
                 }
                 1_264_963_249 => assert_eq!(m.rip, 0xffff_ffff_813e_e11a),
+                1_335_452_924 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_83b6_62d7, 0x99be_cd99_7803_de42)
+                    );
+                    assert_eq!((m.frame.gpr[2] as u16, m.frame.gpr[0] as u8), (0xcfb, 1));
+                    assert_eq!(m.fetch::<1>(m.rip), Ok([0xee]));
+                }
+                1_335_452_925 => assert_eq!(m.rip, 0xffff_ffff_83b6_62d8),
                 _ => {}
             }
         }
@@ -979,6 +988,11 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_335_452_925 {
+                    assert!(r.steps >= 1_335_452_925, "{r:?}");
+                    assert!(r.serial.contains("devtmpfs: initialized"));
+                    assert!(r.serial.contains("Freeing SMP alternatives memory: 48K"));
+                }
                 if limit >= 1_264_963_249 {
                     assert!(r.steps >= 1_264_963_249, "{r:?}");
                     assert!(r.serial.contains("VFS: Finished mounting rootfs on nullfs"));

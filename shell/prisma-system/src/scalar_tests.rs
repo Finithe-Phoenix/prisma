@@ -4556,3 +4556,59 @@ fn differential_double_shifts_against_native_x86_64() {
         }
     }
 }
+
+#[test]
+fn linux_pci_probe_preserves_the_address_and_the_legacy_probe_finds_no_bus() {
+    let mut t = Translator::for_dispatch();
+    // Verified Parrot ELF at 0xffffffff83b662d0 through the second IN EAX,DX.
+    let direct = [
+        0xb0, 1, 0xba, 0xfb, 12, 0, 0, 0xee, 0xba, 0xf8, 12, 0, 0, 0xed, 0x89, 0xc5, 0xb8, 0, 0, 0,
+        0x80, 0xef, 0xed,
+    ];
+    let mut m = raw(&direct);
+    m.frame.gpr[0] = 0x8003_1000;
+    m.frame.gpr[2] = 0xcf8;
+    system(&mut m, &[0xef]).unwrap();
+    m.rip = ENTRY;
+    let flags = m.frame.rflags;
+    for _ in 0..9 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.rip, ENTRY + direct.len() as u64);
+    assert_eq!((m.frame.gpr[5], m.frame.gpr[0]), (0x8003_1000, 0x8000_0000));
+    assert_eq!(m.frame.rflags, flags);
+    m.frame.gpr[0] = m.frame.gpr[5];
+    system(&mut m, &[0xef]).unwrap();
+    // Linux's type 2 probe at 0xffffffff83b663b1 until the first IN AL,DX.
+    let legacy = [
+        0x31, 0xc0, 0xba, 0xfb, 12, 0, 0, 0xee, 0xb9, 0xf8, 12, 0, 0, 0x89, 0xca, 0xee, 0xbe, 0xfa,
+        12, 0, 0, 0x89, 0xf2, 0xee, 0x89, 0xca, 0xec,
+    ];
+    m.ram.write(ENTRY, &legacy).unwrap();
+    m.rip = ENTRY;
+    for _ in 0..11 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY + legacy.len() as u64, 0xff));
+    system(&mut m, &[0xed]).unwrap();
+    assert_eq!(m.frame.gpr[0], 0x8003_1000);
+    assert!(m.serial.tx.is_empty());
+}
+
+#[test]
+fn legacy_pci_probe_checks_iopl_before_port_access() {
+    for port in [0xcf8, 0xcfa, 0xcfb] {
+        let mut m = raw(&[]);
+        m.frame.gpr[0] = 0xdead_beef_0000_0001;
+        m.frame.gpr[2] = port;
+        m.control.cpl = 3;
+        m.frame.rflags = 0x247;
+        for op in [0xee, 0xec] {
+            assert_eq!(system(&mut m, &[op]), Err(Error::Privilege));
+            assert_eq!(
+                (m.rip, m.frame.gpr[0], m.frame.rflags),
+                (ENTRY, 0xdead_beef_0000_0001, 0x247)
+            );
+        }
+    }
+}
