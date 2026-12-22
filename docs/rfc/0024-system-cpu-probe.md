@@ -794,3 +794,23 @@ x86-64 nativo. Entre los 160 casos con LOCK hay 16 de XADD. Se cubren
 cuatro anchos, un registro usado como dirección y sumando, alias de
 byte alto, el fallo de la segunda página y el reintento. Sigue pendiente
 validar la exclusión entre varias vCPU.
+
+### Desplazamientos y rotaciones sobre memoria · 0.48
+
+El decodificador Rust resuelve ModR/M, SIB, desplazamiento e inmediato
+para las formas de memoria de
+[SAR, SHL y SHR](https://www.felixcloutier.com/x86/sal:sar:shl:shr)
+y las rotaciones ROL y ROR en modo largo. Cuenta desde el final del
+inmediato al calcular una dirección relativa a RIP. La vCPU suma la base
+FS o GS activa y valida la escritura completa antes de operar. El cálculo
+de valor y banderas se comparte con los registros. Se confirman las
+banderas después de escribir el resultado. Quedan fuera RCL, RCR, /6,
+LOCK y el prefijo de tamaño de dirección 67.
+
+La prueba diferencial ejecuta 900 casos en x86-64 de WSL. Compara el
+resultado en los ocho bytes y las banderas definidas para cinco operaciones,
+cuatro anchos, cinco entradas y nueve cuentas por CL. Se comprueban aparte
+la cuenta implícita de uno, el inmediato al final de una página, FS y GS
+con índice escalado y el reintento tras #PF en la segunda página. El
+primer fallo de la prueba de #PF se debió a la llamada directa al intérprete
+de IR. La prueba ahora usa la entrada de sistema y reintenta con la vCPU.

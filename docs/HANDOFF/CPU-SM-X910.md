@@ -4,6 +4,53 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Desplazamientos sobre memoria del invitado · APK 0.48-lab
+
+La **Prueba extensa** de **Kernel amd64** en la SM-X910 completó
+SAR word [RBX+0x1c],1 en 0xffffffff816f812c y el CMP siguiente.
+El kernel llegó a la comparación e intercambio de un byte por GS.
+El último mensaje de COM1 sigue siendo la política de inicialización
+de memoria. Se mantiene el arranque directo de Linux amd64 de Parrot 7.5
+con una vCPU y 96 MiB, sin initramfs ni disco. Faltan el espacio de
+usuario, la terminal y el escritorio. Persisten los avisos de CPU
+genérica, ACPI ausente y APIC deshabilitado.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 062 702 054 |
+| Avance desde 0.47 | 2 897 pasos |
+| Huella de RIP y registros generales | `bad74ec51db3f507` |
+| JIT en la SM-X910 | 460 224 946 instrucciones y 458 421 367 aciertos |
+| Reutilizaciones de IR | 963 832 490 |
+| Última instrucción completada | 0xffffffff81690827 |
+| Operación pendiente | CMPXCHG byte GS:[RDI],CL en 0xffffffff8169082b |
+| SHA-256 del APK instalado | `15d459096f4856c9fb819bf172f3ea082d1a83d258a60ba4d920cb179ee32d88` |
+| SHA-256 del informe extenso | `87bb87fcfd9ff85a859d77df11c5ab1a7c7ebad714aa3200b783b4e57019228e` |
+
+El cambio `952ae45f` pasó 168 pruebas de sistema en WSL y 163 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. Se verificaron también formato, Clippy de host
+y ARM64 y ASan. El control de CPU y ambos recorridos del kernel se
+repitieron tres veces cada uno con informes idénticos dentro de cada
+grupo. El intérprete de WSL verificó cinco muestras del ELF. En Android
+y WSL coinciden la huella, los pasos, el hash del ELF, la entrada, la
+parada y los 4 290 caracteres de COM1.
+
+Se conserva el procedimiento de 0.36. Registros con prefijos
+`sys001ap`, `fluidSys001ap` y `sys001iEntryAP`. Primer fallo conservado
+en `sys001aptest.log` (101), corrección en `sys001apRetrytest.log` (0).
+Capturas en `sys001ap_ex-done.png` y `sys001ap_ex-tail.png`, informe
+en `sys001ap_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+El ELF contiene 65 0F B0 0F seguido de JNE en 0xffffffff8169082f.
+En scalar.rs la lista de instrucciones con FS y GS omite CMPXCHG,
+aunque el IR ya representa AtomicCmpxchg. Validar ambos resultados,
+la base dinámica del segmento y los permisos incluso si la comparación
+falla. Medir si se puede reutilizar antes el IR sin omitir la lectura
+de los bytes con la MMU actual.
+
 ## Inicialización de memoria en Linux · APK 0.47-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. Tras
@@ -43,7 +90,7 @@ Se conserva el procedimiento de 0.36. Los registros usan los prefijos
 `sys001ao_ex-done.png` y `sys001ao_ex-tail.png`, informe de la pantalla en
 `sys001ao_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.48
 
 En el ELF se observa 66 D1 7B 1C y luego CMP en 0xffffffff816f8130.
 La forma de registro de SAR ya existe en scalar.rs. Compartir el cálculo
@@ -972,6 +1019,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | LLDT y SLDT en registros | Descriptores de la vCPU | TI, CPL, #GP, #NP, #PF y reintento | `kernel_lldt_si_invalidates_a_cached_local_table_but_not_the_gdt` y 0.45 |
 | MOV de DR0 a DR3, DR6 y DR7 | Control por vCPU | Privilegios, #GP, reinicio y rechazo de puntos activos | `kernel_debug_reset_and_aliases_use_only_guest_registers` y 0.46 |
 | XADD con y sin LOCK | IR escalar y MMU de una vCPU | Cuatro anchos, alias, RIP, #PF y reintento | `kernel_locked_xadd_returns_the_old_qword_to_the_following_test` y 0.47 |
+| SAR, SHR, SHL, ROL y ROR en memoria | vCPU de sistema y MMU | Cuatro anchos, CL, inmediato, FS, GS y #PF | `differential_memory_shifts_against_native_x86_64` y 0.48 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

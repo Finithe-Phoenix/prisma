@@ -2,13 +2,13 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.47](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.48](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
 GS. El kernel principal activó `earlyser0` y escribió por COM1.
-Linux anunció 24 478 páginas y la política DMA32. Se detuvo en SAR
-en 0xffffffff816f812c. Faltan la terminal
+Linux anunció 24 478 páginas y la política DMA32. Se detuvo en
+CMPXCHG con GS en 0xffffffff8169082b. Faltan la terminal
 interactiva, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -140,6 +140,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   los accesos sin privilegios y el rechazo de puntos de interrupción activos.
 - [x] Verificar XADD con y sin LOCK en una vCPU, incluidos los cuatro
   anchos, el valor devuelto y el reintento tras un fallo de página.
+- [x] Probar SAR, SHR, SHL, ROL y ROR sobre memoria paginada. Contrastar
+  900 casos con x86-64 y verificar el reintento tras fallo de escritura.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.
