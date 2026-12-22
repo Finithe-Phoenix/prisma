@@ -147,6 +147,7 @@ pub(super) fn run() -> Result<Report> {
                 report.fault = Some(m.ram.word(m.frame.gpr[RSP] + 8)?);
             }
             Step::Exception(_) => return Err(Error::Execution),
+            Step::Syscall | Step::Sysret => return Err(Error::Execution),
             Step::Returned => {
                 report.returns += 1;
                 if pc == GP + 7 {

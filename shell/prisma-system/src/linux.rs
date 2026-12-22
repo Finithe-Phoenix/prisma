@@ -137,6 +137,8 @@ struct StopContext {
     exception: Option<(Event, u64, usize, u64)>,
     maskable: bool,
     first_user: Option<(usize, u64, u64)>,
+    first_syscall: Option<(usize, u64, u64)>,
+    first_sysret: Option<(usize, u64, u64)>,
     irq_count: usize,
     first_irq: Option<(u8, usize, u64, u64)>,
     breakpoint: Option<(usize, u64, u64)>,
@@ -410,6 +412,16 @@ fn trace(
                 if from_user && context.first_user.is_none() {
                     context.first_user = Some((steps + 1, pc, m.rip));
                 }
+                // Report transfers separately: a return need not belong to the same task.
+                match step {
+                    Step::Syscall if from_user && m.control.cpl == 0 => {
+                        context.first_syscall.get_or_insert((steps + 1, pc, m.rip));
+                    }
+                    Step::Sysret if !from_user && m.control.cpl == 3 => {
+                        context.first_sysret.get_or_insert((steps + 1, pc, m.rip));
+                    }
+                    _ => {}
+                }
                 if step == Step::Returned
                     && context.breakpoint.is_some()
                     && context.breakpoint_return.is_none()
@@ -614,6 +626,42 @@ fn trace(
                 3_188_359_916 => {
                     assert_eq!(m.rip, 0xffff_ffff_8100_1899);
                     assert_ne!(m.frame.rflags & 0x40, 0);
+                }
+                3_188_375_533 => {
+                    assert_eq!(context.first_user, Some((steps, 0x40b300, 0x40b304)));
+                    assert_eq!(m.control.cpl, 3);
+                }
+                3_188_409_009 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x4a2fd1, 0x54e5_36fe_4100_969e, 3)
+                    );
+                    assert_eq!(m.fetch::<3>(m.rip), Ok([0x3e, 0xff, 0xe0]));
+                }
+                3_188_409_010 => {
+                    assert_eq!(m.rip, m.frame.gpr[0]);
+                    assert_eq!(m.control.cpl, 3);
+                }
+                3_188_437_845 => {
+                    assert_eq!(
+                        context.first_syscall,
+                        Some((steps, 0x40d31e, 0xffff_ffff_8100_0080))
+                    );
+                    assert_eq!(m.control.cpl, 0);
+                }
+                3_188_437_855 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_8100_00ad, 0xffdd_7f6d_2bea_2cdb)
+                    );
+                    assert_eq!(
+                        m.fetch::<7>(m.rip),
+                        Ok([0x65, 0xff, 0x35, 0x60, 0xdf, 0xf1, 2])
+                    );
+                }
+                3_188_437_856 => {
+                    assert_eq!(m.rip, 0xffff_ffff_8100_00b4);
+                    assert_eq!(m.frame.gpr[prisma_runtime::executor::gpr::RSP], sp - 8);
                 }
                 _ => {}
             }
@@ -956,6 +1004,17 @@ fn run(
                 "Primera instrucción completada en CPL 3 · RIP {pc:#x} → {next:#x} · paso {n}\n"
             )
         });
+    let mut calls = String::new();
+    for (name, event) in [
+        ("SYSCALL", r.context.first_syscall),
+        ("SYSRETQ", r.context.first_sysret),
+    ] {
+        if let Some((n, pc, next)) = event {
+            calls.push_str(&format!(
+                "Primer {name} · RIP {pc:#x} → {next:#x} · paso {n}\n"
+            ));
+        }
+    }
     let fpu = r.fpu.summary();
     let fences = r.first_fence.map_or_else(String::new, |(pc, kind)| {
         format!("Barreras {} · primera {kind:?} en {pc:#x}\n", r.fences)
@@ -985,7 +1044,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}{interrupts}{fpu}{breakpoint}{fences}{user}{media}\n\
+         {jump}{interrupts}{fpu}{breakpoint}{fences}{user}{calls}{media}\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -1317,6 +1376,45 @@ mod tests {
             if code[0] == 0x90 {
                 assert_eq!(r.steps, 2);
             }
+        }
+    }
+
+    #[test]
+    fn trace_distinguishes_user_syscall_and_successful_sysret_from_attempts() {
+        use prisma_runtime::executor::gpr::{RAX, RCX, RDX};
+        for (enable, valid_return) in [(false, false), (true, false), (true, true)] {
+            let mut m = Machine::new(2 << 20);
+            m.interpret_only = true;
+            for (addr, pte) in [(0, 0x1007u64), (0x1000, 0x6007), (0x6000, 0x87)] {
+                m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+            }
+            for (index, value) in [
+                (0xc000_0080u64, 0x500 | u64::from(enable)),
+                (0xc000_0081, 0x0010_0008_0000_0000),
+                (0xc000_0082, 0x3100),
+            ] {
+                m.frame.gpr[RCX] = index;
+                m.frame.gpr[RAX] = value & 0xffff_ffff;
+                m.frame.gpr[RDX] = value >> 32;
+                m.fast(&[15, 48]).unwrap();
+            }
+            m.ram.write(0x2000, &[15, 5, 0x90]).unwrap();
+            let mut handler = vec![0x48, 0xb9];
+            let resume = if valid_return { 0x2002u64 } else { 1 << 47 };
+            handler.extend(resume.to_le_bytes());
+            handler.extend([0x48, 15, 7]);
+            m.ram.write(0x3100, &handler).unwrap();
+            m.control.cpl = 3;
+            m.rip = 0x2000;
+            let r = trace(m, 3, |_, _, _, _| Ok(true));
+            assert_eq!(
+                r.context.first_syscall,
+                enable.then_some((1, 0x2000, 0x3100))
+            );
+            assert_eq!(
+                r.context.first_sysret,
+                valid_return.then_some((3, 0x310a, 0x2002))
+            );
         }
     }
 

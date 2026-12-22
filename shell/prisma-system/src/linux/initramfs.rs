@@ -227,6 +227,13 @@ mod tests {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
         }
+        if limit >= 3_188_375_533 {
+            assert_eq!(
+                r.context.first_user,
+                Some((3_188_375_533, 0x40b300, 0x40b304))
+            );
+            assert!(r.steps >= limit.min(3_188_437_856), "{r:?}");
+        }
         if limit >= 3_188_359_916 {
             assert!(r.steps >= 3_188_359_916, "{r:?}");
             assert!(r.serial.contains("Run /init as init process"));
@@ -255,4 +262,67 @@ mod tests {
                 .contains("Trying to unpack rootfs image as initramfs..."));
         }
     }
+}
+
+// Pinned static executable only. This test isolates instruction coverage
+// before SYSCALL. Only a kernel boot can validate execve and process state.
+#[test]
+fn verified_lab_image_busybox_entry() {
+    use prisma_runtime::executor::gpr::{RAX, RDI, RSP};
+    use prisma_translator::Translator;
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let bytes = std::fs::read(binary).unwrap();
+    assert_eq!(bytes.len(), BUSYBOX_SIZE);
+    assert_eq!(to_hex(sha256(&bytes)), BUSYBOX_HASH);
+
+    let mut m = Machine::new(8 << 20);
+    m.interpret_only = true;
+    for (addr, pte) in [
+        (0, 0x1007u64),
+        (0x1000, 0x2007),
+        (0x2010, 0x400085),
+        (0x2018, 0x600087),
+    ] {
+        m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+    }
+    // The first three PT_LOADs share the same bias. BSS is zeroed by Machine.
+    m.ram.write(0x400000, &bytes[..0x20bba4]).unwrap();
+    m.ram.write(0x60d380, &bytes[0x20c380..0x2157d0]).unwrap();
+    m.control.paging.write(4, 0x620).unwrap();
+    m.control.cpl = 3;
+    m.cs = 0x33;
+    m.ss = 0x2b;
+    m.rip = 0x40b300;
+    m.frame.rflags = 0x202;
+    m.frame.gpr[RSP] = 0x7ff000;
+    m.ram.write(0x7ff800, b"/bin/sh\0/init\0").unwrap();
+    // argc, argv, envp and the minimum auxiliary vector for static startup.
+    let stack = [
+        2u64, 0x7ff800, 0x7ff808, 0, 0, 3, 0x400040, 4, 56, 5, 10, 6, 4096, 9, 0x40b300, 11, 0, 12,
+        0, 13, 0, 14, 0, 17, 100, 23, 0, 25, 0x7ff840, 31, 0x7ff808, 0, 0,
+    ];
+    for (i, word) in stack.into_iter().enumerate() {
+        m.ram
+            .write(0x7ff000 + i as u64 * 8, &word.to_le_bytes())
+            .unwrap();
+    }
+    let mut t = Translator::for_dispatch();
+    for i in 0..100000 {
+        let pc = m.rip;
+        if m.fetch::<2>(pc) == Ok([15, 5]) {
+            println!("first syscall {i} pc={pc:#x} nr={}", m.frame.gpr[RAX]);
+            // Verify against the pinned ELF's MOV EDI,0x3001 and MOV EAX,158.
+            assert_eq!(
+                (pc, m.frame.gpr[RAX], m.frame.gpr[RDI], m.control.cpl),
+                (0x40d31e, 158, 0x3001, 3)
+            );
+            return;
+        }
+        if let Err(e) = m.step(&mut t) {
+            panic!("step={i} pc={pc:#x} {:?} bytes={:x?}", e, m.fetch::<9>(pc));
+        }
+    }
+    panic!("exceeded instruction budget");
 }

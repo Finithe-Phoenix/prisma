@@ -292,7 +292,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             && bytes[0] == 0xf3
             && matches!(
                 &bytes[..n],
-                [0xf3] | [0xf3, 0x40..=0x47] | [0xf3, 15] | [0xf3, 0x40..=0x47, 15]
+                [0xf3] | [0xf3, 0x40..=0x4f] | [0xf3, 15] | [0xf3, 0x40..=0x4f, 15]
             )
         {
             continue;
@@ -420,6 +420,8 @@ pub(super) fn execute(m: &mut Machine, translator: &mut Translator, bytes: &[u8]
 pub(super) enum Step {
     Translated,
     System,
+    Syscall,
+    Sysret,
     Returned,
     Exception(Event),
 }
@@ -511,10 +513,11 @@ impl Machine {
             }
             result => result?,
         }
-        Ok(if code.starts_with(&[0x48, 0xcf]) {
-            Step::Returned
-        } else {
-            Step::System
+        Ok(match code {
+            [0x48, 0xcf, ..] => Step::Returned,
+            [15, 5, ..] => Step::Syscall,
+            [0x48, 15, 7, ..] => Step::Sysret,
+            _ => Step::System,
         })
     }
 
