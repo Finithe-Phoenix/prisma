@@ -202,7 +202,13 @@ fn supported(code: &[u8]) -> bool {
             return true;
         }
     }
-    if padding(code) || matches!(code, [0x2e, 0xe8, _, _, _, _]) {
+    // A 67 prefix on a direct relative CALL does not narrow RIP or the stack.
+    if padding(code)
+        || matches!(
+            code,
+            [0x67, 0xe8, _, _, _, _] | [0x2e, 0xe8 | 0xe9, _, _, _, _] | [0x2e, 0xeb, _]
+        )
+    {
         return true;
     }
     match operands(code) {
@@ -339,13 +345,14 @@ fn fetch(m: &mut Machine) -> Result<([u8; 15], Decoded)> {
             [0xc6 | 0xc7, ..] if matches!(bytes[0], 0x64 | 0x65) => {
                 prisma_decoder::system_segment_mov_imm64(bytes, m.rip)
             }
-            // In long mode CS has a zero base. Keep the prefix in the
-            // return address and the validated instruction cache length.
-            [0x2e, 0xe8, ..] if bytes[0] == 0x2e => decode_one_at(bytes, 1, m.rip.wrapping_add(1))
-                .map(|mut d| {
+            // CS has base zero in long mode. Relative CALL/JMP still count
+            // the prefix in next RIP and in the validated cache length.
+            [0x2e, 0xe8 | 0xe9 | 0xeb, ..] if bytes[0] == 0x2e => {
+                decode_one_at(bytes, 1, pc.wrapping_add(1)).map(|mut d| {
                     d.bytes_consumed += 1;
                     d
-                }),
+                })
+            }
             [15, 0xa3 | 0xab | 0xb3 | 0xbb | 0xba, 0..=0xbf, ..] => {
                 prisma_decoder::system_bit_memory64(bytes, pc)
             }

@@ -4865,3 +4865,263 @@ fn i8042_status_and_data_are_open_bus_only_for_privileged_byte_reads() {
         }
     }
 }
+
+#[test]
+fn cs_relative_jumps_use_the_end_of_the_encoding_and_never_push_a_return() {
+    let mut t = Translator::for_dispatch();
+    for (code, target) in [
+        (&[0x2e, 0xe9, 0x14, 0x95, 0x7f, 0][..], ENTRY + 6 + 0x7f9514),
+        (&[0x2e, 0xe9, 0xfa, 0xff, 0xff, 0xff], ENTRY),
+        (
+            &[0x2e, 0xe9, 0xff, 0xff, 0xff, 0x7f],
+            ENTRY + 6 + i32::MAX as u64,
+        ),
+        (
+            &[0x2e, 0xe9, 0, 0, 0, 0x80],
+            (ENTRY + 6).wrapping_sub(1 << 31),
+        ),
+        (&[0x2e, 0xeb, 0xfd], ENTRY),
+        (&[0x2e, 0xeb, 0x80], ENTRY + 3 - 128),
+        (&[0x2e, 0xeb, 0x7f], ENTRY + 3 + 127),
+    ] {
+        let mut m = raw(code);
+        // If misclassified as CALL even a speculative push would fault.
+        m.frame.gpr[RSP] = 0;
+        m.frame.rflags = 0xac7;
+        m.frame.cf = 1;
+        let regs = m.frame.gpr;
+        assert!(!crate::scalar::jit_safe(code, ENTRY));
+        for _ in 0..2 {
+            m.rip = ENTRY;
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.rip, m.frame.gpr, m.frame.rflags, m.frame.cf),
+                (target, regs, 0xac7, 1)
+            );
+        }
+        assert_eq!(m.decoded.hits, 1);
+    }
+}
+
+#[test]
+fn cs_jump_refetches_displacement_and_obeys_page_permissions() {
+    let mut t = Translator::for_dispatch();
+    for code in [&[0x2e, 0xeb, 0][..], &[0x2e, 0xe9, 0, 0, 0, 0]] {
+        let mut m = raw(&[]);
+        let pc = 0x4000 - code.len() as u64;
+        m.ram.write(0xb020, &[0; 8]).unwrap();
+        m.rip = pc;
+        m.ram.write(pc, code).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, 0x4000);
+        m.rip = pc;
+        m.ram.write(pc + 2, &[4]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, 0x4004);
+        assert_eq!(m.decoded.hits, 0);
+        m.rip = pc + 1;
+        m.ram.write(pc + 1, code).unwrap();
+        for (nxe, fault) in [(false, 0), (true, 16)] {
+            m.control.paging.set_nxe(nxe);
+            assert_eq!(
+                crate::scalar::step(&mut m, &mut t),
+                Err(Error::PageFault(fault))
+            );
+            assert_eq!((m.rip, m.control.cr2), (pc + 1, 0x4000));
+        }
+    }
+}
+
+#[test]
+fn cs_jump_does_not_admit_other_prefix_combinations() {
+    let mut t = Translator::for_dispatch();
+    for prefix in [0xf0, 0xf2, 0xf3, 0x66, 0x65] {
+        let mut m = raw(&[0x2e, prefix, 0xe9, 1, 0, 0, 0]);
+        assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}
+
+#[test]
+fn cs_jump_into_indirect_branch_thunk_restores_stack_and_uses_live_r8() {
+    let mut t = Translator::for_dispatch();
+    // Same control flow as the amd64 image, relocated to the test page.
+    let mut m = raw(&[
+        0x2e, 0xe9, 2, 0, 0, 0, 0xcc, 0xcc, // JMP +2
+        0xe8, 1, 0, 0, 0, 0xcc, // CALL +1
+        0x4c, 0x89, 4, 0x24, // MOV [RSP],R8
+        0xe9, 1, 0, 0, 0, 0xcc, 0xc3, // JMP +1 and RET
+    ]);
+    m.frame.gpr[RSP] = 0xc008;
+    for target in [ENTRY + 64, ENTRY + 80] {
+        m.rip = ENTRY;
+        m.frame.gpr[8] = target;
+        for (rip, sp) in [
+            (ENTRY + 8, 0xc008),
+            (ENTRY + 14, 0xc000),
+            (ENTRY + 18, 0xc000),
+            (ENTRY + 24, 0xc000),
+            (target, 0xc008),
+        ] {
+            m.step(&mut t).unwrap();
+            assert_eq!((m.rip, m.frame.gpr[RSP]), (rip, sp));
+            if rip == ENTRY + 14 {
+                assert_eq!(m.ram.word(0xc000), Ok(ENTRY + 13));
+            }
+        }
+        assert_eq!(m.ram.word(0xc000), Ok(target));
+    }
+}
+
+#[test]
+fn selector_verification_checks_type_cpl_rpl_and_only_changes_zf() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[0x41, 15, 0, 0xe1, 0x41, 15, 0, 0xe9]); // VERR R9W, VERW R9W
+    m.load_table(0x2800, false).unwrap();
+    for (access, cpl, rpl, read, write) in [
+        (0x92, 0, 0, true, true),
+        (0x92, 0, 3, false, false),
+        (0x92, 3, 0, false, false),
+        (0xf0, 3, 3, true, false),
+        (0xf6, 3, 3, true, true),
+        (0x12, 0, 0, true, true),
+        (0x9a, 0, 0, true, false),
+        (0x9a, 3, 0, false, false),
+        (0xf8, 3, 3, false, false),
+        (0x9e, 3, 3, true, false),
+        (0x9c, 3, 3, false, false),
+        (0x89, 0, 0, false, false),
+    ] {
+        m.control.cpl = cpl;
+        let desc = (access as u64) << 40;
+        m.ram.write(GDT + 16, &desc.to_le_bytes()).unwrap();
+        m.frame.gpr[9] = 0x8888_0000 | 16 | rpl;
+        let regs = m.frame.gpr;
+        m.rip = ENTRY;
+        for (next, valid) in [(ENTRY + 4, read), (ENTRY + 8, write)] {
+            m.frame.rflags = 0xa87 | (u64::from(!valid) << 6);
+            m.frame.cf = 1;
+            m.step(&mut t).unwrap();
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (next, 0xa87 | (u64::from(valid) << 6), 1)
+            );
+            assert_eq!(m.frame.gpr, regs);
+            assert_eq!(m.ram.word(GDT + 16), Ok(desc));
+        }
+    }
+}
+
+#[test]
+fn verw_rejects_invalid_selectors_without_fault_and_uses_local_index_zero() {
+    let mut m = raw(&[15, 0, 0xe8]);
+    m.load_table(0x2800, false).unwrap();
+    let mut t = Translator::for_dispatch();
+    for selector in [0, 1, 2, 3, 4, 56, 0xfff8] {
+        m.rip = ENTRY;
+        m.frame.rflags = 0x42;
+        m.frame.gpr[0] = selector;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.rflags), (ENTRY + 3, 2));
+    }
+    let descriptor = 0x8200_0000_0007u128 | (0xc000 << 16);
+    m.ram.write(GDT + 40, &descriptor.to_le_bytes()).unwrap();
+    m.ram
+        .write(0xc000, &0x00cf_9200_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    m.load_ldt(40).unwrap();
+    for (selector, flags) in [(4, 0x42), (12, 2)] {
+        m.rip = ENTRY;
+        m.frame.gpr[0] = selector;
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.rflags), (ENTRY + 3, flags));
+    }
+}
+
+#[test]
+fn verw_rip_relative_reads_exactly_one_word_and_checks_instruction_boundary() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    m.load_table(0x2800, false).unwrap();
+    let pc = 0x3ff9;
+    let code = [15, 0, 0x2d, 0xfe, 0xef, 0xff, 0xff]; // word at 0x2ffe
+    m.ram.write(pc, &code).unwrap();
+    m.ram.write(0x2ffe, &16u16.to_le_bytes()).unwrap();
+    m.ram.write(0xb020, &[0; 8]).unwrap();
+    m.rip = pc;
+    m.frame.rflags = 2;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.rip, m.frame.rflags), (0x4000, 0x42));
+    m.rip = pc + 1;
+    m.ram.write(pc + 1, &code).unwrap();
+    m.control.paging.set_nxe(true);
+    assert_eq!(instruction(&mut m), Err(Error::PageFault(16)));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags),
+        (pc + 1, 0x4000, 0x42)
+    );
+}
+
+#[test]
+fn verify_operand_and_descriptor_faults_are_distinct_and_restartable() {
+    let mut m = raw(&[15, 0, 0x29]); // VERW [RCX]
+    m.ram.write(0x2802, &0xdff0u64.to_le_bytes()).unwrap();
+    m.load_table(0x2800, false).unwrap();
+    m.control.cpl = 3;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    m.frame.gpr[1] = 0x2fff;
+    m.ram.write(0x2fff, &16u16.to_le_bytes()).unwrap();
+    assert_eq!(system(&mut m, &[15, 0, 0x29]), Err(Error::PageFault(5)));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags),
+        (ENTRY, 0x3000, 0x247)
+    );
+    m.frame.gpr[1] = 0x2ffe;
+    m.ram.write(0x2ffe, &16u16.to_le_bytes()).unwrap();
+    assert_eq!(system(&mut m, &[15, 0, 0x29]), Err(Error::PageFault(0)));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.rflags),
+        (ENTRY, 0xe000, 0x247)
+    );
+    m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+    m.ram
+        .write(0xc000, &0x00cf_f000_0000_ffffu64.to_le_bytes())
+        .unwrap();
+    m.control.paging.flush();
+    m.step(&mut Translator::for_dispatch()).unwrap();
+    assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 3, 0x207, 1));
+}
+
+#[test]
+fn addr32_call_in_long_mode_keeps_a_full_return_address_and_user_stack() {
+    let mut t = Translator::for_dispatch();
+    for displacement in [0x1a2bi32, -14] {
+        let code = [&[0x67, 0xe8][..], &displacement.to_le_bytes()].concat();
+        let mut m = raw(&code);
+        m.frame.gpr[RSP] = 0xa800;
+        m.control.cpl = 3;
+        m.frame.rflags = 0x246;
+        m.step(&mut t).unwrap();
+        let next = ENTRY + 6;
+        assert_eq!(
+            (m.rip, m.frame.gpr[RSP], m.frame.rflags),
+            (
+                next.wrapping_add_signed(i64::from(displacement)),
+                0xa7f8,
+                0x246
+            )
+        );
+        assert_eq!(m.ram.word(0xa7f8), Ok(next));
+        m.rip = ENTRY;
+        m.frame.gpr[RSP] = 0x4008;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(7))
+        );
+        assert_eq!(
+            (m.rip, m.control.cr2, m.frame.gpr[RSP]),
+            (ENTRY, 0x4000, 0x4008)
+        );
+    }
+}

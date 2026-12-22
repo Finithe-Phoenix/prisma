@@ -136,6 +136,7 @@ struct StopContext {
     next: usize,
     exception: Option<(Event, u64, usize, u64)>,
     maskable: bool,
+    first_user: Option<(usize, u64, u64)>,
     irq_count: usize,
     first_irq: Option<(u8, usize, u64, u64)>,
     breakpoint: Option<(usize, u64, u64)>,
@@ -392,6 +393,7 @@ fn trace(
         }
         let pc = m.rip;
         let sp = m.frame.gpr[prisma_runtime::executor::gpr::RSP];
+        let from_user = m.control.cpl == 3;
         match m.step(&mut t) {
             Ok(Step::Exception(Event::Interrupt(vector))) => {
                 context.irq_count += 1;
@@ -404,6 +406,10 @@ fn trace(
                 context.exception = Some((event, pc, steps + 1, m.control.cr2))
             }
             Ok(step) => {
+                // IRETQ arriving at CPL 3 and faulting fetches are not user retirements.
+                if from_user && context.first_user.is_none() {
+                    context.first_user = Some((steps + 1, pc, m.rip));
+                }
                 if step == Step::Returned
                     && context.breakpoint.is_some()
                     && context.breakpoint_return.is_none()
@@ -576,6 +582,40 @@ fn trace(
             } else if steps == probe + 1 {
                 assert_eq!(m.rip, 0xffff_ffff_81df_9e6f);
                 assert_eq!(m.frame.gpr[0] as u8, 0xff);
+            }
+        }
+        #[cfg(test)]
+        if m.interpret_only && m.profile == super::mmu::Profile::Current {
+            let (jump, hash) = if bare_reference {
+                (1_968_244_145, 0x1050_2010_15dc_6991)
+            } else {
+                (1_975_661_726, 0xeac6_5dae_cb01_72fb)
+            };
+            if steps == jump {
+                assert_eq!((m.rip, path), (0xffff_ffff_8199_5326, hash));
+                assert_eq!(m.fetch::<6>(m.rip), Ok([0x2e, 0xe9, 0x14, 0x95, 0x7f, 0]));
+            } else if steps == jump + 1 {
+                assert_eq!(m.rip, 0xffff_ffff_8218_e840);
+            }
+        }
+        #[cfg(test)]
+        if m.interpret_only && !bare_reference && m.profile == super::mmu::Profile::Current {
+            match steps {
+                3_188_359_915 => {
+                    assert_eq!(
+                        (m.rip, path),
+                        (0xffff_ffff_8100_1892, 0xfca2_0f7c_ffaf_7c38)
+                    );
+                    // Linux replaced the seven NOPs in the original ELF.
+                    assert_eq!(m.fetch::<4>(m.rip), Ok([15, 0, 0x2d, 0xa7]));
+                    assert_eq!(m.control.cpl, 0);
+                    assert!(context.first_user.is_none());
+                }
+                3_188_359_916 => {
+                    assert_eq!(m.rip, 0xffff_ffff_8100_1899);
+                    assert_ne!(m.frame.rflags & 0x40, 0);
+                }
+                _ => {}
             }
         }
         #[cfg(test)]
@@ -908,6 +948,14 @@ fn run(
         },
     };
     let interrupts = r.context.irq_summary();
+    let user = r
+        .context
+        .first_user
+        .map_or_else(String::new, |(n, pc, next)| {
+            format!(
+                "Primera instrucción completada en CPL 3 · RIP {pc:#x} → {next:#x} · paso {n}\n"
+            )
+        });
     let fpu = r.fpu.summary();
     let fences = r.first_fence.map_or_else(String::new, |(pc, kind)| {
         format!("Barreras {} · primera {kind:?} en {pc:#x}\n", r.fences)
@@ -937,7 +985,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}{interrupts}{fpu}{breakpoint}{fences}{media}\n\
+         {jump}{interrupts}{fpu}{breakpoint}{fences}{user}{media}\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -1079,6 +1127,13 @@ mod tests {
             );
             assert_eq!(r.context.resumed, Some(1_179_603_260));
             if profile == Profile::Current {
+                if limit >= 1_968_244_146 {
+                    assert!(r.steps >= 1_968_244_146, "{r:?}");
+                    assert!(r.serial.contains("i8042: No controller found"));
+                    assert!(r
+                        .serial
+                        .contains("Key type fscrypt-provisioning registered"));
+                }
                 if limit >= 1_524_499_165 {
                     assert!(r.steps >= 1_524_499_165, "{r:?}");
                     assert!(r.serial.contains("i8042: Probing ports directly."));
@@ -1141,7 +1196,21 @@ mod tests {
             assert!(r.serial.contains("Poking KASLR using i8254"));
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
-        assert_ne!(r.reason, Error::GuestPanic, "{r:?}");
+        if profile == Profile::Current && limit >= 2_002_978_912 {
+            // No disk and no initrd: only this specific VFS failure is expected.
+            assert_eq!(r.reason, Error::GuestPanic, "{r:?}");
+            assert_eq!(
+                (r.steps, r.pc, r.path),
+                (2_002_978_912, 0xffff_ffff_81cf_96ef, 0x4691_1bb2_0dc5_55e9)
+            );
+            assert!(r.serial.trim_end().ends_with(
+                "Kernel panic - not syncing: VFS: Unable to mount root fs on unknown-block(0,0)"
+            ));
+            assert!(!r.serial.contains("Run /init as init process"));
+            assert!(r.context.first_user.is_none());
+        } else {
+            assert_ne!(r.reason, Error::GuestPanic, "{r:?}");
+        }
         assert_eq!(r.dropped, 0);
         assert!(!r.serial.contains("WRMSR to 0xc0000083"));
         if limit >= 1_028_945_432 {
@@ -1229,6 +1298,28 @@ mod tests {
             assert!(!r.context.halt_summary().contains("Salto"));
         }
     }
+    #[test]
+    fn first_user_instruction_requires_successful_retirement_at_cpl_three() {
+        for (cpl, code, expected) in [
+            (3, &[0x90, 0x90][..], Some((1, 0x2000, 0x2001))),
+            (0, &[0x90, 0x90], None),
+            (3, &[0x0f, 0x0b], None),
+        ] {
+            let mut m = Machine::new(2 << 20);
+            for (addr, pte) in [(0, 0x1007u64), (0x1000, 0x6007), (0x6000, 0x87)] {
+                m.ram.write(addr, &pte.to_le_bytes()).unwrap();
+            }
+            m.rip = 0x2000;
+            m.ram.write(m.rip, code).unwrap();
+            m.control.cpl = cpl;
+            let r = trace(m, 2, |_, _, _, _| Ok(true));
+            assert_eq!(r.context.first_user, expected);
+            if code[0] == 0x90 {
+                assert_eq!(r.steps, 2);
+            }
+        }
+    }
+
     #[test]
     fn transfer_history_is_bounded_and_newest_first() {
         let mut context = StopContext::default();

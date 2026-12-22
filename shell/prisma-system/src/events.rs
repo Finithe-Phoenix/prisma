@@ -331,6 +331,29 @@ impl Machine {
         }
     }
 
+    pub(super) fn verify_segment(&mut self, selector: u16, write: bool) -> Result<()> {
+        // Invalid selectors clear ZF. Actual memory faults must still be restartable.
+        let valid = match self.segment_address(selector) {
+            Err(Error::Descriptor | Error::Limit) => false,
+            Err(e) => return Err(e),
+            Ok(addr) => {
+                let raw = u64::from_le_bytes(self.load(addr, 0)?);
+                let access = (raw >> 40) as u8;
+                let dpl = (access >> 5) & 3;
+                let visible = self.control.cpl.max((selector & 3) as u8) <= dpl;
+                // VERR/VERW inspect type and privilege without loading the
+                // segment, testing P or setting the descriptor's accessed bit.
+                let data = access & 0x18 == 0x10;
+                let readable_code = access & 0x1a == 0x1a;
+                let conforming = access & 4 != 0;
+                (data && visible && (!write || access & 2 != 0))
+                    || (!write && readable_code && (visible || conforming))
+            }
+        };
+        self.frame.rflags = (self.frame.rflags & !(1 << 6)) | (u64::from(valid) << 6);
+        Ok(())
+    }
+
     fn check_umip(&self) -> Result<()> {
         // The current CR4 mask excludes UMIP. Check it before any memory
         // access so extending that mask cannot silently expose these registers.

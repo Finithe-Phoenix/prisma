@@ -220,11 +220,23 @@ mod tests {
         let r = super::super::trace(m, limit, |_, _, _, _| Ok(true));
         println!("INIT IR {r:?}");
         assert_eq!(r.dropped, 0);
+        assert_ne!(r.reason, Error::GuestPanic, "{r:?}");
         assert!(r.steps >= limit.min(super::super::LIMIT));
         assert!(r.serial.contains("KASLR disabled"));
         if limit >= 1_030_000_000 {
             assert!(r.serial.contains("Linux version 7.2.11+parrot7.1-amd64"));
             assert!(r.serial.contains("RAMDISK:"));
+        }
+        if limit >= 3_188_359_916 {
+            assert!(r.steps >= 3_188_359_916, "{r:?}");
+            assert!(r.serial.contains("Run /init as init process"));
+        }
+        if limit >= 1_975_661_727 {
+            assert!(r.steps >= 1_975_661_727, "{r:?}");
+            assert!(r.serial.contains("i8042: No controller found"));
+            assert!(r
+                .serial
+                .contains("Key type fscrypt-provisioning registered"));
         }
         if limit >= 1_532_096_303 {
             assert!(r.steps >= 1_532_096_303, "{r:?}");

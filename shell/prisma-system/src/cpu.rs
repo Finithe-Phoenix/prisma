@@ -174,10 +174,14 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             return Ok(());
         }
         [0x48, 0xcb, ..] if long => return m.far_return(),
-        [15, 1, 0..=0xbf, ..] | [0x40..=0x4f, 15, 1, 0..=0xbf, ..] if long => {
+        [15, 0 | 1, 0..=0xbf, ..] | [0x40..=0x4f, 15, 0 | 1, 0..=0xbf, ..] if long => {
             let (op, addr, len) =
                 system_memory64(code, pc, &m.frame.gpr).map_err(|_| Error::Unsupported)?;
             match op {
+                SystemMemory::Verr | SystemMemory::Verw => {
+                    let selector = u16::from_le_bytes(m.load(addr, m.control.cpl)?);
+                    m.verify_segment(selector, op == SystemMemory::Verw)?;
+                }
                 SystemMemory::Invlpg => {
                     m.privileged()?;
                     if super::events::canonical(addr).is_ok() {
@@ -234,8 +238,8 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.load_table(address, *kind == 0x1d)?;
             7
         }
-        [15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xdf), ..]
-        | [0x40..=0x4f, 15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xdf), ..]
+        [15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xef), ..]
+        | [0x40..=0x4f, 15, 0, mr @ (0xc0..=0xc7 | 0xd0..=0xef), ..]
             if long =>
         {
             let rex = if code[0] == 15 { 0 } else { code[0] };
@@ -243,7 +247,8 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             match (mr >> 3) & 7 {
                 0 => m.frame.gpr[reg] = u64::from(m.ldt_selector()?),
                 2 => m.load_ldt(m.frame.gpr[reg] as u16)?,
-                _ => m.load_task(m.frame.gpr[reg] as u16)?,
+                3 => m.load_task(m.frame.gpr[reg] as u16)?,
+                op => m.verify_segment(m.frame.gpr[reg] as u16, op == 5)?,
             }
             3 + u64::from(rex != 0)
         }
@@ -360,7 +365,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
                     Err(_) => return Err(Error::Unsupported),
                 }
             }
-            [15, 1, 0..=0xbf, ..] if long => {
+            [15, 0 | 1, 0..=0xbf, ..] if long => {
                 match system_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
                     Ok(_) => return Ok(bytes),
                     Err(DecodeError::Truncated) if n < bytes.len() => continue,

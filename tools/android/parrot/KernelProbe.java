@@ -196,9 +196,12 @@ final class KernelProbe {
             action.setEnabled(true);
             action.setText("Cerrar");
             if (!extended && report.contains("Límite de instrucciones")) {
-                note.setText("La prueba extensa reinicia el kernel con un límite mayor. Puede tardar varios minutos.");
+                boolean hasInit = busybox(host).isFile();
+                note.setText(hasInit
+                    ? "Para probar el arranque con BusyBox amd64, elige «Probar con initramfs». La prueba extensa arranca sin disco ni sistema de archivos raíz."
+                    : "La prueba extensa arranca sin disco ni sistema de archivos raíz. El kernel se detendrá al intentar montarlo.");
                 longer.setVisibility(View.VISIBLE);
-                if (busybox(host).isFile()) initButton.setVisibility(View.VISIBLE);
+                if (hasInit) initButton.setVisibility(View.VISIBLE);
             } else note.setVisibility(View.GONE);
         });
     }

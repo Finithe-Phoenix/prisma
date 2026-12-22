@@ -223,9 +223,11 @@ pub enum SystemMemory {
     Lgdt,
     Lidt,
     Invlpg,
+    Verr,
+    Verw,
 }
 
-/// Decode a single optional REX and a 0F 01 memory operand, without reading it.
+/// Decode an optional REX and a 0F 00 or 0F 01 memory operand, without reading it.
 pub fn system_memory64(
     bytes: &[u8],
     pc: u64,
@@ -236,17 +238,20 @@ pub fn system_memory64(
     if start != usize::from(matches!(bytes.first(), Some(0x40..=0x4f))) {
         return Err(DecodeError::UnsupportedOpcode(1));
     }
-    if bytes.get(start..start + 2).ok_or(DecodeError::Truncated)? != [15, 1] {
-        return Err(DecodeError::UnsupportedOpcode(1));
+    let opbytes = bytes.get(start..start + 2).ok_or(DecodeError::Truncated)?;
+    if !matches!(opbytes, [15, 0 | 1]) {
+        return Err(DecodeError::UnsupportedOpcode(opbytes[1]));
     }
     let (mr, offset) = parse_modrm(bytes, start + 2)?;
-    let op = match mr.reg {
-        0 => SystemMemory::Sgdt,
-        1 => SystemMemory::Sidt,
-        2 => SystemMemory::Lgdt,
-        3 => SystemMemory::Lidt,
-        7 => SystemMemory::Invlpg,
-        _ => return Err(DecodeError::UnsupportedOpcode(1)),
+    let op = match (opbytes[1], mr.reg) {
+        (0, 4) => SystemMemory::Verr,
+        (0, 5) => SystemMemory::Verw,
+        (1, 0) => SystemMemory::Sgdt,
+        (1, 1) => SystemMemory::Sidt,
+        (1, 2) => SystemMemory::Lgdt,
+        (1, 3) => SystemMemory::Lidt,
+        (1, 7) => SystemMemory::Invlpg,
+        _ => return Err(DecodeError::UnsupportedOpcode(opbytes[1])),
     };
     let (addr, len) = system_address64(bytes, pc, registers, &p, mr, offset)?;
     Ok((op, addr, len))
@@ -861,13 +866,16 @@ mod tests {
 
     #[test]
     fn system_memory_uses_64_bit_addressing_and_only_consumes_its_operand() {
-        use super::SystemMemory::{Invlpg, Lgdt, Lidt, Sgdt, Sidt};
+        use super::SystemMemory::{Invlpg, Lgdt, Lidt, Sgdt, Sidt, Verr, Verw};
         let mut regs = [0; 16];
         regs[7] = 0x1234;
         regs[12] = 5;
         regs[13] = 0x3000;
         for (bytes, op, expected) in [
-            (&[15, 1, 0x44, 0x24, 6][..], Sgdt, 6),
+            (&[15, 0, 0x2d, 0xa7, 0, 0, 0][..], Verw, 0x20ae),
+            (&[0x43, 15, 0, 0x64, 0xa5, 0xfc], Verr, 0x3010),
+            (&[15, 0, 0x27], Verr, 0x1234),
+            (&[15, 1, 0x44, 0x24, 6], Sgdt, 6),
             (&[0x43, 15, 1, 0x4c, 0xa5, 0xfc], Sidt, 0x3010),
             (&[15, 1, 0x0d, 0xf9, 0xff, 0xff, 0xff], Sidt, 0x2000),
             (&[15, 1, 0x1f], Lidt, 0x1234),
@@ -892,7 +900,12 @@ mod tests {
             );
         }
         for bytes in [
-            &[15, 1, 0xdf][..],
+            &[15, 0, 0xe0][..],
+            &[15, 0, 0xe8],
+            &[15, 0, 0x30],
+            &[15, 0, 0x1f],
+            &[0xf0, 15, 0, 0x28],
+            &[15, 1, 0xdf],
             &[15, 1, 0xc0],
             &[15, 1, 0xc8],
             &[0xf0, 15, 1, 0x08],
