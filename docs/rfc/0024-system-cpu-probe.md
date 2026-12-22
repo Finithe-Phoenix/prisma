@@ -676,3 +676,19 @@ RSP. Otras pruebas cubren el cruce de página del dato y de la instrucción,
 el reintento, los alias de byte alto, REX y direcciones con índice
 escalado. El recorrido extenso comprueba la huella anterior al DIV y
 la dirección de retorno al flujo normal en 0xffffffff83b1edd8.
+
+### Acarreo en las operaciones escalares · 0.41
+
+[ADC](https://www.felixcloutier.com/x86/adc) consume CF como acarreo
+y [SBB](https://www.felixcloutier.com/x86/sbb) lo consume como préstamo.
+La vCPU usa el valor x86 de entrada en el IR. Conserva el ancho del
+operando para calcular CF, OF, SF, ZF, AF y PF. El cálculo de la dirección
+relativa a RIP incluye el tamaño de la instrucción completa. Una operación
+de lectura y escritura debe comprobar el permiso de escritura incluso
+cuando el resultado coincida con el valor original. Si falla se conserva
+el estado anterior para reintentar.
+
+En el host x86-64, la comparación de 144 casos con LOCK incluye 64 de
+ADC y SBB. La garantía de exclusión en Prisma sigue limitada al modelo
+actual de una sola vCPU. La secuencia de Parrot compara R8D con EAX,
+actualiza una palabra de 32 bits en la pila y vuelve a leerla.
