@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · PAUSE y registro del RTC · 22 de diciembre de 2026
+
+La [prueba de 0.62](HANDOFF/CPU-SM-X910.md) llegó a registrar el RTC
+tras pasar PAUSE y la inicialización de las tablas TCP y UDP. Retomar
+la detección del controlador DMA en 0xffffffff83ae5ef9, puerto 0x87.
+
 ## F3-SYS-002 · Sondeo PCI en la SM-X910 · 22 de diciembre de 2026
 
 En la [prueba de 0.61](HANDOFF/CPU-SM-X910.md), Linux terminó el sondeo

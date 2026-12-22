@@ -4,6 +4,56 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Linux registra el RTC tras PAUSE · APK 0.62-lab
+
+En **Kernel amd64** y **Prueba extensa**, Linux anunció PF_INET, las
+tablas TCP y UDP, PF_UNIX y PF_XDP. El último mensaje de COM1 fue
+`platform rtc_cmos: registered fallback platform RTC device`. La
+inicialización de protocolos aún no da conectividad. El perfil sigue
+sin adaptador de red, disco, initramfs ni terminal interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos | 1 474 644 459 |
+| Huella de RIP y registros generales | `62e5e94af822c616` |
+| JIT ARM64 | 643 011 450 instrucciones y 641 598 274 aciertos |
+| Reutilizaciones de IR | 1 338 298 284 |
+| IRQ0 | 886, primer retorno verificado en 1 179 603 260 |
+| INT3 y retorno a 0xffffffff83ae39da | Pasos 1 183 143 228 y 1 183 143 682 |
+| Barreras | 1 325, primera LFENCE en 0xffffffff81001d51 |
+| Última instrucción completada | 0xffffffff83ae5ef4 |
+| RIP pendiente | 0xffffffff83ae5ef9 · E4 87 · IN AL, 0x87 |
+| SHA-256 del APK instalado | `32f0cec64b00f305aa06dcef7ecd42c7353dc7ab0f4a601532020ef628a6961e` |
+| SHA-256 del informe | `328f8700d8ea5cbb083711101307ace872b67452bb553fe5568dea1d724b4fc4` |
+
+La [CPU en Rust](../rfc/0024-system-cpu-probe.md) reconoce F3 90 antes
+de REP. Se comprobó que en 0xffffffff814d2a44 la imagen en ejecución
+contiene F3 90 C3 CC. Se superó la parada anterior en 44 890 062 pasos.
+
+El siguiente acceso es la lectura de
+[DMA_PAGE_0](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/dma.h).
+En el [sondeo del i8237](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/i8237.c)
+Linux reconoce la ausencia de ese controlador mediante el valor 0xFF.
+El ELF contiene IN AL, 0x87 seguido de INC AL y JNE. Mantener la
+comprobación de privilegios y el rechazo de puertos ajenos al perfil.
+
+### Validación de 0.62
+
+Coincidieron tres pruebas extensas de la tableta y se cotejaron tres
+pruebas cortas y tres controles de CPU. El intérprete de WSL reprodujo
+pasos, huella, RIP, FPU, IRQ, INT3, barreras, puerto y los 11 300
+caracteres de COM1. Se verificaron las versiones anteriores de CPUID
+en WSL, el APK instalado, el kernel privado y el marcador de ARM64.
+
+Pasaron 235 pruebas de sistema en WSL y 225 en ARM64. Las tres pruebas
+de imagen se excluyen del binario auxiliar de Android. El APK lee la
+imagen privada con el perfil actual. Pasaron 150 pruebas del backend
+y dos de integración, 308 del decodificador y cinco de integración,
+formato, Clippy en ambos destinos, ASan con detección de fugas, 22
+pruebas locales de Android y 1 188 de CTest. Registros `sys001bd*`,
+`sys001iEntryBD` y `fluidSys001bd`. Capturas `sys001bd_ex-done.png`
+y `sys001bd_ex-tail.png`.
+
 ## Fin del sondeo PCI y llegada a PAUSE · APK 0.61-lab
 
 El kernel amd64 de Parrot 7.5 terminó el sondeo directo de PCI.
@@ -1709,6 +1759,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | BTS con DS | Actualización de memoria | REX e invalidación del código parcheado | `kernel_lock_to_ds_patch_keeps_the_rex_index_and_invalidates_cached_bytes` y 0.59 |
 | SHLD y SHRD | Intérprete de sistema, registros y MMU | Comparación con x86, límites de página, FS, GS y reintento | `differential_double_shifts_against_native_x86_64` y 0.60 |
 | Sondeo PCI directo | Puertos virtuales 0xCFB, 0xCF8 y 0xCFA | Privilegios, anchos y registro de dirección | `linux_pci_probe_preserves_the_address_and_the_legacy_probe_finds_no_bus` y 0.61 |
+| PAUSE | Despacho directo de la vCPU | Límite de página, RET, RCX, STI y sustitución por REP STOSB | `pause_retires_once_without_touching_string_operands_or_flags` y 0.62 |
 | VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 

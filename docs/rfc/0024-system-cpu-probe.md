@@ -1150,3 +1150,19 @@ se pueda guardar, modificar, leer y restaurar, incluso al ejecutar el
 sondeo de byte posterior. El bus permanece sin dispositivos. No se
 publica un identificador de proveedor ni una clase de puente que no
 tengan un dispositivo implementado.
+
+### PAUSE en el perfil de sistema de 64 bits · 0.62
+
+La forma [PAUSE](https://www.felixcloutier.com/x86/pause) de dos bytes
+F3 90 se reconoce antes del despacho de cadenas con REP. La vCPU indica
+una espera breve al procesador con `core::hint::spin_loop`. Avanza dos
+bytes, retira una instrucción y conserva RCX y las banderas aritméticas.
+Termina la inhibición temporal de interrupciones de STI. El temporizador
+virtual conserva su ritmo y la vCPU sigue ejecutable.
+
+Las pruebas incluyen RCX a cero y al máximo, operandos de cadena
+inválidos, el retorno por pila, un fallo de captura en la segunda página,
+una instrucción que acaba justo al final de la página y la sustitución
+del segundo byte por AA para ejecutar REP STOSB. El control de la imagen
+verifica la huella anterior a PAUSE y el avance hasta el RET instalado
+por el kernel en lugar del salto del ELF.

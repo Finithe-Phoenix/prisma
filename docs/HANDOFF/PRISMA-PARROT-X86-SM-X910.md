@@ -2,14 +2,15 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.61-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.62-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
 primera IRQ0 y el retorno IRETQ con RIP y RSP restaurados. Se completó
 la calibración. Linux ejecutó FNINIT, FXSAVE, INT3 y LFENCE, y llegó
 al montaje inicial de rootfs sobre nullfs. Linux ejecutó SHRD e inicializó
 devtmpfs. Tras el sondeo PCI del bus vacío llegó a `vgaarb: loaded`.
-Retomar PAUSE en 0xffffffff814d2a44. Sigue pendiente el puente PCI.
+Tras PAUSE se inicializaron las tablas TCP y UDP y se registró el RTC.
+Retomar la lectura del puerto 0x87. Sigue pendiente el puente PCI.
 La cobertura del perfil SSE/SSE2 es parcial.
 Conservar las verificaciones de código modificado en ejecución.
 Linux activó ttyS0, desactivó earlyser0 y siguió en modo PIC.
