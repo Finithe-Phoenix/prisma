@@ -1,8 +1,212 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-21 de diciembre de 2026 · Avance parcial de F3-SYS-001 ·
+22 de diciembre de 2026 · Avance parcial de F3-SYS-001 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
+
+## Primer CMPXCHG con LOCK del recorrido · APK 0.24-lab
+
+En la SM-X910, abrir **Kernel amd64** y después **Prueba extensa**.
+Se usa el vmlinuz original de Parrot 7.5 sin initrd ni disco. El kernel
+se descomprime y ejecuta código en la mitad alta con una vCPU y 96 MiB
+de RAM. El entorno ARM64 con PRoot es independiente. Siguen pendientes la
+consola interactiva, el cargador de la ISO y la sesión Live.
+
+| Medición | Resultado |
+| --- | --- |
+| Instrucciones completadas | 983 947 816 |
+| Huella de RIP y registros generales | `514147d6264d34b8` |
+| JIT en la SM-X910 | 427 380 751 instrucciones y 425 745 171 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 553 518 |
+| Última instrucción completada | 0xffffffff814b15ca |
+| Próxima instrucción | `f0 ff 43 58` en 0xffffffff814b15ce |
+| SHA-256 del APK instalado | `d9d8a470d16f21248bfd2256efebff67c557b932d097233480541661feb23273` |
+| SHA-256 del informe físico extenso | `4240063c534b396a7dcd5598064f62b85d43f93a4c39a7339532c27ef73644bc` |
+
+El desensamblado del ELF identifica `LOCK INC DWORD PTR [RBX+0x58]`.
+La siguiente tarea de F3-SYS-001 es incorporar las formas de memoria de
+INC y DEC con LOCK. Revisar `decode_group5` del decodificador Rust y
+`supported` e `interpret` del intérprete. Comprobar el permiso de escritura
+antes de leer, preservar CF y actualizar las demás banderas. Probar cruces
+de página, desbordamiento, índices y rechazo de LOCK con destino registro.
+Mantener el JIT de registros separado de la memoria invitada y el perfil
+de CPUID limitado a capacidades verificadas.
+
+En `85b9e9bc`, el intérprete de WSL reprodujo el contador, la huella y las
+dos direcciones de la tabla. La suite con ese ensayo pasó 91 pruebas en
+265,49 s. En la tableta pasaron 90 pruebas Rust por separado y el ensayo
+con la imagen se ejecutó desde el APK. En WSL pasaron las 297 pruebas
+unitarias del decodificador y las cinco de integración, Clippy para
+ambos destinos, formato, ASan, 22 pruebas de Android y 1188 de CTest.
+Los 18 informes extensos, los 18 breves y los 18 de CPU se cotejaron por
+SHA-256 en grupos de tres por versión y tipo de prueba.
+
+### Matriz parcial de ejecución de sistema
+
+La [CPU](../../shell/prisma-system/src/cpu.rs) separa instrucciones de
+sistema, interpretación del [IR](../../shell/prisma-system/src/scalar.rs)
+y JIT restringido a operaciones de registro. Las pruebas de
+[operandos](../../shell/prisma-system/src/scalar_tests.rs) y
+[paginación](../../shell/prisma-system/src/paging_tests.rs)
+comprueban excepciones con memoria aislada de la CPU invitada.
+
+| Familia | Decodificación y ruta de sistema | Estado o fallo comprobado | Evidencia |
+| --- | --- | --- | --- |
+| PUSHFQ y POPFQ | CPU en Rust y MMU | RFLAGS, CF, RSP, IF, IOPL y fallo de página sin escritura parcial | `stack_flags_fault_before_commit_across_pages` y 0.19 |
+| BT, BTS, BTR y BTC | Decodificador Rust, IR y StoreCarry | Índice enmascarado, tamaño de escritura, CF, fallo sin publicar CF | `bit_operations_honor_width_and_publish_old_bit` y 0.20 |
+| DIV e IDIV relativos a RIP | Operación escalar con lectura paginada | Cociente, resto, fallo de lectura antes del cálculo | `rip_divisor_is_loaded_before_any_arithmetic_side_effect` |
+| CR4 y tablas sobre RSP | CPU en Rust y MMU | Privilegios, PGE y lectura de CR4 en el rango alto | `paging_global_control_and_stack_tables_are_privileged` y 0.20 |
+| MOV mediante FS y GS | IR con LoadSegBase y memoria invitada | Byte alto, cambio de base tras SWAPGS y frontera entre páginas | `gs_rip_store_uses_live_base_after_swapgs` y 0.21 |
+| SUB con GS | IR con lectura paginada antes de modificar RAX y RFLAGS | JE tomado, JE no tomado y fallo sin escritura | `gs_relative_sub_drives_both_arms_and_preserves_flags_on_fault` y 0.22 |
+| MOV CR3 y ADD con RIP alto | CPU en Rust, JIT de registros y TLB | Cambio de bytes al alternar raíces y #PF(17) con NX | `upper_half_refetches_code_after_address_space_changes` en ARM64 |
+| LIDT [RDI] | ModR/M y carga mediante la MMU | Tras fallar la lectura del último byte, un #GP usa la IDT previa | `lidt_rdi_updates_exception_target_only_after_a_complete_read` |
+| CMPXCHG con memoria | IR AtomicCmpxchg con acceso exclusivo en una vCPU | Escritura en ambos resultados, fallos de permiso y ausencia | `compare_exchange_write_faults_even_when_the_comparison_fails` |
+| x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
+
+En un ejecutable de prueba independiente para aarch64-linux-android,
+los cinco casos de [exec_bittest](../../shell/prisma-runtime/tests/exec_bittest.rs)
+pasaron en la SM-X910. La prueba matricial compara 48 combinaciones de
+instrucción, ancho, índice y valor inicial, incluidas las dos copias de CF.
+Ejecuta directamente el traductor Rust para comprobar su salida ARM64.
+El APK de sistema mantiene esas operaciones en el intérprete de IR.
+
+### Verificación de las versiones 0.19 a 0.24
+
+Repetir el procedimiento de 0.18 con la misma imagen privada. Cada
+ejecución extensa empieza en la entrada de 64 bits de Linux y vuelve
+a descomprimir. Las pruebas en WSL fijan las huellas anteriores para
+detectar cambios de ruta. Cada versión recibió tres ejecuciones breves,
+tres extensas y tres controles de CPU. Comparar dentro de la misma versión.
+Los hashes de informe corresponden a la captura de texto de la interfaz,
+incluidos los saltos de línea de PowerShell.
+
+- Se conserva la misma muestra de 64 253 108 bytes en el paso 983 902 208
+  y la primera instrucción de la entrada en el paso 983 936 038. Las
+  versiones 0.19 a 0.23 se pueden reproducir en `83b5cbc6`, `35f95b02`,
+  `656b7d02`, `1e586cea` y `8f99c692`.
+- Los registros de la máquina de Danny quedan bajo
+  `~/prisma-logs/F3-WN-019-20261221/`. Las letras m, n, o, p, q y r
+  identifican esas seis versiones en orden. Para la comparación extensa,
+  consultar `sys001iEntryM.log` hasta `sys001iEntryR.log` y sus archivos
+  `.exit`. El código 0 exige controles de progreso, aunque admite una
+  próxima instrucción sin implementar. Revisar también el informe HOST IR.
+- Fallos preservados con código 101. En `sys001ntest` se invocaba el
+  antiguo acceso directo de BT en lugar del paso completo. En
+  `sys001otest` se corrigió una variable al separar los prefijos. En
+  `sys001oBtest` dos pruebas escribían sobre una tabla de páginas propia
+  de la imagen sintética. En `sys001qclippy` se corrigió la conversión de
+  un desplazamiento con signo. Las repeticiones usan nombres distintos.
+- Capturas y texto en `%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+  Las imágenes, binarios de prueba y registros están fuera de Git.
+
+## Carga de la IDT del kernel · APK 0.23-lab
+
+La ejecución superó LIDT [RDI]. El siguiente punto fue
+`LOCK CMPXCHG QWORD PTR [RBX],RDX` en 0xffffffff821861ec.
+El desensamblado del ELF muestra `f0 48 0f b1 13` seguido de
+JNE. El informe de la interfaz solo incluye los primeros cuatro bytes.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos y huella RIP más registros generales | 983 947 559 y `8fa432a8783f7753` |
+| JIT en la SM-X910 | 427 380 693 instrucciones y 425 745 171 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 553 453 |
+| Última instrucción | 0xffffffff821861ea |
+| SHA-256 del APK instalado | `a075c6f40691d1395fabec2385bf95069d1410f57bbfaaba2fb869de0b6dfe82` |
+| SHA-256 del informe físico extenso | `1a66583552782b70706b1721eca1f57d7c97b0c862e114051aca02d46944eb52` |
+
+En la SM-X910 pasaron 87 pruebas del módulo de sistema además de la
+ejecución del kernel en el APK. La carga de la IDT no demuestra aún la
+entrega de interrupciones externas al kernel de Parrot.
+
+## Operaciones sobre memoria de la CPU invitada · APK 0.22-lab
+
+La SM-X910 superó SUB mediante GS y llegó a LIDT [RDI] en
+0xffffffff81337bf4. Aún no se había ejecutado esa variante de LIDT.
+La lectura completa del descriptor de diez bytes debe preceder a la
+sustitución de la tabla activa.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos y huella RIP más registros generales | 983 943 791 y `80b10340bc8b4a86` |
+| JIT en la SM-X910 | 427 379 009 instrucciones y 425 743 837 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 550 795 |
+| Última instrucción | 0xffffffff81337bf0 |
+| SHA-256 del APK instalado | `8871172039aeaa74caaa835b452ba526c300532a147254786fce78487815297b` |
+| SHA-256 del informe físico extenso | `1ce80e8a635a3514a22ddec66001316c2694fcdcf1bdb4027d31971d7b51e2a5` |
+
+Se ejecutaron además 85 pruebas de prisma-system compiladas para
+aarch64-linux-android en la tableta. La prueba de la imagen fijada
+se hizo por separado desde el APK. El control de cambio de CR3 en
+la mitad alta obligó a ejecutar el JIT. La misma dirección con dos
+instrucciones distintas produjo la secuencia esperada y NX impidió
+una ejecución posterior. Siguen pendientes los bloques enlazados.
+
+## Accesos mediante GS · APK 0.21-lab
+
+El kernel ejecutó la escritura a través de GS en la mitad alta.
+Avanzó hasta `SUB RAX,GS:[RIP+0x451565]` en 0xffffffff83adfa9b.
+Este acceso forma parte de una comparación seguida de JE. Para el
+diagnóstico se conservan ambos resultados del salto en pruebas sintéticas.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos y huella RIP más registros generales | 983 940 389 y `af3285f6593d6ef0` |
+| JIT en la SM-X910 | 427 378 075 instrucciones y 425 742 907 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 547 538 |
+| Última instrucción | MOV RAX,[RSP+0x10] en 0xffffffff83adfa96 |
+| SHA-256 del APK instalado | `14a51b2488162f84178e3ba3fc6e2b81a37499aee6a13aee6ade8ce920289082` |
+| SHA-256 del informe físico extenso | `a1c288b0139fb840fe4b1b04d07daf0056f1baef30780870db30053317dfc7ca` |
+
+## Paginación del kernel principal · APK 0.20-lab
+
+La ejecución de la SM-X910 pasó el BT de 0x3accbc8 y alcanzó código
+en la mitad alta del espacio virtual. El último MOV leyó CR4 en
+0xffffffff83adf727. Los bytes `65 48 89 05 a6 ad 46 00` siguientes
+corresponden a una escritura de RAX relativa a RIP con base GS.
+El desensamblado corresponde al ELF de la imagen verificada. El cálculo
+lineal requiere sumar la base GS del invitado en el instante del acceso.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos y huella RIP más registros generales | 983 939 500 y `89604cedf04191e4` |
+| JIT en la SM-X910 | 427 377 893 instrucciones y 425 742 780 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 546 802 |
+| Próximo RIP | 0xffffffff83adf72a |
+| SHA-256 del APK instalado | `9a075e753e8e6932250d2adc9e13650822c34bb9297e4eb0507a305a809bf953` |
+| SHA-256 del informe físico extenso | `f70b3cc7475f1a9a94c5bcb6666a9ffcd509c05937d6a7980f02974e8e986ce7` |
+
+El ensayo de WSL con el intérprete de Prisma reprodujo el mismo
+contador, huella y RIP con 80 pruebas en 258,83 s. Coincidieron las cinco
+muestras y la entrada al ELF documentadas en 0.18. El control independiente
+con libzstd solo cubre la descompresión. El intérprete y el APK comparten
+implementaciones de CPU y MMU, por lo que sus coincidencias por sí solas
+no descartan un error común.
+
+## Comprobación de CPU del kernel · APK 0.19-lab
+
+El mismo kernel alcanzó `BT EDX, 12` en 0x3accbc8 después de leer CR4.
+El flujo ya atraviesa PUSHFQ y POPFQ. El perfil de CPUID.1 conserva
+EDX=0x60. La máscara 0x07008161 de la rutina de Linux exige más capacidades.
+El llamador continúa aunque la rutina devuelva un error. Llegar hasta CR4
+no acredita la compatibilidad de todas las extensiones.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos y huella RIP más registros generales | 983 936 192 y `674af2f9221c3cb1` |
+| JIT en la SM-X910 | 427 376 520 instrucciones y 425 741 549 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 544 439 |
+| Última instrucción | XOR EAX,EAX en 0x3accbc6 |
+| SHA-256 del APK instalado | `8ddc5ad30b4822ab9cbe3f68e09304896de8c99a01ca4d89ec6c6c56a6099e68` |
+| SHA-256 de los tres informes físicos extensos | `f7bc98e3d726b8574d880c03e41ef4ae16338ece793ad0164d96cd790feea256` |
+
+El intérprete de WSL coincidió en las cinco muestras, la entrada al ELF,
+el contador final, la próxima instrucción y la huella de registros. La
+suite release de sistema con la prueba extensa tardó 243,87 s frente a
+342,88 s en el registro anterior, con 75 y 71 pruebas respectivamente.
+Son dos observaciones locales, sin control térmico ni medición de cuadros.
+Se conserva la prueba breve previa a cada ciclo extenso y se mantiene
+intacto el archivo de control del perfil ARM64.
 
 ## Entrada en el kernel principal · APK 0.18-lab
 
@@ -60,13 +264,11 @@ El límite anterior de REP bloqueaba la copia del primer segmento. El
 | LEAVE | Carga mediante MMU antes de actualizar RBP y RSP | Fallo sobre el segundo tramo de la lectura |
 | PUSHFQ | Pendiente | Reproducible tras entrar en el kernel, antes de la comprobación de CPUID |
 
-Reanudar en `shell/prisma-system/src/cpu.rs` con PUSHFQ de 64 bits.
-Probar ida y vuelta con POPFQ, bits reservados, RF y VM en la imagen
-apilada, y escritura fallida sin cambiar RSP ni RIP. El desensamblado de
+El bloqueo de PUSHFQ de esta versión quedó cubierto en 0.19.
+El desensamblado de
 la imagen muestra una máscara 0x07008161 sobre CPUID.1:EDX en 0x12de4e9.
 El perfil actual solo publica 0x60 en ese campo. Verificar la semántica
-de cada capacidad antes de exponerla en el perfil de sistema. No se ha
-observado aún el resultado de esa rutina en el arranque de la tableta.
+de cada capacidad antes de exponerla en el perfil de sistema.
 
 ### Reproducir la comprobación de 0.18
 

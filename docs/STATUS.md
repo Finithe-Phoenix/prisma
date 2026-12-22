@@ -1,21 +1,23 @@
 # Prisma — Estado del proyecto (verificado en fuente)
 
-## Corte de sistema completo del 21 de diciembre de 2026
+## Corte de sistema completo del 22 de diciembre de 2026
 
 [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
 
 Parrot ARM64 comparte el kernel Android. El ensayo de la ISO amd64 en QEMU
-llegó a Live. El arranque del kernel amd64 mediante Prisma Core sigue
-pendiente. Firefox ESR en Linux falló incluso con contenido local y la
+llegó a Live. Prisma Core ya ejecuta las primeras rutinas del kernel
+amd64. Falta llegar a una consola. Firefox ESR en Linux falló incluso con contenido local y la
 navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.18 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.24 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 038.
-Falta implementar PUSHFQ en la ruta de sistema. Todavía no hay consola
+El kernel avanzó hasta LOCK INC en 0xffffffff814b15ce después de
+983 947 816 instrucciones. Se verificaron cambios de CR3, accesos por GS,
+la carga de la IDT y CMPXCHG con una vCPU. Todavía no hay consola
 interactiva ni arranque desde el cargador de la ISO.
 
 ## Inventario anterior

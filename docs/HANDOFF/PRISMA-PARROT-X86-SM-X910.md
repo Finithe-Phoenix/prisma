@@ -2,10 +2,11 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.18-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.24-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada en PUSHFQ en 0x12de460. No se ha alcanzado una terminal.
+parada tras 983 947 816 instrucciones en LOCK INC, 0xffffffff814b15ce.
+No se ha alcanzado una terminal.
 Mantener la imagen verificada en el almacenamiento privado de la aplicación.
 
 Reanudar en F3-SYS-001. El escritorio ARM64 con PRoot conserva

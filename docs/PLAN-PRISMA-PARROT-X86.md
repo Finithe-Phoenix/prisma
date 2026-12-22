@@ -2,10 +2,11 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.18](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.24](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
-El recorrido se detuvo en PUSHFQ. Faltan la consola, el initramfs y el disco.
+El kernel ejecutó código en la mitad alta, cargó su IDT y alcanzó una
+operación LOCK INC pendiente. Faltan la consola, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -104,6 +105,8 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
 - [x] En el [programa de prueba](HANDOFF/CPU-SM-X910.md), verificar
   CR0, CR3, CR4, el salto de 32 a 64 bits, CPUID, entrega de #PF, INVLPG y
   reintento desde CPL 3 en la SM-X910. Probar fallos anidados en el host.
+- [x] [Verificar casos de sistema](HANDOFF/CPU-SM-X910.md) de la pila de
+  banderas, operaciones de bits, FS y GS, LIDT y CMPXCHG en una vCPU.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.
@@ -122,8 +125,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   fallos de página, cruce de páginas y vaciado de TLB con CR3 e INVLPG.
 - [x] Verificar en la tableta la reutilización de una traducción y su
   reemplazo cuando cambian los bytes por un alias de memoria.
-- [ ] Extender la MMU al mapa del kernel. Verificar cambios de espacio
-  y la invalidación de bloques enlazados.
+- [x] Probar el mapa alto del kernel y la sustitución de código individual
+  al alternar dos raíces CR3 en ARM64. Comprobar el rechazo tras activar NX.
+- [ ] Extender la validación de la MMU al resto del mapa del kernel y a
+  la invalidación de bloques enlazados.
 
 - [x] En el ensayo de CPU de 0.16, entrar por el protocolo de 64 bits con
   una vCPU y mapa E820. Comprobar un mensaje temprano por COM1 y la

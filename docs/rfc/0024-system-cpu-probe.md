@@ -4,7 +4,7 @@ title: Diagnóstico del modo de sistema x86-64 en Android ARM64
 status: proposed
 authors: [Codex]
 created: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-22
 supersedes: []
 superseded_by: null
 ---
@@ -303,3 +303,97 @@ La primera copia de un segmento PT_LOAD usa 4 200 148 palabras de
 descomprimir. El nuevo máximo de 8 388 608 elementos limita cada REP
 a 64 MiB o menos. Se valida cada acceso. Un fallo deja RCX, RSI y RDI
 en el elemento pendiente y no adelanta RIP.
+
+### Pila, paginación e instrucciones de bits en 0.19 y 0.20
+
+La CPU de sistema usa la MMU con el nivel de privilegio actual para
+[PUSHF y PUSHFQ](https://www.felixcloutier.com/x86/pushf:pushfd:pushfq)
+y [POPF y POPFQ](https://www.felixcloutier.com/x86/popf:popfd:popfq).
+La copia apilada excluye RF y VM. Al restaurar se preservan VIF y VIP.
+Solo el anillo 0 puede cambiar IOPL y la escritura de IF se decide con
+el IOPL anterior. El cambio de RSP y de las banderas espera a que termine
+la lectura o escritura completa, incluido el posible cruce de página.
+
+En un acierto de la caché de IR se vuelven a comprobar el permiso de
+ejecución y los bytes. Una instrucción contenida en una página requiere una
+sola traducción para la comparación. Si cruza el límite se deja de leer al
+encontrar la primera diferencia. Esto evita una falta de página espuria
+cuando el invitado sustituye la instrucción por otra más corta.
+
+La familia [BT con inmediato](https://www.felixcloutier.com/x86/bt)
+usa el ancho seleccionado por el prefijo. Los bits altos del inmediato
+se ignoran. El cálculo relativo a RIP incluye el inmediato final.
+El intérprete ejecuta las operaciones Compare y StoreCarry del IR y
+publica CF tras validar la escritura de memoria. La forma con índice
+en registro admite destino registro. Las variantes con LOCK siguen
+fuera del subconjunto y requieren semántica atómica antes de aceptarlas.
+
+El ensayo incorpora DIV e IDIV de 32 y 64 bits con divisor relativo a
+RIP y LGDT y LIDT sobre RSP sin desplazamiento. La escritura de CR4
+admite PGE. Se conserva la invalidación completa de la TLB al cambiar
+CR3 o CR4, incluidas las entradas globales. No se amplía CPUID.
+
+### Bases de segmento en 0.21
+
+La CPU acepta MOV con un operando de memoria con prefijo FS o GS.
+El decodificador produce LoadSegBase, que el intérprete evalúa en cada
+acceso leyendo la base de la vCPU. La entrada en caché contiene la
+operación, nunca el valor de la base. Tras sumar el desplazamiento
+y la base como enteros de 64 bits, la MMU verifica la dirección lineal
+y los permisos. No se pasan direcciones del invitado al JIT de registros.
+
+Las pruebas cubren el cambio de base con WRMSR y SWAPGS, el segundo
+acceso con el mismo IR, la diferencia entre AH y SPL, un desplazamiento
+que envuelve el espacio de 64 bits y una escritura que cruza a una página
+de supervisor. Otros usos del prefijo de segmento siguen sin habilitarse.
+
+### Aritmética relativa a segmento en 0.22
+
+La lista de instrucciones con FS o GS incluye formas de memoria de ADD,
+OR, AND, SUB, XOR, CMP, TEST, MOVZX y MOVSX. Se exige LoadSegBase en
+el IR. La prueba de SUB con origen relativo a RIP comprueba ambos destinos
+de JE y un fallo de lectura sin modificar las banderas ni el destino.
+
+La prueba `upper_half_refetches_code_after_address_space_changes`
+alterna dos raíces de paginación mediante MOV CR3. Ambas resuelven
+0xffff800000002000, una con ADD ECX,1 y otra con ADD ECX,2.
+La secuencia esperada es 1, 2, 4, 5. En ARM64 se exige una
+reutilización de código y dos reemplazos. Al retirar el permiso de
+ejecución, la misma dirección debe provocar #PF(17) antes de modificar
+ECX. Se prueba una traducción individual sin enlaces entre bloques.
+
+### Descriptores en modo largo en 0.23
+
+El decodificador Rust expone `system_memory64` para LGDT, LIDT e
+INVLPG con direccionamiento de 64 bits. Reutiliza ModR/M, SIB, prefijo
+REX opcional y desplazamientos con signo. La CPU lee bytes de instrucción
+hasta completar el operando. El cálculo de la dirección no accede a la
+memoria apuntada. Tras validar el privilegio, las cargas de tabla leen
+los diez bytes con la MMU antes de modificar el registro de tabla.
+INVLPG conserva la invalidación conservadora sin leer la página indicada.
+
+Una prueba instala una IDT mediante LIDT [RDI], intenta reemplazarla con
+un descriptor truncado por un fallo de página y entrega #GP por la puerta
+de la primera tabla. Otra prueba sitúa el último byte de la instrucción
+junto a una página ausente y comprueba el fallo solo si falta el SIB.
+La ruta de 32 bits conserva su descriptor de seis bytes y su dirección
+absoluta de 32 bits. No se habilitan prefijos de tamaño de dirección
+ni cambios de privilegio adicionales en esta familia.
+
+### Comparación e intercambio con una vCPU en 0.24
+
+La ruta de sistema usa el IR AtomicCmpxchg para operandos de memoria
+de 8, 16, 32 y 64 bits. El decodificador incluye los prefijos y la
+longitud completa en la dirección relativa a RIP. La MMU verifica el
+acceso como escritura, incluidas ambas páginas si las hay, antes de leer
+el valor de comparación. [CMPXCHG](https://www.felixcloutier.com/x86/cmpxchg)
+requiere una escritura también si la comparación falla. En ese caso se
+reescribe el valor leído y se actualiza el acumulador. Los cambios de
+registros, banderas y RIP solo se publican tras completar la escritura.
+
+Esta operación es indivisible dentro del modelo de una vCPU. La máquina
+posee la RAM de forma exclusiva durante el paso completo. Ningún otro
+hilo, dispositivo ni callback accede a esos bytes durante la operación.
+Antes de añadir SMP, DMA concurrente o memoria compartida hace falta
+un modelo de sincronización común para todos los lectores y escritores.
+La prueba no valida el orden de memoria de varias CPU ni habilita CX8.
