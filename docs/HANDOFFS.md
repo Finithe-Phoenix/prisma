@@ -2,9 +2,13 @@
 
 ## F3-SYS-002 · SM-X910 · 22 de diciembre de 2026
 
+La [prueba extensa 0.54](HANDOFF/CPU-SM-X910.md) leyó el reloj CMOS.
+Linux anunció `jiffies` y se detuvo en REP STOSW. Cubrir el orden 66 F3
+de los prefijos sin perder la capacidad de reanudar tras un fallo de página.
+
 La [prueba extensa 0.53](HANDOFF/CPU-SM-X910.md) superó la consulta
 de las máscaras del 8259A. Linux anunció 32 IRQ y escribió al puerto
-0x70. Seguir con el reloj CMOS. Verificar por separado cuándo recibe
+0x70. Verificar por separado cuándo recibe
 el kernel la primera IRQ0. La prueba del manejador propio ya pasa.
 
 La [prueba extensa 0.52](HANDOFF/CPU-SM-X910.md) superó las lecturas

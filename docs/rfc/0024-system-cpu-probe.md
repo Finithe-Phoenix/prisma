@@ -917,3 +917,20 @@ Esta prueba aislada no acredita que Linux ya haya habilitado IRQ0.
 
 Referencias de programación, [Intel 8259A](https://www.scs.stanford.edu/26sp-cs212/pintos/specs/8259A.pdf#page=17)
 y [retardos de E/S de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/io_delay.c).
+
+### Reloj de calendario del laboratorio · 0.54
+
+El selector 0x70 conserva el bit de inhibición de NMI y usa los otros
+siete bits para direccionar los registros de 0x71. No se inyectan NMI.
+El calendario arranca el 22 de diciembre de 2026 a las 00:00 UTC en cada
+máquina para reproducir exactamente el diagnóstico. Usa los mismos ciclos
+virtuales de 100 MHz que el i8254. Una instalación persistente necesitará
+una fuente de hora real y almacenamiento de ajustes independiente.
+
+El perfil es BCD de 24 horas con día de la semana, siglo y calendario
+gregoriano. Simula la ventana de actualización durante los últimos 244 µs
+de cada segundo. Leer C reconoce las banderas de actualización, alarma a
+medianoche y periodicidad a 1 024 Hz. D indica alimentación válida.
+La RAM CMOS general es privada de la sesión. Se rechazan cambios de
+modo y ajuste de fecha o alarma. IRQ8 sigue deshabilitada.
+Referencia de registros, [DS12885 y DS12C887A](https://www.analog.com/media/en/technical-documentation/data-sheets/DS12885-DS12C887A.pdf#page=13).

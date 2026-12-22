@@ -4,6 +4,39 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Parrot lee el reloj CMOS · APK 0.54-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.
+El kernel de Parrot 7.5 ejecutó OUT 0x70 e IN 0x71 y anunció
+`clocksource: jiffies`. Avanzó otros 235 516 pasos. El calendario de
+laboratorio se inicia el 22 de diciembre de 2026 a medianoche UTC y
+avanza con la vCPU. No sincroniza la hora con Android. Siguen pendientes
+la verificación de IRQ0 en Linux, initramfs, disco, terminal y escritorio.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 177 978 559 |
+| Huella de RIP y registros generales | `f43d1c75057ce737` |
+| JIT en la SM-X910 | 512 068 655 instrucciones y 511 885 080 aciertos |
+| Reutilizaciones de IR | 1 066 362 668 |
+| Última instrucción completada | 0xffffffff81ce36f5 |
+| Instrucción pendiente | REP STOSW en 0xffffffff81ce36fb |
+| SHA-256 del APK instalado | `bb0b1897869480c9128e80b9bd4555254cc6b41bf4d21f6957ca9bad5d351435` |
+| SHA-256 del informe extenso | `67e6bcb195ff4a0818008cd570129060d1030875d4d9d16e897ac22b0a13fca7` |
+
+El ELF confirma la secuencia 66 F3 AB. El motor admite F3 66 AB.
+Conservar el avance por elemento y la comprobación de permisos de ambas
+páginas en escrituras que cruzan el límite de una página.
+
+Pasaron 188 pruebas de sistema en WSL, 183 en la tableta, 305 del
+decodificador, cinco de integración, 22 de Android locales y 1 188 de
+CTest. Formato, Clippy en host y ARM64 y ASan de Rust pasaron.
+La imagen privada se probó desde la aplicación. Se compararon tres
+informes por grupo del control de CPU, recorrido corto y recorrido
+extenso. Coincidieron con WSL los pasos, huella, ELF, parada y COM1
+del recorrido extenso. Ver `sys001av*`, `fluidSys001av`, `sys001iEntryAV`
+y las capturas `sys001av_ex-done.png` y `sys001av_ex-tail.png`.
+
 ## Parrot consulta los controladores de interrupciones · APK 0.53-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**.

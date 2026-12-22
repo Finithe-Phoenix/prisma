@@ -2,13 +2,13 @@
 
 ## Última prueba · F3-SYS-002
 
-El APK 0.53-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.54-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 177 743 043 pasos en OUT 0x70,AL, 0xffffffff812efd8b.
+parada tras 1 177 978 559 pasos en REP STOSW, 0xffffffff81ce36fb.
 Linux anunció SLUB, el aislamiento de tablas, ftrace y RCU. Pasó la
 consulta del i8254 por los puertos 0x43 y 0x40. Linux leyó las máscaras
-del 8259A y anunció 32 IRQ. Seguir con el reloj CMOS en 0x70 y 0x71.
+del 8259A y anunció 32 IRQ. Leyó el reloj CMOS y anunció jiffies.
 El kernel anunció 24 478 páginas y política DMA32.
 Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
