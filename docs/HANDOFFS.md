@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Regreso a BusyBox · 22 de diciembre de 2026
+
+La [prueba de 0.71](HANDOFF/CPU-SM-X910.md) registró la primera
+llamada de BusyBox al kernel de Parrot y el retorno a 0x40d320.
+Retomar BND JMP en 0x401284. La consola todavía no acepta órdenes.
+
 ## F3-SYS-002 · BusyBox en modo usuario · 22 de diciembre de 2026
 
 La [prueba de 0.68](HANDOFF/CPU-SM-X910.md) completó la primera

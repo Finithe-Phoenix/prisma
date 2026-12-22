@@ -4,6 +4,84 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Primer SYSCALL de BusyBox y retorno a modo usuario · APK 0.71-lab
+
+El kernel amd64 de Parrot y el BusyBox estático del initramfs de
+diagnóstico se ejecutaron dentro de la misma máquina de Prisma.
+Desde **Kernel amd64**, elegir **Probar con initramfs** en la SM-X910.
+
+| Paso | Evento | RIP de origen | RIP siguiente |
+| --- | --- | --- | --- |
+| 3 188 375 533 | Primera instrucción en CPL 3 | `0x40b300` | `0x40b304` |
+| 3 188 437 845 | SYSCALL | `0x40d31e` | `0xffffffff81000080` |
+| 3 188 438 132 | SYSRETQ | `0xffffffff810001c8` | `0x40d320` |
+
+La dirección de retorno es la siguiente instrucción de BusyBox.
+No se interpretó el valor de retorno de la llamada. El último mensaje
+por COM1 sigue siendo `Run /init as init process`. Faltan la salida
+del script, el PID comprobado desde el invitado y la interacción por
+terminal. El medio oficial completo sigue pendiente.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 514 194 | `cfdc0b4a6b567337` | 6 027 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 845 453 | 1 551 463 949 | 2 800 959 731 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+La parada con el archivo de diagnóstico fue en 0x401284, tras ENDBR64.
+El ELF contiene `f2 ff 25 6d 2c 21 00`, un BND JMP que lee el destino
+de 0x613ef8. Validar el acceso al puntero tras un cambio de página o de
+permisos. El control sin disco ni ramdisk conserva el error esperado
+al montar la raíz.
+
+### Validación de 0.71
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `4f7dae5bcc7ff3d717a6426f5decf0f862c539f6955d700eee7f0138bb8ea042` |
+| Informe con initramfs | `1e51d20f802b5f7339d1f6a1845f2cec0b3678a6ca55f3e59d6a758a75177e8c` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 270 pruebas de sistema en WSL y 258 en ARM64. Las cinco de
+imagen quedan fuera del auxiliar ARM64. Las dos rutas actuales se
+ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 310 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bm*`, `sys001iEntryBM`,
+`fluidSys001bm`. Capturas `sys001bm_init-tail.png` y `sys001bm_ex-tail.png`.
+
+### Diagnósticos intermedios de 0.69 y 0.70
+
+Los dos APK ejecutaron el primer SYSCALL desde 0x40d31e al manejador
+0xffffffff81000080 en el paso 3 188 437 845. La CPU se detuvo diez
+pasos después en 0xffffffff810000ad. Los dos informes de la SM-X910
+tienen SHA-256 `4c87b71fb8ee02ab959395c56f0a109f9b415638d0b50c623372776c43b75756`.
+Registros locales `sys001bk_init-full.txt` y `sys001bl_init-full.txt`.
+
+En la primera prueba aislada del ELF faltaban entradas de identidad
+en el vector auxiliar. Al incluirlas se pudo recorrer la inicialización
+SSE2 y verificar en 0x40d31e la instrucción de llamada de arch_prctl.
+Ese ensayo utiliza una pila sintética y se detiene antes de la llamada.
+El arranque con Linux se comprueba por separado.
+
+La prueba independiente ARM64 de 0.69 detectó un fallo de traducción de
+MOVLHPS con 253 casos aprobados y uno fallido. Se canceló el recorrido
+largo de WSL de ese candidato. Se conservan `sys001iEntryBK.cancel`
+y el primer fallo de la prueba que reprodujo el problema de traducción
+en WSL, `sys001blRed.log`. Tras reutilizar el operando de origen pasaron
+el caso de regresión y las 254 pruebas físicas en 0.70. Los casos de
+PUSH con FS y GS reprodujeron la parada antes del arreglo de 0.71 en
+`sys001bmRed.log`. La versión 0.71 integra ambas correcciones.
+
 ## BusyBox amd64 entra en modo usuario · APK 0.68-lab
 
 La SM-X910 ejecutó el kernel de Parrot 7.5 y el initramfs de diagnóstico

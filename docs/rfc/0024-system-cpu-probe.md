@@ -1339,3 +1339,63 @@ número de pasos, el RIP y la huella. Los perfiles anteriores y las
 ejecuciones más cortas siguen rechazando todos los pánicos. La prueba
 con initramfs rechaza explícitamente cualquier pánico. La interfaz
 explica la diferencia antes de elegir entre los dos arranques.
+### Salto indirecto de BusyBox y llamadas al sistema · 0.70 y 0.71
+
+La tabla de saltos del ELF de prueba incluye MOVSXD, ADD y
+`3e ff e0` en 0x4a2fd1. El
+[prefijo NOTRACK](https://sourceware.org/pipermail/binutils/2017-May/098152.html)
+comparte el byte de DS. El perfil actual carece de CET. Para los saltos
+y llamadas indirectos cercanos con ese prefijo, el motor reutiliza las
+operaciones JumpReg y CallReg de la IR. La caché conserva los bytes
+originales y su longitud. La dirección de retorno incluye el prefijo.
+Cada ejecución vuelve a leer el destino y a comprobar los permisos.
+La lista de formas con LOCK sigue separada.
+
+Los eventos de SYSCALL y SYSRETQ se registran tras ejecutar la
+instrucción correspondiente y comprobar el cambio de privilegio. Se
+guarda solo el primer paso con sus dos direcciones por sentido. Quedan
+fuera los argumentos y resultados. No se presupone que los dos eventos
+pertenezcan a la misma tarea ni que la llamada haya tenido éxito.
+
+### Operaciones SSE2 en el arranque del ejecutable estático · 0.70 y 0.71
+
+El decodificador distingue F3 0F 7E de 66 0F 7E. El primero transfiere
+los 64 bits bajos al XMM y pone la mitad alta a cero. Para 0F 16
+la CPU intercala los 64 bits bajos del destino con los del origen mediante
+VecUnpack. En memoria se leen exactamente ocho bytes. Se prueban MOVD,
+MOVQ, MOVLHPS, MOVHPS, PUNPCKLDQ, PAND y POR. Solo las operaciones
+entre registros sin acceso a RAM entran en el JIT. La MMU verifica
+las lecturas y escrituras de 4 y 8 bytes, incluidos los cruces de página.
+
+El ensayo `verified_lab_image_busybox_entry` es independiente del
+arranque. Carga el ELF estático con hash fijo en páginas de prueba y usa
+una pila inicial sintética. Se detiene antes del primer SYSCALL. Con
+las entradas auxiliares de identidad y seguridad, se observó la
+instrucción en 0x40d31e con RAX 158 y RDI 0x3001. Se verificaron los
+inmediatos del ELF. En el primer ensayo se habían omitido las identidades
+y se observó otra llamada en 0x466a39. Este ensayo sirve para encontrar
+instrucciones ausentes. La validación del proceso exige arrancar Linux.
+
+El primer ensayo de ARM64 de 0.69 rechazó MOVLHPS porque la conversión
+intermedia requería cuatro pares de registros. Se conserva la prueba
+que lo reprodujo en el traductor de WSL, incluidos los bytes 0F 16 C1.
+La operación VecUnpack ya toma los 64 bits bajos del origen. Eliminar
+la conversión deja tres pares para el origen, el destino y el resultado.
+Se verifica tanto la emisión del bloque ARM64 en WSL como la ejecución
+con el JIT y con la referencia en la tableta.
+
+### Entrada en la llamada al sistema · 0.71
+
+En 0xffffffff810000ad el kernel ejecuta `65 ff 35 60 df f1 02`.
+PUSH r/m64 con prefijo FS o GS aplica la base del segmento únicamente
+al operando de lectura. La CPU toma el dato antes de modificar RSP y
+pone la escritura de ocho bytes en la pila en espera hasta verificar
+todos los accesos. Reutiliza el cálculo de direcciones del decodificador,
+incluido el desplazamiento relativo al final de la instrucción.
+
+Se comprueba que la entrada en caché observa cambios de base, que se
+lee el valor anterior de RSP al usarlo como base de la dirección y que
+la denegación de lectura del operando tiene prioridad sobre la de
+escritura de la pila. La variante de 16 bits y las combinaciones con
+LOCK siguen excluidas. La prueba extensa verifica los bytes al entrar
+y el valor de RSP y RIP tras la instrucción.
