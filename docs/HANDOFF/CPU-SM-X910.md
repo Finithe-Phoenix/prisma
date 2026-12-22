@@ -4,6 +4,56 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## BusyBox ejecuta el salto indirecto de la PLT · APK 0.72-lab
+
+La tableta volvió a ejecutar el kernel amd64 de Parrot y el BusyBox
+estático del initramfs de diagnóstico. El salto de 0x401284 obtuvo
+su destino en 0x613ef8. La ejecución llegó a 0x45437e, 77 782 pasos
+después del límite observado en 0.71. La instrucción pendiente es
+`66 0f 74 e0` (PCMPEQB xmm4, xmm0). Le sigue PMOVMSKB en 0x454382.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 591 976 | `fab099b1c68c2e82` | 6 027 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 873 013 | 1 551 489 784 | 2 801 026 922 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+La consola llega a `Run /init as init process`. Sigue sin verificarse
+la salida del script, su PID ni una terminal interactiva. El pánico
+VFS se admite únicamente en el control sin ramdisk.
+
+Una prueba aislada ejecutó el resolvedor de BusyBox en 0x42f610, puso
+su resultado en 0x613ef8 y llamó a 0x401280 con 18 tamaños de copia.
+El umbral de 16 KiB en 0x61d868 pertenece solo a la prueba previa
+a la inicialización de libc. La copia de 32 KiB ejecutó MOVNTDQ y
+SFENCE. El arranque con Linux conserva los valores del invitado.
+
+### Validación de 0.72
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `ceb74d78e3eb1f7cd23733f24e87187a7dbb9038b7787f25dc73c983e85f4f13` |
+| Informe con initramfs | `4ba2ab24051de6404f0adaafd55c3f06cceddf6a84c510c52efdaefa5306fd0f` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 274 pruebas de sistema en WSL y 261 en ARM64. El grupo ARM64
+excluyó seis pruebas de imagen. Las de entrada ELF y copias de BusyBox
+pasaron por separado en la tableta con el binario verificado. Las dos
+rutas de arranque se ejecutaron en el APK. Pasaron 150 pruebas del backend y dos de
+integración, 311 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bn*`, `sys001iEntryBN`,
+`fluidSys001bn`. Capturas `sys001bn_init-tail.png` y `sys001bn_ex-tail.png`.
+
 ## Primer SYSCALL de BusyBox y retorno a modo usuario · APK 0.71-lab
 
 El kernel amd64 de Parrot y el BusyBox estático del initramfs de

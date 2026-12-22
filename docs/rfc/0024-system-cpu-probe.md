@@ -1399,3 +1399,29 @@ la denegación de lectura del operando tiene prioridad sobre la de
 escritura de la pila. La variante de 16 bits y las combinaciones con
 LOCK siguen excluidas. La prueba extensa verifica los bytes al entrar
 y el valor de RSP y RIP tras la instrucción.
+### Saltos indirectos con F2 y copias de BusyBox · 0.72
+
+El perfil de CPU de Prisma no ofrece MPX. La entrada de la PLT en
+0x401284 usa el prefijo BND antes de FF /4. Se acepta F2 para FF /2
+y FF /4 con REX opcional. El desplazamiento se calcula a partir de
+0x40128b. El acceso de lectura a 0x613ef8 se comprueba en cada visita.
+Cambiar el puntero o retirar permisos debe tener efecto incluso cuando
+coinciden la dirección y los bytes de la instrucción en la caché.
+
+El ensayo de copia ejecuta el resolvedor de la reubicación IRELATIVE del
+ELF identificado por SHA-256 y coloca su resultado en la tabla de la
+prueba. La pila es sintética. La prueba se detiene antes del SYSCALL de
+inicio y no completa la inicialización de libc. En esa memoria aislada,
+el umbral de copia en 0x61d868 sigue en cero. Se fija en 16 KiB para
+probar tanto la ruta ordinaria como la de escrituras no temporales.
+Este ajuste se compila únicamente en las pruebas. El invitado que
+arranca Linux utiliza sus propios datos.
+
+Se validan 18 tamaños de 0 a 32 768 bytes, con origen y destino
+desalineados. Se comprueban el valor de retorno, los bytes copiados,
+el origen y los márgenes del destino. La ruta larga encontró MOVNTDQ
+en 0x40250d y llega a SFENCE. El motor usa StoreVec con alineación de
+16 bytes y permisos del invitado. La política de caché del anfitrión
+no se modifica. Una forma con dos registros se rechaza. La prueba de
+permisos cambia de CPL tras una primera escritura y exige el fallo
+de página sin alterar la memoria.

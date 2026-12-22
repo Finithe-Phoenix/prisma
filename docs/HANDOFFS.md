@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Saltos y copias de BusyBox · 22 de diciembre de 2026
+
+La [prueba de 0.72](HANDOFF/CPU-SM-X910.md) superó la entrada de la
+PLT y llegó a PCMPEQB en 0x45437e. Retomar la búsqueda del fin de
+cadena de BusyBox. Sigue pendiente la salida de /init por COM1.
+
 ## F3-SYS-002 · Regreso a BusyBox · 22 de diciembre de 2026
 
 La [prueba de 0.71](HANDOFF/CPU-SM-X910.md) registró la primera
