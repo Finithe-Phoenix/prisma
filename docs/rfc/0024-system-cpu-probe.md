@@ -988,3 +988,63 @@ se comprueba cuando cambia su longitud. Una línea completa de pánico
 de Linux detiene el diagnóstico con error y conserva COM1 para análisis.
 
 Referencia de la secuencia de [POP](https://www.felixcloutier.com/x86/pop).
+
+### Inicialización de x87 y cambio de contexto · 0.58
+
+La máquina de diagnóstico de modo largo implementa el subconjunto x87
+de arranque en Rust. CPUID.01H:EDX incluye FPU y FXSR en este perfil.
+No se anuncian SSE, SSE2, AVX ni XSAVE. La aritmética x87 general sigue
+pendiente. Las instrucciones no implementadas detienen el diagnóstico.
+La CPU del sistema usa su propio estado por vCPU, independiente del
+traductor de usuario. No usa la FPU del anfitrión para ejecutar al invitado.
+
+| Operaciones | Efecto y comprobación |
+| --- | --- |
+| FNINIT, FNCLEX, FWAIT | Inicialización, limpieza y comprobación de errores pendientes |
+| FLD1, FLDZ | Pila de ocho registros de 80 bits, TOP y desbordamiento con y sin máscara |
+| FLDCW, FNSTCW, FNSTSW | Palabras de control y estado en memoria o AX según la codificación |
+| CLTS, CR0, CR4 | Privilegios, TS, EM, MP, NE, OSFXSR y OSXMMEXCPT |
+| FXSAVE y FXRSTOR | Formatos de punteros de 32 y 64 bits, ModR/M, SIB, FS, GS y RIP |
+
+Se conservan las etiquetas completas en la máquina. La imagen de memoria
+contiene etiquetas abreviadas en orden físico y datos en orden lógico.
+Al restaurar se reconstruyen las etiquetas con la clasificación de cada
+valor de 80 bits. FNINIT deja los registros vacíos y conserva sus bits,
+MXCSR y XMM. Con CR4.OSFXSR se incluyen los 16 XMM y MXCSR con máscara
+0xffbf. Con OSFXSR desactivado se omiten los valores SIMD al guardar
+y se conservan los vigentes al restaurar. Se reservan al software los
+últimos 48 bytes de la zona de 512. La MMU valida el intervalo completo
+antes de escribir. El estado se restaura tras validar MXCSR y las páginas.
+
+Desalineación a 16 bytes y MXCSR inválido provocan #GP. El perfil
+entrega #NM por TS o EM y aplica la condición MP con TS en FWAIT.
+Las excepciones pendientes sin máscara se entregan como #MF con NE.
+La señalización histórica por IRQ13 queda pendiente y detiene la prueba.
+Los registros de diagnóstico recogen el primer FNINIT, el primer guardado
+completado con destino y máscara y el número de restauraciones completas.
+Un intento fallido no incrementa los contadores.
+
+Referencias de [FNINIT](https://www.felixcloutier.com/x86/finit:fninit),
+[FWAIT](https://www.felixcloutier.com/x86/wait:fwait),
+[FXSAVE](https://www.felixcloutier.com/x86/fxsave) y
+[FXRSTOR](https://www.felixcloutier.com/x86/fxrstor).
+
+### Interrupción de software INT3 · 0.58
+
+La instrucción [INT3](https://www.felixcloutier.com/x86/intn:into:int3:int1)
+de un byte se entrega mediante el vector 3 de la IDT del invitado,
+incluso con IF a cero. Se comprueba el nivel de privilegio de la puerta
+y su presencia antes de alterar la pila. El RIP guardado corresponde al
+byte siguiente a CC. No se fuerza RF ni se inserta un código de error en
+la pila de #BP. Una puerta de interrupción borra IF y una de trampa lo
+conserva. Las pruebas incluyen cambio de pila al entrar desde CPL 3,
+IRETQ, #GP y #NP con el índice de IDT y el RIP original al fallar.
+
+En el ELF de Parrot se observa la llamada en 0xffffffff83ae3b65.
+El destino 0xffffffff83ae39d0 contiene CC y cuatro NOP. La instrucción
+de 0xffffffff83ae39da escribe 0x1234 y la comparación en
+0xffffffff83ae3b6a comprueba ese resultado. Si falla, Linux ejecuta UD2
+en 0xffffffff83ae3b74. El diagnóstico registra la primera entrega de #BP y
+el primer IRETQ posterior. Para atribuir el retorno a esa trampa hay que
+comprobar el destino porque puede llegar otra interrupción intermedia.
+La máquina no escribe la constante de prueba ni modifica el flujo de Linux.

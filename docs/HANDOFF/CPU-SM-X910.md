@@ -1,8 +1,76 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-22 de diciembre de 2026 · Avance parcial de F3-SYS-002 ·
+22 de diciembre de 2026 · Avance parcial de F3-SYS-001 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
+
+## Parrot inicializa la FPU y ejecuta INT3 · APK 0.58-lab
+
+En **Kernel amd64** y **Prueba extensa**, el kernel 7.2.11 de Parrot
+7.5 registró `x86/fpu: x87 FPU will use FXSAVE`. La máquina de Prisma
+ejecutó FNINIT en 0xffffffff812f1d0f y FXSAVE en 0xffffffff83ae49ee.
+El destino fue 0xffffffff83c4ade0 y la máscara MXCSR fue 0xffbf.
+La prueba de Linux completó INT3 y volvió al código que escribe 0x1234.
+La ejecución posterior superó la rama a UD2 de la comprobación.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos | 1 223 262 548 |
+| Huella de RIP y registros generales | `ee723391b760df3c` |
+| JIT ARM64 | 526 709 237 instrucciones y 526 515 499 aciertos |
+| Reutilizaciones de IR | 1 107 479 356 |
+| Entregas del temporizador | 132, primer IRETQ verificado en 1 179 603 260 |
+| INT3 en el paso 1 183 143 222 | 0xffffffff83ae39d0 → 0xffffffff81001240 |
+| IRETQ en el paso 1 183 143 676 | 0xffffffff83ae39da |
+| Última instrucción completada | 0xffffffff81001d4c |
+| RIP sin implementar | 0xffffffff81001d51 · 0F AE E8 · LFENCE |
+| SHA-256 del APK instalado | `e19b12be7d339554a34e460fd95b314bfb77cb302123dabc9c461964de29d379` |
+| SHA-256 del informe | `ff9d38f54dec97fbce14a3529856464a39de98d32a7aff192c35761e7886e5be` |
+
+La [implementación de x87 e INT3](../rfc/0024-system-cpu-probe.md)
+se probó con el perfil nuevo y la referencia anterior de CPUID en WSL.
+FXRSTOR se ejecutó con secuencias aisladas. En esta traza del kernel
+solo se observó el guardado. La aritmética x87 general, el cambio real
+de contexto de Linux y la terminal siguen pendientes. No se cargaron
+initramfs ni disco.
+
+### Continuación tras el cambio de código de Linux
+
+El ELF verificado contiene NOP en 0xffffffff81001d51. En la misma
+dirección virtual, la vCPU obtuvo 0F AE E8 2E. Conservar la comprobación
+de permisos y de bytes en cada reutilización. El decodificador Rust ya
+emite Op::Fence y el backend dispone de DMB. Revisar la ruta de sistema,
+el perfil de CPU y la serialización de ejecución de
+[LFENCE](https://www.felixcloutier.com/x86/lfence).
+[MFENCE](https://www.felixcloutier.com/x86/mfence) también requiere SSE2
+y [SFENCE](https://www.felixcloutier.com/x86/sfence) requiere SSE.
+Documentar la cobertura real de cada familia y verificar las barreras
+en el intérprete y en la tableta.
+
+### Validación de 0.58
+
+Los tres informes extensos de la tableta fueron idénticos. Coincidieron
+con el intérprete de WSL en pasos, huella, último RIP, parada, IRQ, FPU,
+INT3 y los 5 920 caracteres de COM1. Se verificaron tres pruebas cortas
+y tres controles de CPU. El kernel y el marcador de datos ARM64 conservaron
+sus huellas. La versión instalada se cotejó por SHA-256.
+
+Pasaron 210 pruebas de sistema en WSL, 308 del decodificador, cinco de
+integración y 203 en ARM64. Las dos pruebas de imagen se excluyen del
+binario auxiliar ARM64. Se prueba el perfil actual desde el APK con la
+imagen privada. Se verificaron formato, Clippy en ambos destinos, ASan
+con detección de fugas, 22 pruebas de Android locales y 1 188 de CTest.
+
+Conservar los primeros errores de compilación y pruebas. En
+`sys001iFpuStart` el recolector de datos movía el campo de la FPU antes
+de la última lectura. En `sys001aztest` faltaba una guarda de compilación
+en una aserción del perfil anterior. En `sys001azBtest` el control de
+banderas aún esperaba el CPUID antiguo. Las tres salidas 101 se
+conservaron. `sys001iFpuA` llegó a CC con la FPU funcionando y el perfil
+de CPU pasó en `sys001azCtest`. Con la entrega de INT3 incluida pasaron
+`sys001azDtest`, `sys001azDclippy`, `sys001iEntryAZ` y `fluidSys001az`.
+Capturas `sys001az_ex-done.png` y `sys001az_ex-tail.png` y registros
+`sys001az*` en los directorios locales de diagnóstico.
 
 ## Linux recibe IRQ0 y completa la calibración · APK 0.57-lab
 
@@ -1428,7 +1496,11 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | SAR, SHR, SHL, ROL y ROR en memoria | vCPU de sistema y MMU | Cuatro anchos, CL, inmediato, FS, GS y #PF | `differential_memory_shifts_against_native_x86_64` y 0.48 |
 | CMPXCHG por FS o GS | AtomicCmpxchg en la MMU | Base por CPU, JNE, RIP y #PF | `kernel_gs_compare_exchange_reloads_the_per_cpu_base_before_jne` y 0.49 |
 | BSWAP de 32 y 64 bits | Op::Bswap, intérprete y REV W/X | Banderas, 16 registros y extensión a cero | `bswap_all_registers_preserves_flags_and_zero_extends_dwords` y 0.50 |
-| FLD1, PXOR, VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_fpu_and_vector_examples_without_retiring` |
+| FLD1, FLDZ y FNINIT | Estado x87 de la vCPU | Comparación con la CPU x86 del host, CPL 3 y aislamiento | `compare_x87_stack_and_abridged_tags_with_native_fxsave64` y 0.58 |
+| FXSAVE y FXRSTOR | Decodificador de memoria, MMU y vCPU | Áreas de 512 bytes, cruce de páginas, etiquetas, XMM, MXCSR | `x87_context_roundtrip_keeps_logical_stack_physical_tags_xmm_and_software_bytes` |
+| FWAIT, FNCLEX, FLDCW, FNSTCW, FNSTSW y CLTS | Control x87 | #NM, #MF, enmascaramiento, CPL y reinicio | `x87_stack_overflow_masked_and_pending_unmasked_fault` y 0.58 |
+| INT3 | Vector 3 de IDT | Puerta de trampa e interrupción, #GP y #NP | `int3_user_gate_checks_dpl_and_presence_before_committing_rip` y 0.58 |
+| PXOR, VADDPS y VPADDD | Perfil de sistema limitado | Rechazo con registros conservados en CPL 0 y 3 | `system_profile_rejects_unadvertised_vector_examples_without_retiring` |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

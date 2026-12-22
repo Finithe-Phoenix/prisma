@@ -1,5 +1,12 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-001 · FPU e INT3 en la SM-X910 · 22 de diciembre de 2026
+
+La [prueba de 0.58](HANDOFF/CPU-SM-X910.md) superó el bucle de espera.
+El kernel eligió FXSAVE, entregó INT3 y volvió a la rutina que escribe
+0x1234. Seguir con LFENCE en 0xffffffff81001d51. Conservar los ensayos
+del perfil anterior, los de x87 y el control de interrupciones de 0.57.
+
 ## F3-SYS-002 · SM-X910 · 22 de diciembre de 2026
 
 La [prueba extensa 0.57](HANDOFF/CPU-SM-X910.md) verificó IRQ0 e IRETQ
