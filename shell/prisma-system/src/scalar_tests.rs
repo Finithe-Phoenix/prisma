@@ -361,6 +361,65 @@ fn widen_signed_accumulator_and_fill_dividend_without_flag_changes() {
 }
 
 #[test]
+fn rdssp_without_cet_keeps_all_bits_and_rejects_other_groups() {
+    let mut t = Translator::for_dispatch();
+    let mut m = raw(&[]);
+    let cr4 = m.control.paging.read(4);
+    assert_eq!(
+        m.control.paging.write(4, cr4 | (1 << 23)),
+        Err(Fault::Protection)
+    );
+    assert_eq!(m.control.paging.read(4), cr4);
+    m.frame.gpr[0] = 7;
+    crate::mmu::cpuid(&mut m.frame);
+    assert_eq!(m.frame.gpr[1] & (1 << 7), 0);
+    for rex in [None, Some(0x40), Some(0x41), Some(0x48), Some(0x49)] {
+        for mr in 0xc8..=0xcf {
+            let code = [0xf3, rex.unwrap_or(0xf3), 15, 0x1e, mr];
+            let bytes = &code[usize::from(rex.is_none())..];
+            m.rip = ENTRY;
+            m.ram.write(ENTRY, bytes).unwrap();
+            for (i, r) in m.frame.gpr.iter_mut().enumerate() {
+                *r = 0xabcd_ef01_1234_0001 + i as u64;
+            }
+            let before = m.frame.gpr;
+            m.frame.rflags = 0x10ad7;
+            m.frame.cf = 1;
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+            assert_eq!(m.frame.gpr, before);
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (ENTRY + bytes.len() as u64, 0xad7, 1)
+            );
+        }
+    }
+    for mr in [0x08, 0x48, 0x8f, 0xc7, 0xd0, 0xfc] {
+        let mut m = raw(&[0xf3, 0x48, 15, 0x1e, mr]);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!(m.rip, ENTRY);
+    }
+}
+
+#[test]
+fn rdssp_refetches_modrm_on_a_page_boundary() {
+    let mut m = raw(&[]);
+    m.rip = 0x2ffc;
+    m.ram.write(m.rip, &[0xf3, 0x48, 15, 0x1e, 0xc8]).unwrap();
+    m.ram.write(0xb018, &[0; 8]).unwrap();
+    m.control.paging.flush();
+    m.frame.gpr[0] = 0x1234;
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::PageFault(0)));
+    assert_eq!(
+        (m.rip, m.control.cr2, m.frame.gpr[0]),
+        (0x2ffc, 0x3000, 0x1234)
+    );
+    m.ram.write(0xb018, &0x3003u64.to_le_bytes()).unwrap();
+    m.control.paging.flush();
+    crate::scalar::repeat(&mut m).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[0]), (0x3001, 0x1234));
+}
+
+#[test]
 fn prefixed_scans_obey_legacy_cpuid_and_rex() {
     let mut m = raw(&[
         0xf3, 15, 0xbc, 0xc9, 0xf3, 0x4d, 15, 0xbd, 0xd3, 0xf3, 15, 0xbc, 0xd0,

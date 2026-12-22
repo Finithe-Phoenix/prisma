@@ -912,9 +912,16 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         let prefix = u64::from(second != 15);
         let pc = m.rip.wrapping_add(1 + prefix);
         let [op] = m.fetch::<1>(pc.wrapping_add(1))?;
-        if op == 0x1e && prefix == 0 && m.fetch::<1>(pc.wrapping_add(2))? == [0xfa] {
-            // ENDBR64 has no architectural effect with CET unavailable.
-            m.rip = m.rip.wrapping_add(4);
+        if op == 0x1e {
+            let [mr] = m.fetch::<1>(pc.wrapping_add(2))?;
+            // No CET in this vCPU. RDSSPD/Q leaves even the upper half of
+            // its destination untouched. Require /1 and register addressing.
+            let rdssp = matches!(mr, 0xc8..=0xcf);
+            let endbr = prefix == 0 && matches!(mr, 0xfa | 0xfb);
+            if !rdssp && !endbr {
+                return Err(Error::Unsupported);
+            }
+            m.rip = m.rip.wrapping_add(4 + prefix);
             m.control.after_ordinary();
             m.frame.rflags &= !(1 << 16);
             return Ok(());
