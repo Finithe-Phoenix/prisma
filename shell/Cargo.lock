@@ -512,6 +512,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisma-system"
+version = "0.0.1"
+dependencies = [
+ "jni",
+ "prisma-decoder",
+ "prisma-ir",
+ "prisma-runtime",
+ "prisma-translator",
+]
+
+[[package]]
 name = "prisma-translator"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "prisma-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Prisma system-mode CPU diagnostics for ARM64 Android"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prisma-translator = { path = "../prisma-translator" }
+prisma-runtime = { path = "../prisma-runtime" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[dev-dependencies]
+prisma-decoder = { path = "../prisma-decoder" }
+prisma-ir = { path = "../prisma-ir" }

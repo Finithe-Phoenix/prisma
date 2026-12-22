@@ -17,6 +17,7 @@ members = [
     "prisma-translator",
     "prisma-session",
     "prisma-android",
+    "prisma-system",
     "prisma-xtajit64",
     "prisma-vortek",
 ]

@@ -9,9 +9,21 @@ bt="$ANDROID_HOME/build-tools/34.0.0"
 work=$(mktemp -d "$out/linux.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 t="$out/term/data/data/com.termux/files/usr"
+shell=$(realpath "$src/../../../shell")
+ndk="$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/bin/aarch64-linux-android29-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$ndk/bin/llvm-ar"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+target="${CARGO_TARGET_DIR:-$shell/target}"
+cargo +stable build --locked --manifest-path "$shell/Cargo.toml" --target-dir "$target" \
+    --target aarch64-linux-android --release -p prisma-system
+"$ndk/bin/llvm-strip" --strip-debug -o "$work/libprisma_system.so" \
+    "$target/aarch64-linux-android/release/libprisma_system.so"
 cd "$work"
 mkdir -p classes lib/arm64-v8a
 mkdir assets
+mv libprisma_system.so lib/arm64-v8a/
 cp "$out/parrot.tar.gz" assets/parrot.bin
 cp "$src/desktop.sh" "$src/bridge.py" "$src/browser.py" assets/
 cp "$t/libexec/virglrenderer/virgl_test_server" lib/arm64-v8a/libpr_virgl.so

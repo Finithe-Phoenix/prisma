@@ -113,6 +113,9 @@ public final class LinuxActivity extends Activity {
         ui.label(head,"PRISMA",18,Studio.WHITE,true).setLetterSpacing(.16f);
         ui.space(head,14);
         ui.stretch(ui.label(head,"Linux",18,Studio.MUTED,false));
+        Button probe=ui.button(head,"CPU x86-64",false,()->{});
+        probe.setOnClickListener(v->CpuProbe.start(this,probe));
+        ui.space(head,12);
         state=ui.label(head,"Preparando",14,Studio.MINT,true);
         state.setBackground(ui.panel(0xff103231,16));
         state.setPadding(ui.dp(16),ui.dp(9),ui.dp(16),ui.dp(9));
