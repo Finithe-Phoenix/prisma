@@ -2,7 +2,7 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.73](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.74](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
 El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
@@ -19,7 +19,8 @@ ausentes. Linux descartó el i8042 y registró rtc0. Linux inició /init.
 Prisma registró la primera instrucción del intérprete BusyBox en CPL 3
 en 0x40b300. Con el kernel de Parrot se verificó el primer SYSCALL
 y SYSRETQ. Ya se pasó la PLT y la comparación de bytes de BusyBox.
-Retomar PSHUFD en 0x403653. Faltan la salida del
+El relleno llegó más allá de PSHUFD. Retomar MOVLPD en 0x43037a.
+Faltan la salida del
 proceso inicial, la terminal interactiva y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
@@ -228,6 +229,10 @@ Si se deshabilita el traductor en una prueba de control, el arranque debe fallar
   amd64 ejecuta la primera instrucción en modo usuario en la SM-X910.
 - [x] Verificar en el mismo arranque de la tableta la primera entrada
   de BusyBox en el kernel por SYSCALL y el retorno por SYSRETQ.
+- [x] Probar la recepción de COM1 en una CPU de diagnóstico con IRQ4,
+  salida de HLT, lectura del byte por IN y retorno con IRETQ.
+- [ ] Conectar la entrada de Android a la UART y comprobar la recepción
+  desde Linux sin inyectar respuestas ni recurrir a una terminal externa.
 - [ ] Verificar la salida de /init por COM1 y confirmar el PID desde el
   invitado. Mantener separada esta evidencia del anuncio de Linux.
 - [ ] Integrar hora real y persistencia del calendario en el perfil de instalación.

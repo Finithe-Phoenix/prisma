@@ -1450,3 +1450,35 @@ La prueba aislada del ELF ejecuta la rutina original con 23 longitudes
 y cuatro posiciones de terminación. Una coincide con el último byte
 mapeado y las demás permiten cruzar una página. Se valida el retorno
 a la pila de prueba y que el contenido de la cadena permanezca intacto.
+### Relleno de memoria, desplazamientos y recepción serie · 0.74
+
+El motor ejecuta PSHUFD, PSHUFLW y PSHUFHW con las 256 selecciones
+de origen. Se prueban registros extendidos, origen y destino iguales y
+lecturas a través de la MMU. Las formas de memoria verifican alineación
+y permisos antes de modificar el destino. La prueba aislada de BusyBox
+ejecuta la rutina de 0x403640 con 21 tamaños y tres valores, incluido
+un entero con bits altos no nulos. Se comprueban el puntero devuelto,
+el intervalo completo y ambos márgenes.
+
+El intérprete de Rust usa desplazamientos comprobados de 128 bits para
+PSLLDQ y PSRLDQ. El JIT distingue los casos de cero, menos de ocho
+bytes, de ocho a quince y de saturación a cero. PSLLD y PSRLD actúan
+sobre cada palabra de 32 bits. El oráculo de prueba recorre bits
+individuales en ambas direcciones para cada cuenta inmediata.
+PADDB y PSUBB usan aritmética modular por byte y se cotejan con SSE2.
+
+El receptor COM1 tiene una cola privada de un byte o de dieciséis en
+modo FIFO. Se modelan el nivel de disparo, el tiempo de espera de
+cuatro caracteres, el estado de desbordamiento y la prioridad de las
+causas de recepción. La base de tiempo es la misma del PIT. Véase la
+[hoja de datos de la UART](https://www.ti.com/lit/ds/symlink/tl16c550d.pdf)
+en las secciones sobre FCR e interrupciones del FIFO.
+
+Se eleva IRQ4 en el flanco activo con OUT2 habilitado. HLT avanza hasta
+el siguiente evento que pueda interrumpir al procesador. Una prueba
+con IRQ0 enmascarada espera la recepción de un byte a 115200 8N1, lee
+IIR y ejecuta IN AL,DX en el manejador invitado. Otra prueba llena la
+cola y comprueba el orden de lectura y su reinicio. El receptor y el
+controlador se descartan con la máquina. La prueba inyecta un byte
+en el receptor virtual. Falta conectar el teclado de Android y probar
+una orden con la consola de Linux.

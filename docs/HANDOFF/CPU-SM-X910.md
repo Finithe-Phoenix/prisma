@@ -4,6 +4,61 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## BusyBox rellena memoria y llega a la comparación de cadenas · APK 0.74-lab
+
+El kernel amd64 de Parrot y el BusyBox del initramfs de diagnóstico
+pasaron PSHUFD en 0x403653. Prisma llegó a 0x43037a, 8 391 pasos más
+que la versión anterior. La comparación de cadenas de 0x430360 usa
+`66 0f 12 0f` (MOVLPD) y MOVHPD para cargar dos mitades de 64 bits.
+COM1 todavía termina en `Run /init as init process`.
+
+| Ruta | Pasos | Huella de RIP y registros | IRQ0 |
+| --- | --- | --- | --- |
+| Con initramfs | 3 188 615 855 | `a1c2b8f87440a6f1` | 6 027 |
+| Sin ramdisk | 2 002 978 912 | `46911bb20dc555e9` | 2 471 |
+
+| Ruta | JIT ARM64 | Aciertos JIT | Reutilizaciones de IR |
+| --- | --- | --- | --- |
+| Con initramfs | 1 554 880 969 | 1 551 495 888 | 2 801 043 546 |
+| Sin ramdisk | 918 424 149 | 915 644 098 | 1 818 457 023 |
+
+Se probaron las 256 selecciones de PSHUFD, PSHUFLW y PSHUFHW y
+las 256 cuentas de los desplazamientos lógicos de bytes y de palabras
+de 32 bits. La rutina de 0x403640 pasó 63 casos de relleno de memoria.
+
+Una CPU de prueba con IRQ0 enmascarada salió de HLT al recibir IRQ4
+y leyó un byte por COM1. Otra prueba cubre la cola y el desbordamiento.
+Aún falta verificar la salida de /init, confirmar el PID y conectar la
+entrada a la consola de Linux. No hay una terminal x86 interactiva.
+
+En los tres intervalos entre la primera y la última muestra de progreso
+del APK (`sys001bp_init*-state-*.txt`) se observaron 13,53, 13,26 y
+13,23 millones de pasos por segundo en 216, 219 y 215 segundos.
+Los tiempos se redondean a segundos y el entorno gráfico aún no está
+activo. No se atribuye una mejora de rendimiento a estos cambios.
+
+### Validación de 0.74
+
+| Artefacto | SHA-256 |
+| --- | --- |
+| APK instalado | `60d8b79155b3239964dbd4750347ae6b0983c3e5c1c6bb43914a54a795d20df3` |
+| Informe con initramfs | `13af143a5fee4623650dcdbca7c859f16297c39e95638d9e7244a626ced60910` |
+| Informe sin ramdisk | `3d633629213ad960ed8b0653e92bf67e619a38ed6ddde1f653b488c9426535bf` |
+
+Se cotejaron tres ejecuciones con initramfs, una sin ramdisk, cuatro
+pruebas cortas y tres controles de CPU en la SM-X910. El intérprete
+de WSL reprodujo los pasos, huellas, interrupciones, barreras, parada
+y COM1 de ambas rutas, con 15 142 y 14 801 caracteres respectivamente.
+
+Pasaron 283 pruebas de sistema en WSL y 268 en ARM64. El grupo ARM64
+excluyó ocho pruebas de imagen. Pasaron por separado cuatro con el ELF
+verificado de BusyBox, que cubren entrada, copia, longitud de cadena
+y relleno. El APK ejecutó ambos arranques. Pasaron 151 pruebas del backend y dos de
+integración, 313 del decodificador y cinco de integración, formato,
+Clippy en ambos destinos, ASan con detección de fugas, 22 pruebas de
+Android y 1 188 de CTest. Registros `sys001bp*`, `sys001iEntryBP`,
+`fluidSys001bp`. Capturas `sys001bp_init-tail.png` y `sys001bp_ex-tail.png`.
+
 ## Búsqueda de cadenas dentro de BusyBox · APK 0.73-lab
 
 Se superaron PCMPEQB y PMOVMSKB en 0x45437e y 0x454382. El arranque

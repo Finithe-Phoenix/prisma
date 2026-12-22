@@ -1,5 +1,11 @@
 # Continuidad de tareas parciales
 
+## F3-SYS-002 · Relleno de memoria y recepción por COM1 · 22 de diciembre de 2026
+
+La [prueba de 0.74](HANDOFF/CPU-SM-X910.md) superó PSHUFD y llegó a
+MOVLPD en 0x43037a. Se verificó IRQ4 en una CPU de prueba. Falta
+probar el teclado y la salida de /init en el arranque de Linux.
+
 ## F3-SYS-002 · Cadenas de BusyBox · 22 de diciembre de 2026
 
 La [prueba de 0.73](HANDOFF/CPU-SM-X910.md) superó la comparación de
