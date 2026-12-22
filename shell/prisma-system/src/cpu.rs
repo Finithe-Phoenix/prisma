@@ -5,7 +5,7 @@ use super::mmu::Mode;
 use prisma_decoder::{
     segment_store64, system_memory64, DecodeError, SelectorDestination, SystemMemory,
 };
-use prisma_runtime::executor::gpr::RSP;
+use prisma_runtime::executor::gpr::{RAX, RDX, RSP};
 use prisma_translator::Translator;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -212,6 +212,15 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             m.control.after_ordinary();
             m.frame.rflags &= !(1 << 16);
             return Ok(());
+        }
+        [15, 0x31, ..] => {
+            if m.control.cpl != 0 && m.control.paging.read(4) & super::mmu::TSD != 0 {
+                return Err(Error::Privilege);
+            }
+            // Sample the same virtual 100 MHz timeline as the PIT, before retirement.
+            m.frame.gpr[RAX] = u64::from(m.cycles as u32);
+            m.frame.gpr[RDX] = m.cycles >> 32;
+            2
         }
         [15, 0xa2, ..] => {
             #[cfg(test)]

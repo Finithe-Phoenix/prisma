@@ -5451,3 +5451,44 @@ fn bnd_call_uses_full_length_and_restarts_when_the_stack_is_denied() {
         assert_eq!(bad.rip, ENTRY);
     }
 }
+
+#[test]
+fn rdtsc_reads_guest_cycles_across_low_word_wrap_without_clobbering_flags() {
+    let mut m = raw(&[0x0f, 0x31, 0x0f, 0x31]);
+    let mut t = Translator::for_dispatch();
+    m.cycles = 0x1234_5678_ffff_ffff;
+    m.frame.gpr[0] = u64::MAX;
+    m.frame.gpr[2] = u64::MAX;
+    m.frame.rflags = 0x47;
+    m.frame.cf = 1;
+    for (pc, high, low) in [
+        (ENTRY + 2, 0x1234_5678, 0xffff_ffff),
+        (ENTRY + 4, 0x1234_5679, 0),
+    ] {
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        assert_eq!((m.rip, m.frame.gpr[2], m.frame.gpr[0]), (pc, high, low));
+        assert_eq!((m.frame.rflags, m.frame.cf), (0x47, 1));
+    }
+}
+
+#[test]
+fn rdtsc_obeys_cr4_tsd_before_committing_user_registers() {
+    let mut m = raw(&[]);
+    let code = [15, 0x31];
+    let cr4 = m.control.paging.read(4);
+    m.cycles = 10;
+    m.control.paging.write(4, cr4 | 4).unwrap();
+    m.frame.gpr[0] = 77;
+    m.frame.gpr[2] = 88;
+    m.control.cpl = 3;
+    assert_eq!(system(&mut m, &code), Err(Error::Privilege));
+    assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY, 77, 88));
+    m.control.cpl = 0;
+    system(&mut m, &code).unwrap();
+    assert_eq!(m.frame.gpr[0], 10);
+    m.control.paging.write(4, cr4).unwrap();
+    m.cycles = 123;
+    m.control.cpl = 3;
+    system(&mut m, &code).unwrap();
+    assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY + 4, 123, 0));
+}
