@@ -1165,7 +1165,11 @@ fn decode_two_byte(
         tables::TwoByteOpcode::ScalarFpBin => {
             decode_scalar_fp_bin(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::Pxor | tables::TwoByteOpcode::Pand | tables::TwoByteOpcode::Por => {
+        tables::TwoByteOpcode::Pminub
+        | tables::TwoByteOpcode::Pmaxub
+        | tables::TwoByteOpcode::Pxor
+        | tables::TwoByteOpcode::Pand
+        | tables::TwoByteOpcode::Por => {
             decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::MovScalarLoad => {
@@ -1974,7 +1978,7 @@ fn decode_vec_logic(
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
         0x57 => !prefixes.operand_override && prefixes.rep.is_none(),
-        0xdb | 0xeb | 0xef => prefixes.operand_override && prefixes.rep.is_none(),
+        0xda | 0xdb | 0xde | 0xeb | 0xef => prefixes.operand_override && prefixes.rep.is_none(),
         _ => false,
     };
     if !valid_prefix
@@ -2018,6 +2022,8 @@ fn decode_vec_logic(
         Some(result),
         Op::VecBinOp(VecBinOp {
             op: match opcode {
+                0xda => VecBinOpKind::UMin,
+                0xde => VecBinOpKind::UMax,
                 0xdb => VecBinOpKind::And,
                 0xeb => VecBinOpKind::Or,
                 _ => VecBinOpKind::Xor,
@@ -13009,6 +13015,33 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn unsigned_byte_extrema_require_sse2_encoding() {
+        for (byte, kind) in [(0xda, VecBinOpKind::UMin), (0xde, VecBinOpKind::UMax)] {
+            let code = [0x66, 0x45, 0x0f, byte, 0x78, 0x50];
+            let d = decode_one_at(&code, 0, 0x0045_4455).unwrap();
+            assert_eq!(d.bytes_consumed, code.len());
+            assert!(d
+                .stmts
+                .iter()
+                .any(|stmt| matches!(&stmt.op, Op::LoadVec(_))));
+            assert!(d.stmts.iter().any(|stmt| matches!(&stmt.op,
+                Op::VecBinOp(VecBinOp {op, lane:VecLane::B16,..}) if *op == kind)));
+            assert!(matches!(
+                d.stmts.last().map(|s| &s.op),
+                Some(Op::StoreVecReg(StoreVecReg { xmm_index: 15, .. }))
+            ));
+            for invalid in [
+                &[15, byte, 0xc1][..],
+                &[0x66, 15, byte],
+                &[0xf0, 0x66, 15, byte, 0xc1],
+                &[0xf3, 15, byte, 0xc1],
+            ] {
+                assert!(decode_one_at(invalid, 0, 0).is_err());
+            }
+        }
     }
 
     #[test]

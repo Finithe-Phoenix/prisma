@@ -62,10 +62,8 @@ const ATOMIC_PAIR_NEW_HIGH_REG: u8 = 22;
 const PCMP_HELPER_TARGET_REG: u8 = 16;
 const HELPER_SAVED_PAIRS: [(u8, u8); 5] = [(8, 9), (10, 11), (12, 15), (16, 17), (1, 2)];
 
-/// Scalar register pairs used for the current XMM lowering frontier. The Rust
-/// backend does not have NEON/vector-register emission yet, so 128-bit vector
-/// values are carried as two callee-saved host `u64` registers while `PCMPxSTRx`
-/// lowering calls semantic helpers.
+/// Keep XMM values in callee-saved pairs across `PCMPxSTRx` helpers.
+/// NEON byte operations borrow v0 and v1 within a single statement.
 const VEC_REG_PAIRS: [(u8, u8); 3] = [
     (FLAG_ALIGN_SHIFT_REG, MOD_QUOTIENT_REG),
     (RSP_ADJUST_TMP_REG, RSP_ADJUST_IMM_REG),
@@ -79,9 +77,9 @@ type PcmpStrHelper = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u6
 type VecUnpackHelper = extern "C" fn(u64, u64, u64, u64, u64, u64, u64) -> u64;
 type VecShuffleH4Helper = extern "C" fn(u64, u64, u64, u64, u64) -> u64;
 type VecCmpHelper = extern "C" fn(u64, u64, u64, u64, u64, u64, u64) -> u64;
-type VecMaskMsbHelper = extern "C" fn(u64, u64) -> u64;
 
-extern "C" fn vec_mask_msb_helper(src_lo: u64, src_hi: u64) -> u64 {
+#[cfg(test)]
+fn vec_mask_msb_helper(src_lo: u64, src_hi: u64) -> u64 {
     let src = (u128::from(src_hi) << 64) | u128::from(src_lo);
     let mut result = 0u64;
     for byte in 0..16 {
@@ -967,6 +965,22 @@ fn lower_stmt(
                     emit_vec_add_u32x2(asm, dst_lo, lhs_lo, rhs_lo);
                     emit_vec_add_u32x2(asm, dst_hi, lhs_hi, rhs_hi);
                 }
+                prisma_ir::VecBinOpKind::UMin | prisma_ir::VecBinOpKind::UMax
+                    if bin.lane == prisma_ir::VecLane::B16 =>
+                {
+                    let op = if bin.op == prisma_ir::VecBinOpKind::UMin {
+                        0x2e21_6c00 // UMIN v0.8b, v0.8b, v1.8b
+                    } else {
+                        0x2e21_6400 // UMAX v0.8b, v0.8b, v1.8b
+                    };
+                    emit_byte_pair(
+                        asm,
+                        (dst_lo, dst_hi),
+                        (lhs_lo, lhs_hi),
+                        (rhs_lo, rhs_hi),
+                        op,
+                    );
+                }
                 prisma_ir::VecBinOpKind::And => {
                     asm.and_x(dst_lo, lhs_lo, rhs_lo);
                     asm.and_x(dst_hi, lhs_hi, rhs_hi);
@@ -1025,17 +1039,17 @@ fn lower_stmt(
             let result = stmt.result.ok_or(LowerError::MissingResult("VecMaskMsb"))?;
             let src = vec_pair(vec_values, mask.src_xmm)?;
             let dst = values.allocate(result)?;
-            emit_save_for_helper_call(asm);
-            asm.mov_x(0, src.0);
-            asm.mov_x(1, src.1);
-            emit_u64_constant(
-                asm,
-                PCMP_HELPER_TARGET_REG,
-                vec_mask_msb_helper as VecMaskMsbHelper as usize as u64,
-            );
-            asm.blr_x(PCMP_HELPER_TARGET_REG);
-            emit_restore_after_helper_call(asm);
-            asm.mov_x(dst, 0);
+            // Bit 8*i+7 times bit 49-7*i lands at bit 56+i.
+            // All other products fall outside the high byte.
+            emit_u64_constant(asm, FLAG_ALIGN_LHS_REG, 0x8080_8080_8080_8080);
+            emit_u64_constant(asm, FLAG_ALIGN_RHS_REG, 0x0002_0408_1020_4081);
+            for (out, input) in [(dst, src.0), (CAS_STATUS_REG, src.1)] {
+                asm.and_x(out, input, FLAG_ALIGN_LHS_REG);
+                asm.mul_x(out, out, FLAG_ALIGN_RHS_REG);
+                asm.lsr_x_imm(out, out, 56);
+            }
+            asm.lsl_x_imm(CAS_STATUS_REG, CAS_STATUS_REG, 8);
+            asm.orr_x(dst, dst, CAS_STATUS_REG);
         }
         Op::WriteFlagsFp(write) => {
             let (lhs_lo, _) = vec_pair(vec_values, write.lhs)?;
@@ -3312,6 +3326,15 @@ fn lower_vec_shuffle_h4(
     Ok(())
 }
 
+fn emit_byte_pair(asm: &mut Arm64Assembler, dst: (u8, u8), lhs: (u8, u8), rhs: (u8, u8), op: u32) {
+    for (out, a, b) in [(dst.0, lhs.0, rhs.0), (dst.1, lhs.1, rhs.1)] {
+        asm.fmov_d_x(0, a);
+        asm.fmov_d_x(1, b);
+        asm.emit_word(op);
+        asm.fmov_x_d(out, 0);
+    }
+}
+
 fn lower_vec_cmp(
     stmt: &Stmt,
     asm: &mut Arm64Assembler,
@@ -3322,6 +3345,14 @@ fn lower_vec_cmp(
     let lhs = vec_pair(vec_values, compare.lhs)?;
     let rhs = vec_pair(vec_values, compare.rhs)?;
     let dst = alloc_vec_pair(vec_values, result)?;
+    if compare.lane == prisma_ir::VecLane::B16 {
+        let op = match compare.kind {
+            prisma_ir::VecCmpKind::Eq => 0x2e21_8c00, // CMEQ v0.8b, v0.8b, v1.8b
+            prisma_ir::VecCmpKind::Gt => 0x0e21_3400, // CMGT v0.8b, v0.8b, v1.8b
+        };
+        emit_byte_pair(asm, dst, lhs, rhs, op);
+        return Ok(());
+    }
     let helper = vec_cmp_helper as VecCmpHelper as usize as u64;
     for (output_high, output_reg) in [(0u64, dst.0), (1u64, dst.1)] {
         emit_save_for_helper_call(asm);
@@ -5956,7 +5987,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_vec_compare_and_mask_with_abi_safe_helpers() {
+    fn lowers_byte_compare_and_mask_without_helper_calls() {
         let func = function(vec![
             Stmt::new(Some(0), Op::VecConstant(VecConstant { lo: 1, hi: 2 })),
             Stmt::new(Some(1), Op::VecConstant(VecConstant { lo: 3, hi: 4 })),
@@ -5972,13 +6003,13 @@ mod tests {
             Stmt::new(Some(3), Op::VecMaskMsb(VecMaskMsb { src_xmm: 2 })),
         ]);
         let code = Lowerer::new().lower_function(&func).unwrap();
-        assert_eq!(
-            code.iter()
-                .filter(|word| **word == blr_x(PCMP_HELPER_TARGET_REG))
-                .count(),
-            3
-        );
-        assert!(code.contains(&mov_x(value_reg(3), 0)));
+        assert!(!code.contains(&blr_x(PCMP_HELPER_TARGET_REG)));
+        assert_eq!(code.iter().filter(|word| **word == 0x2e21_8c00).count(), 2);
+        assert!(code.contains(&crate::assembler::mul_x(
+            value_reg(3),
+            value_reg(3),
+            FLAG_ALIGN_RHS_REG
+        )));
     }
 
     #[test]

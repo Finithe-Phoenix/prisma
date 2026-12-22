@@ -232,7 +232,7 @@ mod tests {
                 r.context.first_user,
                 Some((3_188_375_533, 0x40b300, 0x40b304))
             );
-            assert!(r.steps >= limit.min(3_188_514_195), "{r:?}");
+            assert!(r.steps >= limit.min(3_188_591_978), "{r:?}");
         }
         if limit >= 3_188_359_916 {
             assert!(r.steps >= 3_188_359_916, "{r:?}");
@@ -336,7 +336,7 @@ fn busybox_before_syscall(bytes: &[u8]) -> Machine {
 // from the syscall test. Supply a test stack, never a host syscall result.
 #[test]
 fn verified_lab_image_busybox_plt_copy() {
-    use prisma_runtime::executor::gpr::{RAX, RDI, RDX, RSI, RSP};
+    use prisma_runtime::executor::gpr::{RDI, RDX, RSI};
     use prisma_translator::Translator;
     let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
         return;
@@ -344,23 +344,7 @@ fn verified_lab_image_busybox_plt_copy() {
     let bytes = std::fs::read(binary).unwrap();
     let mut m = busybox_before_syscall(&bytes);
     let mut t = Translator::for_dispatch();
-    let mut invoke = |m: &mut Machine, entry: u64| {
-        let sentinel = 0x700000u64;
-        m.rip = entry;
-        m.frame.gpr[RSP] = 0x7fefd8;
-        m.ram.write(0x7fefd8, &sentinel.to_le_bytes()).unwrap();
-        for _ in 0..8192 {
-            if m.rip == sentinel {
-                assert_eq!((m.control.cpl, m.frame.gpr[RSP]), (3, 0x7fefe0));
-                return m.frame.gpr[RAX];
-            }
-            let pc = m.rip;
-            if let Err(e) = m.step(&mut t) {
-                panic!("copy pc={pc:#x} error={e:?} code={:x?}", m.fetch::<8>(pc));
-            }
-        }
-        panic!("unreturned guest call at {:#x}", m.rip);
-    };
+    let mut invoke = |m: &mut Machine, entry: u64| invoke_guest(m, &mut t, entry);
     // readelf -rW on the pinned file: 0x613ef8 IRELATIVE 0x42f610.
     let target = invoke(&mut m, 0x42f610);
     assert!((0x401000..0x5b565d).contains(&target));
@@ -391,5 +375,58 @@ fn verified_lab_image_busybox_plt_copy() {
             "first mismatch for {n}"
         );
         assert_eq!(m.ram.region(0x710003, n).unwrap(), &source[..n]);
+    }
+}
+
+#[cfg(test)]
+fn invoke_guest(m: &mut Machine, t: &mut prisma_translator::Translator, entry: u64) -> u64 {
+    use prisma_runtime::executor::gpr::{RAX, RSP};
+    let sentinel = 0x700000u64;
+    m.rip = entry;
+    m.frame.gpr[RSP] = 0x7fefd8;
+    m.ram.write(0x7fefd8, &sentinel.to_le_bytes()).unwrap();
+    for _ in 0..8192 {
+        if m.rip == sentinel {
+            assert_eq!((m.control.cpl, m.frame.gpr[RSP]), (3, 0x7fefe0));
+            return m.frame.gpr[RAX];
+        }
+        let pc = m.rip;
+        if let Err(e) = m.step(t) {
+            panic!("call pc={pc:#x} error={e:?} code={:x?}", m.fetch::<8>(pc));
+        }
+    }
+    panic!("unreturned guest call at {:#x}", m.rip);
+}
+
+#[test]
+fn verified_lab_image_busybox_strlen() {
+    use prisma_runtime::executor::gpr::RDI;
+    let Ok(binary) = std::env::var("PRISMA_LAB_BUSYBOX") else {
+        return;
+    };
+    let bytes = std::fs::read(binary).unwrap();
+    let mut m = busybox_before_syscall(&bytes);
+    let mut t = prisma_translator::Translator::for_dispatch();
+    m.interpret_only = !cfg!(target_arch = "aarch64");
+    // The final mapped page has no readable successor. Also test strings
+    // starting near an interior boundary and continuing into a second page.
+    for end in [0x7fffffu64, 0x710001, 0x710034, 0x710080] {
+        for n in [
+            0, 1, 2, 7, 8, 14, 15, 16, 17, 31, 32, 47, 48, 49, 63, 64, 65, 127, 128, 129, 255, 511,
+            4095,
+        ] {
+            let start = end - n;
+            let mut s = vec![0x81; n as usize + 2];
+            s[0] = 0;
+            s[n as usize + 1] = 0;
+            m.ram.write(start - 1, &s).unwrap();
+            m.frame.gpr[RDI] = start;
+            assert_eq!(
+                invoke_guest(&mut m, &mut t, 0x454350),
+                n,
+                "start={start:#x}"
+            );
+            assert_eq!(m.ram.region(start - 1, s.len()).unwrap(), &s[..]);
+        }
     }
 }

@@ -684,6 +684,19 @@ fn trace(
                     let target = u64::from_le_bytes(m.load(0x613ef8, 3).unwrap());
                     assert_eq!(m.rip, target);
                 }
+                3_188_591_976 => {
+                    assert_eq!(
+                        (m.rip, path, m.control.cpl),
+                        (0x45437e, 0xfab0_99b1_c68c_2e82, 3)
+                    );
+                    assert_eq!(
+                        m.fetch::<8>(m.rip),
+                        Ok([0x66, 15, 0x74, 0xe0, 0x66, 15, 0xd7, 0xd4])
+                    );
+                }
+                3_188_591_978 => {
+                    assert_eq!((m.rip, m.control.cpl), (0x454386, 3));
+                }
                 _ => {}
             }
         }

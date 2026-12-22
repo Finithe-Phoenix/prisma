@@ -261,6 +261,10 @@ fn unaligned_sse_operands_do_not_commit_on_gp() {
         &[0x66, 15, 0x6f, 3],
         &[0x66, 15, 0x7f, 3],
         &[0x66, 15, 0xe7, 3],
+        &[0x66, 15, 0x74, 3],
+        &[0x66, 15, 0x64, 3],
+        &[0x66, 15, 0xda, 3],
+        &[0x66, 15, 0xde, 3],
     ] {
         let mut m = guest(code);
         m.frame.gpr[3] = 0xc001;
@@ -336,7 +340,10 @@ fn fences_fetch_exactly_three_bytes_without_aliasing_fxsave() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn compare_xmm_integer_lanes_against_native_sse2() {
-    use std::arch::x86_64::{_mm_add_epi32, _mm_loadu_si128, _mm_storeu_si128, _mm_xor_si128};
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_cmpeq_epi8, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_max_epu8, _mm_min_epu8,
+        _mm_storeu_si128, _mm_xor_si128,
+    };
     let mut t = Translator::for_dispatch();
     let mut seed = 0xb617_cafe_u32;
     let mut bytes = || {
@@ -345,7 +352,7 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
             (seed >> 24) as u8
         })
     };
-    for op in [0xef, 0xfe] {
+    for op in [0xef, 0xfe, 0x64, 0x74, 0xda, 0xde] {
         for memory in [false, true] {
             let mut m = guest(&[0x66, 15, op, if memory { 3 } else { 0xc1 }]);
             m.frame.gpr[3] = 0xc000;
@@ -358,10 +365,13 @@ fn compare_xmm_integer_lanes_against_native_sse2() {
                 unsafe {
                     let lhs = _mm_loadu_si128(a.as_ptr().cast());
                     let rhs = _mm_loadu_si128(b.as_ptr().cast());
-                    let out = if op == 0xfe {
-                        _mm_add_epi32(lhs, rhs)
-                    } else {
-                        _mm_xor_si128(lhs, rhs)
+                    let out = match op {
+                        0xfe => _mm_add_epi32(lhs, rhs),
+                        0x64 => _mm_cmpgt_epi8(lhs, rhs),
+                        0x74 => _mm_cmpeq_epi8(lhs, rhs),
+                        0xda => _mm_min_epu8(lhs, rhs),
+                        0xde => _mm_max_epu8(lhs, rhs),
+                        _ => _mm_xor_si128(lhs, rhs),
                     };
                     _mm_storeu_si128(expected.as_mut_ptr().cast(), out);
                 }
@@ -632,4 +642,82 @@ fn movntdq_checks_privileges_again_on_a_cache_hit() {
     m.frame.gpr[8] = 0x2fe0;
     assert_eq!(m.step(&mut t), Ok(Step::System));
     assert_eq!(m.ram.read::<16>(0x2ff0), Ok([1; 16]));
+}
+
+#[test]
+fn byte_comparisons_and_extrema_preserve_flags_and_high_registers() {
+    let mut t = Translator::for_dispatch();
+    let a = [
+        0, 1, 127, 128, 129, 0xfe, 0xff, 128, 7, 3, 2, 0, 128, 1, 127, 254,
+    ];
+    let b = [
+        0, 0, 128, 127, 129, 0xff, 0xfe, 128, 7, 2, 3, 0, 129, 1, 0, 255,
+    ];
+    for (op, expected) in [
+        (
+            0x74,
+            [255, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 0],
+        ),
+        (
+            0x64,
+            [0, 255, 255, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 255, 0],
+        ),
+        (
+            0xda,
+            [
+                0, 0, 127, 127, 129, 254, 254, 128, 7, 2, 2, 0, 128, 1, 0, 254,
+            ],
+        ),
+        (
+            0xde,
+            [
+                0, 1, 128, 128, 129, 255, 255, 128, 7, 3, 3, 0, 129, 1, 127, 255,
+            ],
+        ),
+    ] {
+        let code = [0x66, 0x45, 15, op, 0xf8];
+        assert!(crate::scalar::jit_safe(&code, ENTRY));
+        t.translate_dispatch_instruction(ENTRY, &code).unwrap();
+        for reference in [true, !cfg!(target_arch = "aarch64")] {
+            let mut m = guest(&code);
+            m.interpret_only = reference;
+            m.frame.rflags = 0xad7;
+            m.frame.cf = 1;
+            m.frame.set_xmm(15, a);
+            m.frame.set_xmm(8, b);
+            assert_eq!(
+                m.step(&mut t),
+                Ok(if reference {
+                    Step::System
+                } else {
+                    preferred_step()
+                })
+            );
+            assert_eq!(m.frame.xmm(15), Some(expected), "opcode {op:x}");
+            assert_eq!(m.frame.xmm(8), Some(b));
+            assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 5, 0xad7, 1));
+        }
+    }
+}
+
+#[test]
+fn pmovmskb_packs_every_mask_in_byte_order_and_zero_extends_r8d() {
+    let mut t = Translator::for_dispatch();
+    let code = [0x66, 0x45, 15, 0xd7, 0xc7]; // r8d, xmm15
+    assert!(crate::scalar::jit_safe(&code, ENTRY));
+    t.translate_dispatch_instruction(ENTRY, &code).unwrap();
+    let mut m = guest(&code);
+    m.frame.rflags = 0xad7;
+    m.frame.cf = 1;
+    for mask in 0..=u16::MAX {
+        m.rip = ENTRY;
+        m.frame.gpr[8] = u64::MAX;
+        let v = std::array::from_fn(|i| ((mask >> i) as u8 & 1) << 7 | (i as u8 * 7));
+        m.frame.set_xmm(15, v);
+        assert_eq!(m.step(&mut t), Ok(preferred_step()));
+        assert_eq!(m.frame.gpr[8], u64::from(mask));
+        assert_eq!(m.frame.xmm(15), Some(v));
+        assert_eq!((m.rip, m.frame.rflags, m.frame.cf), (ENTRY + 5, 0xad7, 1));
+    }
+    assert!(prisma_decoder::decode_one(&[0x66, 15, 0xd7, 0], 0).is_err());
 }

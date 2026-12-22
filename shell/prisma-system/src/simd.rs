@@ -2,7 +2,7 @@
 use super::control::Fault;
 use super::events::{canonical, Error, Machine};
 use prisma_decoder::Decoded;
-use prisma_ir::{FenceKind, Op, OpSize, Ref, VecBinOpKind, VecLane};
+use prisma_ir::{FenceKind, Op, OpSize, Ref, VecBinOpKind, VecCmpKind, VecLane};
 
 pub(super) fn xmm(code: &[u8]) -> bool {
     if matches!(code, [0x66, 0x48..=0x4f, 15, 0x6e | 0x7e | 0xd6, ..]) {
@@ -25,7 +25,7 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     matches!(
         (prefix, body),
         (0, [15, 0x10 | 0x11 | 0x16 | 0x28 | 0x29 | 0x57, ..])
-            | (0x66, [15, 0xdb | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0x66, [15, 0x64 | 0x74 | 0xd7 | 0xda | 0xdb | 0xde | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
             | (0xf3, [15, 0x6f | 0x7f | 0x7e, ..])
     )
 }
@@ -152,10 +152,34 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                     .ok_or(Error::Unsupported)?,
             ),
             Op::LoadVec(x) => Value::Vector(m.load(address(x.addr, 16)?, m.control.cpl)?),
+            Op::VecCmp(x) if x.lane == VecLane::B16 => {
+                let a = vec(x.lhs)?;
+                let b = vec(x.rhs)?;
+                Value::Vector(std::array::from_fn(|i| {
+                    let yes = match x.kind {
+                        VecCmpKind::Eq => a[i] == b[i],
+                        VecCmpKind::Gt => (a[i] as i8) > (b[i] as i8),
+                    };
+                    if yes {
+                        0xff
+                    } else {
+                        0
+                    }
+                }))
+            }
+            Op::VecMaskMsb(x) => {
+                let mut mask = 0;
+                for (i, byte) in vec(x.src_xmm)?.into_iter().enumerate() {
+                    mask |= u64::from(byte >> 7) << i;
+                }
+                Value::Scalar(mask)
+            }
             Op::VecBinOp(x) => {
                 let a = vec(x.lhs)?;
                 let b = vec(x.rhs)?;
                 Value::Vector(match (x.op, x.lane) {
+                    (VecBinOpKind::UMin, VecLane::B16) => std::array::from_fn(|i| a[i].min(b[i])),
+                    (VecBinOpKind::UMax, VecLane::B16) => std::array::from_fn(|i| a[i].max(b[i])),
                     (VecBinOpKind::And, _) => std::array::from_fn(|i| a[i] & b[i]),
                     (VecBinOpKind::Or, _) => std::array::from_fn(|i| a[i] | b[i]),
                     (VecBinOpKind::Xor, _) => std::array::from_fn(|i| a[i] ^ b[i]),
