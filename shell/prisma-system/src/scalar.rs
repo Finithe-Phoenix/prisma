@@ -141,7 +141,8 @@ fn inc_dec_memory(code: &[u8]) -> bool {
 fn alu_update_memory(code: &[u8]) -> bool {
     match operands(code) {
         [0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19 | 0x20 | 0x21 | 0x28 | 0x29
-        | 0x30 | 0x31, 0..=0xbf, ..] => true,
+        | 0x30 | 0x31, 0..=0xbf, ..]
+        | [15, 0xc0 | 0xc1, 0..=0xbf, ..] => true,
         [0x80 | 0x81 | 0x83, m @ 0..=0xbf, ..] => (m >> 3) & 7 != 7,
         _ => false,
     }
@@ -229,7 +230,7 @@ fn supported(code: &[u8]) -> bool {
         [0xf6 | 0xf7, m, ..] => {
             matches!((m >> 3) & 7, 0 | 2 | 3) || pair_mul_signed(code).is_some()
         }
-        [15, 0x90..=0x9f | 0xb0 | 0xb1, 0..=0xbf, ..] => true,
+        [15, 0xc0 | 0xc1, _, ..] | [15, 0x90..=0x9f | 0xb0 | 0xb1, 0..=0xbf, ..] => true,
         [15, 0x1f
         | 0x40..=0x4f
         | 0x80..=0x8f
@@ -262,7 +263,11 @@ fn byte_index(legacy: bool, reg: usize, size: Size) -> (usize, u32) {
 }
 
 pub(super) fn jit_safe(code: &[u8], pc: u64) -> bool {
-    if !supported(code) || imul(code) || pair_mul_signed(code).is_some() {
+    if !supported(code)
+        || imul(code)
+        || pair_mul_signed(code).is_some()
+        || matches!(operands(code), [15, 0xc0 | 0xc1, ..])
+    {
         return false;
     }
     let Ok(d) = decode_one_at(code, 0, pc) else {
@@ -407,6 +412,14 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
                 let addr = get(x.addr)?;
                 let old = m.read_for_write(addr, x.size.bit_width() as usize / 8)?;
                 store = Some(Write(addr, get(x.value)?, x.size));
+                old
+            }
+            Op::AtomicXadd(x) if store.is_none() => {
+                // One vCPU owns the memory until both the sum and old value commit.
+                let addr = get(x.addr)?;
+                let old = m.read_for_write(addr, x.size.bit_width() as usize / 8)?;
+                let sum = binary(B::Add, old, get(x.value)?, x.size)?;
+                store = Some(Write(addr, sum, x.size));
                 old
             }
             Op::AtomicCmpxchg(x) if store.is_none() => {

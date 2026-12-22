@@ -1215,7 +1215,9 @@ fn decode_two_byte(
             }
         }
         tables::TwoByteOpcode::Fence => decode_fence(prefixes, op2, bytes, start, stmts),
-        tables::TwoByteOpcode::Xadd => decode_xadd(prefixes, op2, bytes, start, stmts),
+        tables::TwoByteOpcode::Xadd => {
+            decode_xadd(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
+        }
         tables::TwoByteOpcode::Movnti => decode_movnti(prefixes, op2, bytes, start, stmts),
         tables::TwoByteOpcode::Lzcnt => {
             if prefixes.rep == Some(0xF3) {
@@ -5848,6 +5850,7 @@ fn decode_xadd(
     opcode: u8,
     bytes: &[u8],
     cursor: usize,
+    opcode_guest_pc: u64,
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     if prefixes.rep.is_some() || prefixes.segment.is_some() {
@@ -5906,7 +5909,9 @@ fn decode_xadd(
         push_alu_flags(stmts, BinOpKind::Add, dst, src, size);
         Ok(2)
     } else {
-        let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
+        let len = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+        let next = opcode_guest_pc.wrapping_add(2 + len as u64);
+        let (addr, used) = emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, next, stmts)?;
         if prefixes.lock {
             let old = alloc_ref(stmts);
             stmts.push(Stmt::new(

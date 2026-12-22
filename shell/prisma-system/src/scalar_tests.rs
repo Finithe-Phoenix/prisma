@@ -1870,9 +1870,16 @@ fn differential_locked_alu_against_native_x86_64() {
         (&[][..], 32),
         (&[0x48][..], 64),
     ] {
-        for op in [0, 8, 0x10, 0x18, 0x20, 0x28, 0x30] {
+        for op in [0, 8, 0x10, 0x18, 0x20, 0x28, 0x30, 0xc0] {
             for cf in 0..=u64::from(matches!(op, 0x10 | 0x18)) {
-                let code = [&[0xf0][..], prefix, &[op + u8::from(width != 8), 0x0b]].concat();
+                let escape = if op == 0xc0 { &[15][..] } else { &[] };
+                let code = [
+                    &[0xf0][..],
+                    prefix,
+                    escape,
+                    &[op + u8::from(width != 8), 0x0b],
+                ]
+                .concat();
                 let mut m = raw(&code);
                 m.frame.gpr[3] = 0xc000;
                 for (old, src) in [
@@ -1888,6 +1895,7 @@ fn differential_locked_alu_against_native_x86_64() {
                     m.ram.write(0xc000, &old.to_le_bytes()).unwrap();
                     m.step(&mut t).unwrap();
                     let mut data = old;
+                    let expected_source: u64;
                     macro_rules! reference {
                     ($name:literal, $len:literal, $fmt:literal) => {{
                         let flags:u64;
@@ -1897,7 +1905,7 @@ fn differential_locked_alu_against_native_x86_64() {
                             "bt {carry},0",
                             concat!("lock ",$name," ",$len," ptr [{dst}], {src:",$fmt,"}"),
                             "pushfq","pop {flags}",
-                            carry=in(reg) cf,dst=in(reg) &mut data,src=in(reg) src,flags=lateout(reg) flags
+                            carry=in(reg) cf,dst=in(reg) &mut data,src=inout(reg) src => expected_source,flags=lateout(reg) flags
                         ); }
                         flags
                     }};
@@ -1917,10 +1925,11 @@ fn differential_locked_alu_against_native_x86_64() {
                         0x18 => reference!("sbb"),
                         0x20 => reference!("and"),
                         0x28 => reference!("sub"),
+                        0xc0 => reference!("xadd"),
                         _ => reference!("xor"),
                     };
                     // Logical instructions leave AF undefined.
-                    let mask = if matches!(op, 0 | 0x10 | 0x18 | 0x28) {
+                    let mask = if matches!(op, 0 | 0x10 | 0x18 | 0x28 | 0xc0) {
                         0x8d5
                     } else {
                         0x8c5
@@ -1928,7 +1937,7 @@ fn differential_locked_alu_against_native_x86_64() {
                     assert_eq!(m.ram.word(0xc000), Ok(data), "{code:02x?}");
                     assert_eq!(m.frame.rflags & mask, flags & mask, "{code:02x?}");
                     assert_eq!(m.frame.cf, flags & 1);
-                    assert_eq!(m.frame.gpr[1], src);
+                    assert_eq!(m.frame.gpr[1], expected_source);
                 }
             }
         }
@@ -3315,4 +3324,78 @@ fn debug_faults_precede_register_and_shadow_changes() {
     m.ram.write(m.rip, &[15, 0x23]).unwrap();
     assert_eq!(instruction(&mut m), Err(Error::PageFault(0)));
     assert_eq!(m.control.cr2, 0xe000);
+}
+
+#[test]
+fn kernel_locked_xadd_returns_the_old_qword_to_the_following_test() {
+    let code = [0xf0, 0x48, 15, 0xc1, 7, 0xa8, 2, 0x75, 0x10];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    for (old, next) in [(2u64, ENTRY + 25), (0, ENTRY + 9)] {
+        m.rip = ENTRY;
+        m.frame.gpr[7] = 0xc000;
+        m.frame.gpr[0] = 2;
+        m.ram.write(0xc000, &old.to_le_bytes()).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY + 5, old));
+        assert_eq!(m.ram.word(0xc000), Ok(old + 2));
+        m.step(&mut t).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.rip, next);
+    }
+    assert!(!crate::scalar::jit_safe(&code[..5], ENTRY));
+}
+
+#[test]
+fn xadd_cross_page_fault_leaves_the_address_source_and_flags_available_for_retry() {
+    for prefix in [&[][..], &[0xf0]] {
+        // RDI supplies both the address and the addend.
+        let code = [prefix, &[0x48, 15, 0xc1, 0x3f]].concat();
+        let mut m = raw(&code);
+        let mut t = Translator::for_dispatch();
+        m.frame.gpr[7] = 0xdffc;
+        m.frame.rflags = 0x247;
+        m.frame.cf = 1;
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        m.ram.write(0xdffc, &[0xff; 4]).unwrap();
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(2))
+        );
+        assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xe000));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        assert_eq!(m.ram.read(0xdffc), Ok([0xff; 4]));
+        m.ram.write(0xb070, &0xc003u64.to_le_bytes()).unwrap();
+        m.ram.write(0xc000, &[0xff; 4]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[7], u64::MAX);
+        assert_eq!(m.frame.cf, 1);
+        assert_eq!(m.load::<8>(0xdffc, 0), Ok(0xdffbu64.to_le_bytes()));
+        assert_eq!(m.rip, ENTRY + code.len() as u64);
+    }
+}
+
+#[test]
+fn xadd_rip_relative_high_bytes_and_register_aliases() {
+    let mut t = Translator::for_dispatch();
+    for prefix in [&[][..], &[0xf0]] {
+        let disp = (0xc000 - ENTRY - prefix.len() as u64 - 7) as u32;
+        let code = [prefix, &[15, 0xc0, 0x25], &disp.to_le_bytes()].concat();
+        let mut m = raw(&code);
+        m.frame.gpr[0] = 0x1234_0178;
+        m.ram.write(0xc000, &[0x7f]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.ram.read(0xc000), Ok([0x80]));
+        assert_eq!(m.frame.gpr[0], 0x1234_7f78);
+        assert_eq!(m.frame.rflags & 0x8d5, 0x890);
+    }
+    let mut m = raw(&[15, 0xc0, 0xe0, 15, 0xc1, 0xc0]);
+    m.frame.gpr[0] = 0xffff_ffff_0000_0302;
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 0xffff_ffff_0000_0205);
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0], 0x40a);
+    m.ram.write(m.rip, &[0xf0, 15, 0xc1, 0xc0]).unwrap();
+    assert_eq!(crate::scalar::step(&mut m, &mut t), Err(Error::Unsupported));
+    assert_eq!((m.rip, m.frame.gpr[0]), (ENTRY + 6, 0x40a));
 }
