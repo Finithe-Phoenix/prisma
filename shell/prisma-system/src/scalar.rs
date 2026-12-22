@@ -426,7 +426,25 @@ fn read(m: &mut Machine, addr: u64, size: Size) -> Result<u64> {
 
 struct Write(u64, u64, Size);
 
+const SHORT_SLOTS: usize = 16;
+
+fn short_frame(ir: &Decoded) -> bool {
+    ir.stmts
+        .iter()
+        .filter_map(|s| s.result)
+        .all(|id| (id as usize) < SHORT_SLOTS)
+}
+
 fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
+    // The decoder can emit sparse SSA IDs. Size by destination, not statement count.
+    if entry.short {
+        evaluate(m, entry, &mut [None; SHORT_SLOTS])
+    } else {
+        evaluate(m, entry, &mut [None; 128])
+    }
+}
+
+fn evaluate(m: &mut Machine, entry: &Cached, values: &mut [Option<u64>]) -> Result<()> {
     let d = &entry.ir;
     let code = &entry.code[..d.bytes_consumed];
     let legacy = byte_aliases(code);
@@ -435,7 +453,6 @@ fn interpret(m: &mut Machine, entry: &Cached) -> Result<()> {
     let mut temp = arch;
     let mut pc = m.rip.wrapping_add(d.bytes_consumed as u64);
     let mut store = None;
-    let mut values = [None; 128];
     for stmt in &d.stmts {
         let get = |id: Ref| -> Result<u64> {
             values
@@ -667,6 +684,7 @@ struct Cached {
     code: [u8; 15],
     ir: Decoded,
     native: bool,
+    short: bool,
     read_for_write: bool,
     xmm: bool,
     fence: Option<prisma_ir::FenceKind>,
@@ -716,6 +734,7 @@ pub(super) fn step(m: &mut Machine, t: &mut Translator) -> Result<Step> {
         None
     };
     let entry = Rc::new(Cached {
+        short: short_frame(&ir),
         xmm: super::simd::xmm(bytes),
         fence: ir.stmts.first().and_then(|stmt| {
             if let Op::Fence(f) = &stmt.op {
@@ -1303,4 +1322,63 @@ fn carry(m: &mut Machine, wide: bool, dst: usize, src: u64, sub: bool) {
         | m.frame.cf
         | ((a ^ b ^ r) & AF)
         | (u64::from(ov) << 11);
+}
+
+#[test]
+fn scalar_sparse_ssa_ids_respect_frame_bounds_and_clear_values() {
+    use prisma_ir::{Constant, Gpr, Stmt, StoreReg};
+    let mut m = Machine::new(4096);
+    for (dst, src) in [
+        (0, 0),
+        (15, 15),
+        (16, 16),
+        (127, 127),
+        (128, 128),
+        (0, 127),
+        (16, 15),
+        (1, 0),
+    ] {
+        let ir = Decoded {
+            bytes_consumed: 5,
+            stmts: vec![
+                Stmt::new(
+                    Some(dst),
+                    Op::Constant(Constant {
+                        value: 42,
+                        size: Size::I32,
+                    }),
+                ),
+                Stmt::new(
+                    None,
+                    Op::StoreReg(StoreReg {
+                        reg: Gpr::Rax,
+                        value: src,
+                        size: Size::I32,
+                    }),
+                ),
+            ],
+        };
+        let entry = Cached {
+            pc: 0,
+            code: [0; 15],
+            short: short_frame(&ir),
+            ir,
+            native: false,
+            read_for_write: false,
+            xmm: false,
+            fence: None,
+            pair_product: None,
+        };
+        assert_eq!(entry.short, dst < 16);
+        m.rip = 0;
+        m.frame.gpr[0] = 7;
+        let result = interpret(&mut m, &entry);
+        if dst == src && dst < 128 {
+            assert_eq!(result, Ok(()));
+            assert_eq!((m.rip, m.frame.gpr[0]), (5, 42));
+        } else {
+            assert_eq!(result, Err(Error::Unsupported));
+            assert_eq!((m.rip, m.frame.gpr[0]), (0, 7));
+        }
+    }
 }

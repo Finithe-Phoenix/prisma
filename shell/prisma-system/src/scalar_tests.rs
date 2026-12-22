@@ -5619,3 +5619,56 @@ fn rdtsc_obeys_cr4_tsd_before_committing_user_registers() {
     system(&mut m, &code).unwrap();
     assert_eq!((m.rip, m.frame.gpr[0], m.frame.gpr[2]), (ENTRY + 4, 123, 0));
 }
+
+#[test]
+fn scalar_table_lookup_with_shifts_and_partial_stores() {
+    // Indexed byte loads and shifts in the initrd unpacker, with private test data.
+    let code = [
+        0x44, 0x89, 0xd1, // mov ecx,r10d
+        0x4c, 0x89, 0xed, // mov rbp,r13
+        0x48, 0xd3, 0xe5, // shl rbp,cl
+        0x89, 0xc1, // mov ecx,eax
+        0x48, 0xd3, 0xed, // shr rbp,cl
+        0x48, 0x8d, 0x2c, 0x6a, // lea rbp,[rdx+rbp*2]
+        0x0f, 0xb6, 0x4d, 1, // movzx ecx,byte [rbp+1]
+        0x0f, 0xb6, 0x6d, 0, // movzx ebp,byte [rbp]
+        0x44, 0x01, 0xd5, // add ebp,r10d
+        0x41, 0x88, 0x4f, 2, // mov [r15+2],cl
+    ];
+    let mut m = raw(&code);
+    let mut t = Translator::for_dispatch();
+    let table: Vec<_> = (0..512).map(|i| (i * 71 + 101) as u8).collect();
+    m.ram.write(0x4000, &table).unwrap();
+    m.ram.write(0x5000, &[0x55; 4]).unwrap();
+    m.frame.gpr[0] = 56;
+    m.frame.gpr[2] = 0x4000;
+    m.frame.gpr[15] = 0x5000;
+    let rounds = if std::env::var_os("PRISMA_LAB_SCALAR_BENCH").is_some() {
+        500_000
+    } else {
+        256
+    };
+    let start = std::time::Instant::now();
+    for i in 0u64..rounds {
+        m.rip = ENTRY;
+        let value = i.wrapping_mul(0x9e3779b97f4a7c15);
+        m.frame.gpr[13] = value;
+        m.frame.gpr[10] = i & 127;
+        for _ in 0..10 {
+            m.step(&mut t).unwrap();
+        }
+        let index = ((value.wrapping_shl(i as u32) >> 56) * 2) as usize;
+        assert_eq!(m.rip, ENTRY + code.len() as u64);
+        assert_eq!(m.frame.gpr[5], u64::from(table[index]) + (i & 127));
+        assert_eq!(m.frame.gpr[1], u64::from(table[index + 1]));
+        assert_eq!(
+            m.ram.read::<4>(0x5000).unwrap(),
+            [0x55, 0x55, table[index + 1], 0x55]
+        );
+        assert_eq!(m.frame.rflags & 1, 0);
+        assert_eq!(m.frame.cf, 0);
+    }
+    if rounds > 256 {
+        eprintln!("scalar table {} ns", start.elapsed().as_nanos());
+    }
+}
