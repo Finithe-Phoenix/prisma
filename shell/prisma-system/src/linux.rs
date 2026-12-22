@@ -135,6 +135,9 @@ struct StopContext {
     next: usize,
     exception: Option<(Event, u64, usize, u64)>,
     maskable: bool,
+    irq_count: usize,
+    first_irq: Option<(u8, usize, u64, u64)>,
+    resumed: Option<usize>,
 }
 
 impl StopContext {
@@ -143,6 +146,20 @@ impl StopContext {
             self.transfers[self.next] = (pc, target);
             self.next = (self.next + 1) % self.transfers.len();
         }
+    }
+
+    fn irq_summary(&self) -> String {
+        let Some((vector, step, pc, _)) = self.first_irq else {
+            return String::new();
+        };
+        let resume = self.resumed.map_or_else(
+            || "retorno pendiente".to_owned(),
+            |n| format!("IRETQ verificado en {n}"),
+        );
+        format!(
+            "IRQ de reloj {} · vector {vector:#x} · primera en {step} · RIP {pc:#x} · {resume}\n",
+            self.irq_count
+        )
     }
 
     fn halt_summary(&self) -> String {
@@ -322,6 +339,21 @@ impl OutputCheck {
     }
 }
 
+// Stop on a completed Linux panic line before the post-panic delay loop.
+fn panic_line(tx: &[u8]) -> bool {
+    let Some(line) = tx.strip_suffix(b"\n") else {
+        return false;
+    };
+    let line = line.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+    let marker = b"Kernel panic - not syncing:";
+    line.starts_with(marker)
+        || (line.starts_with(b"[")
+            && line.splitn(2, |b| *b == b']').nth(1).is_some_and(|msg| {
+                msg.strip_prefix(b" ")
+                    .is_some_and(|s| s.starts_with(marker))
+            }))
+}
+
 fn trace(
     mut m: Machine,
     limit: usize,
@@ -336,6 +368,7 @@ fn trace(
     let mut path = 0u64;
     let mut moved = None;
     let mut jit = 0;
+    let mut serial_len = 0;
     let reason = loop {
         if steps >= limit {
             break Error::Limit;
@@ -348,11 +381,25 @@ fn trace(
             }
         }
         let pc = m.rip;
+        let sp = m.frame.gpr[prisma_runtime::executor::gpr::RSP];
         match m.step(&mut t) {
+            Ok(Step::Exception(Event::Interrupt(vector))) => {
+                context.irq_count += 1;
+                context.first_irq.get_or_insert((vector, steps + 1, pc, sp));
+            }
             Ok(Step::Exception(event)) => {
                 context.exception = Some((event, pc, steps + 1, m.control.cr2))
             }
             Ok(step) => {
+                if step == Step::Returned && context.resumed.is_none() {
+                    if let Some((_, _, resume, stack)) = context.first_irq {
+                        if (m.rip, m.frame.gpr[prisma_runtime::executor::gpr::RSP])
+                            == (resume, stack)
+                        {
+                            context.resumed = Some(steps + 1);
+                        }
+                    }
+                }
                 if step == Step::Translated {
                     jit += 1;
                 }
@@ -615,6 +662,11 @@ fn trace(
                     (0xffff_ffff_81ce_36fb, 0xf43d_1c75_057c_e737)
                 ),
                 1_177_978_560 => assert_eq!((m.rip, m.frame.gpr[1]), (0xffff_ffff_81ce_36fe, 0)),
+                1_179_599_282 => assert_eq!(
+                    (m.rip, path),
+                    (0xffff_ffff_8148_4928, 0xc6e2_a849_e2da_72a9)
+                ),
+                1_179_599_283 => assert_eq!(m.rip, 0xffff_ffff_8148_4930),
                 _ => {}
             }
         }
@@ -624,6 +676,12 @@ fn trace(
             }
         }
         last = pc;
+        if m.serial.tx.len() != serial_len {
+            serial_len = m.serial.tx.len();
+            if panic_line(&m.serial.tx) {
+                break Error::GuestPanic;
+            }
+        }
         if m.control.halted && !m.can_wake() {
             context.maskable = m.control.accepts_maskable(&m.frame);
             break Error::Control(Fault::Halted);
@@ -674,6 +732,7 @@ fn run(
     let r = trace(m, limit, progress);
     let reason = match r.reason {
         Error::Control(Fault::Halted) => r.context.halt_summary(),
+        Error::GuestPanic => "Pánico del kernel invitado · ver COM1".into(),
         Error::Cancelled => "Prueba detenida".into(),
         Error::Unsupported => "Instrucción pendiente".into(),
         Error::Limit if r.steps >= limit => "Límite de instrucciones".into(),
@@ -695,6 +754,7 @@ fn run(
             None => format!("Entrada ELF {:#x} pendiente\n", e.address),
         },
     };
+    let interrupts = r.context.irq_summary();
     let (name, digest) = if r.check.size == 0 {
         ("1 MiB en 0x1000000".to_owned(), r.output)
     } else {
@@ -711,7 +771,7 @@ fn run(
          Traza {:016x}\nÚltima {:#x}\n\
          {stop}\n\
          SHA-256 de {name}\n{digest}\n\
-         {jump}Sin initrd ni disco. Arranque incompleto.\n\
+         {jump}{interrupts}Sin initrd ni disco. Arranque incompleto.\n\
          COM1 · {} bytes omitidos\n{}",
         r.entry,
         r.steps,
@@ -729,6 +789,23 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn panic_detection_waits_for_a_complete_kernel_line() {
+        let line=b"boot\r\n[    0.003333] Kernel panic - not syncing: Attempted to kill the idle task!\r\n";
+        assert!(!panic_line(&line[..line.len() - 1]));
+        assert!(panic_line(line));
+        assert!(!panic_line(
+            b"previous Kernel panic - not syncing: marker\n"
+        ));
+        assert!(!panic_line(b"Calibrating delay loop...\n"));
+        let mut context = StopContext::default();
+        assert!(context.irq_summary().is_empty());
+        context.first_irq = Some((48, 12, 0x4000, 0x5000));
+        assert!(context.irq_summary().contains("pendiente"));
+        context.resumed = Some(82);
+        assert!(context.irq_summary().contains("IRETQ verificado en 82"));
+    }
+
     #[test]
     fn malformed_or_unapproved_image_never_enters_cpu() {
         for n in [0, 1, 511, 623, 624, 1024, 4096] {
@@ -779,7 +856,12 @@ mod tests {
             assert_eq!(r.check.digest, REFERENCE[4]);
         }
         if limit >= 983_936_039 {
-            assert!(r.steps >= limit.min(1_177_978_560), "{r:?}");
+            assert!(r.steps >= limit.min(1_179_599_283), "{r:?}");
+        }
+        if limit >= 1_179_599_282 {
+            assert!(r.serial.contains("legacy console [ttyS0] enabled"));
+            assert!(r.serial.contains("legacy bootconsole [earlyser0] disabled"));
+            assert!(r.serial.contains("APIC: Keep in PIC mode(8259)"));
         }
         if limit >= 1_177_978_559 {
             assert!(r.serial.contains("clocksource: jiffies:"));
@@ -800,6 +882,7 @@ mod tests {
             assert!(r.serial.contains("Poking KASLR using i8254"));
         }
         assert_eq!(r.moved, Some(0x4da4bc0));
+        assert_ne!(r.reason, Error::GuestPanic, "{r:?}");
         assert_eq!(r.dropped, 0);
         assert!(!r.serial.contains("WRMSR to 0xc0000083"));
         if limit >= 1_028_945_432 {

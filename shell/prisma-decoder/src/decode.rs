@@ -8087,7 +8087,10 @@ fn decode_pop_r(prefixes: &PrefixSet, opcode: u8, stmts: &mut Vec<Stmt>) -> usiz
             size: OpSize::I64,
         }),
     ));
-    stmts.push(Stmt::new(None, Op::RspAdjust(RspAdjust { delta_bytes: 8 })));
+    // POP RSP replaces the incremented pointer with the loaded value.
+    if reg != Gpr::Rsp {
+        stmts.push(Stmt::new(None, Op::RspAdjust(RspAdjust { delta_bytes: 8 })));
+    }
     1
 }
 
@@ -8129,7 +8132,10 @@ fn decode_pop_rm(
                 size: OpSize::I64,
             }),
         ));
-        stmts.push(Stmt::new(None, Op::RspAdjust(RspAdjust { delta_bytes: 8 })));
+        // POP RSP replaces the incremented pointer with the loaded value.
+        if dst_reg != Gpr::Rsp {
+            stmts.push(Stmt::new(None, Op::RspAdjust(RspAdjust { delta_bytes: 8 })));
+        }
         Ok(2)
     } else {
         let (addr, used) = emit_addr_with_size(modrm, prefixes, bytes, cursor + 1, stmts)?;
@@ -15583,6 +15589,28 @@ mod tests {
                 }),
             )
         );
+    }
+
+    #[test]
+    fn pop_rsp_keeps_loaded_pointer_but_pop_r12_increments() {
+        for code in [
+            &[0x5c][..],
+            &[0x8f, 0xc4],
+            &[0x41, 0x5c],
+            &[0x41, 0x8f, 0xc4],
+        ] {
+            let pop = decode_one(code, 0).unwrap();
+            let extended = code[0] == 0x41;
+            let dst = if extended { Gpr::R12 } else { Gpr::Rsp };
+            assert!(matches!(pop.stmts[2].op,Op::StoreReg(StoreReg{reg,..}) if reg==dst));
+            assert_eq!(
+                pop.stmts
+                    .iter()
+                    .filter(|s| matches!(s.op, Op::RspAdjust(_)))
+                    .count(),
+                usize::from(extended)
+            );
+        }
     }
 
     #[test]

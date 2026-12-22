@@ -259,7 +259,11 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             && matches!(bytes[0],0x64..=0x66 | 0xc0 | 0xc1 | 0xd0..=0xd3 | 0xf6 | 0xf7 | 0x40..=0x4f)
         {
             match super::scalar::operands(&bytes[..n]) {
-                [] | [0xf6 | 0xf7 | 0xc0 | 0xc1 | 0xd0..=0xd3] if n < bytes.len() => continue,
+                [] | [15] | [15, 0xbc | 0xbd] | [0xf6 | 0xf7 | 0xc0 | 0xc1 | 0xd0..=0xd3]
+                    if n < bytes.len() =>
+                {
+                    continue
+                }
                 [0xc0 | 0xc1 | 0xd0..=0xd3, 0..=0xbf, ..] => {
                     match prisma_decoder::system_shift_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
                         Ok(_) => return Ok(bytes),

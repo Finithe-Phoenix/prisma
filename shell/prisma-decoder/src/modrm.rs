@@ -435,6 +435,57 @@ pub fn system_shift_memory64(
     })
 }
 
+/// A paged source for BSF or BSR, with the destination decoded before access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryScan {
+    pub destination: Gpr,
+    pub offset: u64,
+    pub segment: Option<SegmentReg>,
+    pub size: OpSize,
+    pub reverse: bool,
+    pub bytes_consumed: usize,
+}
+
+/// The direct-boot CPU does not expose BMI1 or ABM. F3 keeps legacy semantics.
+pub fn system_scan_memory64(
+    bytes: &[u8],
+    pc: u64,
+    registers: &[u64; 16],
+) -> Result<MemoryScan, super::DecodeError> {
+    use super::DecodeError;
+    let (p, start) = crate::prefixes::parse_prefixes(bytes, 0);
+    let op = *bytes.get(start).ok_or(DecodeError::Truncated)?;
+    if op != 15
+        || p.addr_override
+        || p.lock
+        || !matches!(p.rep, None | Some(0xf3))
+        || p.vex.is_some()
+        || !matches!(p.segment, None | Some(SegmentReg::Fs | SegmentReg::Gs))
+    {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let op = *bytes.get(start + 1).ok_or(DecodeError::Truncated)?;
+    if !matches!(op, 0xbc | 0xbd) {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    let (mr, next) = parse_modrm(bytes, start + 2)?;
+    if mr.mod_ == 3 {
+        return Err(DecodeError::InvalidModRm(start + 2));
+    }
+    let (offset, bytes_consumed) = system_address64(bytes, pc, registers, &p, mr, next)?;
+    if bytes_consumed > 15 {
+        return Err(DecodeError::UnsupportedOpcode(op));
+    }
+    Ok(MemoryScan {
+        destination: gpr_from_index(mr.reg | (u8::from(p.rex.r) << 3)),
+        offset,
+        segment: p.segment,
+        size: crate::prefixes::operand_size(&p, true),
+        reverse: op == 0xbd,
+        bytes_consumed,
+    })
+}
+
 fn system_address64(
     bytes: &[u8],
     pc: u64,
@@ -473,6 +524,45 @@ fn system_address64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_scan_uses_exact_end_and_respects_prefixes() {
+        let mut regs = [0; 16];
+        regs[13] = 0x5000;
+        regs[12] = 4;
+        let code = [0x4c, 15, 0xbd, 0x2d, 0xf0, 0xc9, 0xb6, 2];
+        for end in 0..code.len() {
+            assert_eq!(
+                system_scan_memory64(&code[..end], 0, &regs),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let scan = system_scan_memory64(&code, 0xffff_ffff_8148_4928, &regs).unwrap();
+        assert_eq!(
+            (
+                scan.offset,
+                scan.size,
+                scan.destination as u8,
+                scan.bytes_consumed,
+                scan.reverse
+            ),
+            (0xffff_ffff_83ff_1320, OpSize::I64, 13, 8, true)
+        );
+        let scan = system_scan_memory64(&[0x65, 0x66, 0x43, 15, 0xbc, 0x4c, 0xa5, 0xff], 0, &regs)
+            .unwrap();
+        assert_eq!(
+            (scan.offset, scan.size, scan.segment, scan.reverse),
+            (0x500f, OpSize::I16, Some(SegmentReg::Gs), false)
+        );
+        for code in [
+            &[0xf0, 15, 0xbd, 0][..],
+            &[0x67, 15, 0xbd, 0],
+            &[15, 0xbd, 0xc0],
+            &[0xf2, 15, 0xbc, 0],
+        ] {
+            assert!(system_scan_memory64(code, 0, &regs).is_err());
+        }
+    }
 
     #[test]
     fn divisor_uses_sib_displacement_and_instruction_end() {

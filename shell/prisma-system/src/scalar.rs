@@ -225,6 +225,7 @@ fn supported(code: &[u8]) -> bool {
         | 0xe8
         | 0xe9
         | 0xeb, ..] => true,
+        [0x8f, 0xc0..=0xc7] => matches!(code, [0x8f, _] | [0x40..=0x4f, 0x8f, _]),
         [0x80 | 0x81 | 0x83, _, ..] => true,
         [0xff, m, ..] => matches!((m >> 3) & 7, 0 | 1 | 2 | 4 | 6),
         [0xf6 | 0xf7, m, ..] => {
@@ -778,8 +779,12 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         }
         let [mr] = m.fetch::<1>(pc.wrapping_add(2))?;
         let bytes = [second, 15, op, mr];
-        let len = special_op(m, &bytes[1 - prefix as usize..])?.ok_or(Error::Unsupported)?;
-        m.rip = m.rip.wrapping_add(1 + len);
+        let len = if mr < 0xc0 {
+            scan_memory(m)?
+        } else {
+            1 + special_op(m, &bytes[1 - prefix as usize..])?.ok_or(Error::Unsupported)?
+        };
+        m.rip = m.rip.wrapping_add(len);
         m.control.after_ordinary();
         m.frame.rflags &= !(1 << 16);
         return Ok(());
@@ -844,6 +849,50 @@ fn check(f: u64, cc: u8) -> bool {
     };
     positive ^ (cc & 1 != 0)
 }
+fn scan_memory(m: &mut Machine) -> Result<u64> {
+    use prisma_ir::SegmentReg;
+    // Fetch only the instruction bytes requested by the addressing decoder.
+    let mut bytes = [0; 15];
+    let mut n = 0;
+    let scan = loop {
+        bytes[n] = m.fetch::<1>(m.rip.wrapping_add(n as u64))?[0];
+        n += 1;
+        match prisma_decoder::system_scan_memory64(&bytes[..n], m.rip, &m.frame.gpr) {
+            Ok(scan) => break scan,
+            Err(DecodeError::Truncated) if n < bytes.len() => continue,
+            Err(_) => return Err(Error::Unsupported),
+        }
+    };
+    let base = match scan.segment {
+        None => 0,
+        Some(SegmentReg::Fs) => m.frame.fs_base,
+        Some(SegmentReg::Gs) => m.frame.gs_base,
+        _ => return Err(Error::Unsupported),
+    };
+    let src = read(m, base.wrapping_add(scan.offset), scan.size)?;
+    commit_scan(m, scan.destination as usize, scan.reverse, scan.size, src);
+    Ok(scan.bytes_consumed as u64)
+}
+
+fn commit_scan(m: &mut Machine, dest: usize, reverse: bool, size: Size, src: u64) {
+    if src == 0 {
+        m.frame.rflags |= ZF;
+        return;
+    }
+    m.frame.rflags &= !ZF;
+    let index = if reverse {
+        63 - src.leading_zeros()
+    } else {
+        src.trailing_zeros()
+    };
+    let high = if size == Size::I16 {
+        m.frame.gpr[dest] & !0xffff
+    } else {
+        0
+    };
+    m.frame.gpr[dest] = high | u64::from(index);
+}
+
 fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
     use prisma_decoder::Divisor;
     use prisma_ir::SegmentReg;
@@ -903,6 +952,9 @@ fn divide(m: &mut Machine, code: &[u8]) -> Result<u64> {
 
 // Long-mode operations outside the general IR interpreter.
 pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
+    if matches!(operands(code), [15, 0xbc | 0xbd, 0..=0xbf, ..]) {
+        return scan_memory(m).map(Some);
+    }
     if matches!(operands(code), [0xc0 | 0xc1 | 0xd0..=0xd3, 0..=0xbf, ..]) {
         return shift_memory(m, code).map(Some);
     }
@@ -951,16 +1003,13 @@ pub(super) fn special_op(m: &mut Machine, code: &[u8]) -> Result<Option<u64>> {
         [15, op @ (0xbc | 0xbd), mr @ 0xc0..=0xff, ..] => {
             let dest = usize::from(((mr >> 3) & 7) | ((rex & 4) << 1));
             let src = m.frame.gpr[rm(*mr)] & if wide { u64::MAX } else { 0xffff_ffff };
-            if src == 0 {
-                m.frame.rflags |= ZF;
-            } else {
-                m.frame.rflags &= !ZF;
-                m.frame.gpr[dest] = u64::from(if *op == 0xbd {
-                    63 - src.leading_zeros()
-                } else {
-                    src.trailing_zeros()
-                });
-            }
+            commit_scan(
+                m,
+                dest,
+                *op == 0xbd,
+                if wide { Size::I64 } else { Size::I32 },
+                src,
+            );
             3
         }
         [15, 0xaf, mr @ 0xc0..=0xff, ..] => {

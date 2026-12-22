@@ -377,7 +377,7 @@ fn prefixed_scans_obey_legacy_cpuid_and_rex() {
     assert_eq!(m.frame.gpr[10], 55);
     m.step(&mut t).unwrap();
     assert_eq!((m.frame.rflags & 64, m.rip), (64, ENTRY + 13));
-    for bytes in [&[0xf3, 0x48, 15, 0xbc, 0x08][..], &[0xf3, 0x49, 0x98]] {
+    for bytes in [&[0xf3, 0x48, 15, 0xbe, 0x08][..], &[0xf3, 0x49, 0x98]] {
         let mut m = raw(bytes);
         assert_eq!(m.step(&mut t), Err(Error::Unsupported));
         assert_eq!(m.rip, ENTRY);
@@ -3906,4 +3906,85 @@ fn reordered_repeat_fetches_only_the_required_opcode_even_with_zero_count() {
     m.rip = ENTRY;
     m.ram.write(ENTRY, &[0x66, 0xf3, 0x90]).unwrap();
     assert_eq!(crate::scalar::repeat(&mut m), Err(Error::Unsupported));
+}
+
+#[test]
+fn paged_bit_scans_use_the_next_rip_and_legacy_f3_semantics() {
+    let mut t = Translator::for_dispatch();
+    for (bytes, expected) in [
+        (&[0x4c, 15, 0xbd, 0x2d, 0xf8, 0x9f, 0, 0][..], 55),
+        (&[0x44, 15, 0xbd, 0x2d, 0xf8, 0x9f, 0, 0], 23),
+        (&[0x66, 0x44, 15, 0xbd, 0x2d, 0xf7, 0x9f, 0, 0], 0x1234_000c),
+        (&[0xf3, 0x4c, 15, 0xbc, 0x2d, 0xf7, 0x9f, 0, 0], 6),
+    ] {
+        let mut m = raw(bytes);
+        m.ram
+            .write(0xc000, &0x0080_0000_0080_1040u64.to_le_bytes())
+            .unwrap();
+        m.frame.gpr[13] = 0x1234_ffff;
+        m.frame.rflags = 0x47;
+        m.frame.cf = 1;
+        m.step(&mut t).unwrap();
+        assert_eq!(
+            (m.frame.gpr[13], m.frame.rflags, m.rip),
+            (expected, 7, ENTRY + bytes.len() as u64)
+        );
+        m.rip = ENTRY;
+        m.ram.write(0xc000, &[0; 8]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!((m.frame.gpr[13], m.frame.rflags), (expected, 0x47));
+    }
+    let mut m = raw(&[0xf3, 0x48, 15, 0xbc, 0x08]);
+    m.frame.gpr[0] = 0xc000;
+    m.step(&mut t).unwrap();
+    assert_eq!((m.frame.gpr[1], m.rip), (0, ENTRY + 5));
+}
+
+#[test]
+fn bit_scan_page_fault_preserves_destination_and_flags_before_retry() {
+    for seg in [0x64, 0x65] {
+        let mut m = raw(&[seg, 0x48, 15, 0xbd, 0x08]);
+        if seg == 0x64 {
+            m.frame.fs_base = 0xd000;
+        } else {
+            m.frame.gs_base = 0xd000;
+        }
+        m.ram.write(0xdffc, &[1; 4]).unwrap();
+        m.frame.gpr[0] = 0xffc;
+        m.frame.gpr[1] = 0x8765;
+        m.frame.rflags = 0x47;
+        let code = instruction(&mut m).unwrap();
+        assert_eq!(system(&mut m, &code), Err(Error::PageFault(0)));
+        assert_eq!(
+            (m.control.cr2, m.rip, m.frame.gpr[1], m.frame.rflags),
+            (0xe000, ENTRY, 0x8765, 0x47)
+        );
+        m.ram.write(0xb070, &0xa003u64.to_le_bytes()).unwrap();
+        m.ram.write(0xa000, &(1u32 << 31).to_le_bytes()).unwrap();
+        m.step(&mut Translator::for_dispatch()).unwrap();
+        assert_eq!((m.rip, m.frame.gpr[1], m.frame.rflags), (ENTRY + 5, 63, 7));
+    }
+}
+
+#[test]
+fn pop_rsp_restores_interrupt_stack_without_skipping_a_return_address() {
+    let mut t = Translator::for_dispatch();
+    for code in [&[0x5c][..], &[0x8f, 0xc4]] {
+        let mut m = raw(code);
+        m.frame.gpr[RSP] = 0xc000;
+        m.ram.write(0xc000, &0xd000u64.to_le_bytes()).unwrap();
+        m.ram.write(0xd000, &(ENTRY + 17).to_le_bytes()).unwrap();
+        m.ram.write(ENTRY + code.len() as u64, &[0xc3]).unwrap();
+        m.step(&mut t).unwrap();
+        assert_eq!(m.frame.gpr[RSP], 0xd000);
+        m.step(&mut t).unwrap();
+        assert_eq!((m.frame.gpr[RSP], m.rip), (0xd008, ENTRY + 17));
+        let mut m = raw(code);
+        m.frame.gpr[RSP] = 0xdffc;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::PageFault(0))
+        );
+        assert_eq!((m.frame.gpr[RSP], m.rip), (0xdffc, ENTRY));
+    }
 }

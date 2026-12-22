@@ -15,6 +15,7 @@ pub(super) enum Error {
     Address,
     Divide,
     Shutdown,
+    GuestPanic,
     Cancelled,
     Image,
     Port(u16),
