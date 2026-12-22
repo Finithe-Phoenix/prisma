@@ -159,6 +159,9 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
                         m.control.paging.flush();
                     }
                 }
+                SystemMemory::Sgdt | SystemMemory::Sidt => {
+                    m.store_table64(addr, op == SystemMemory::Sidt)?
+                }
                 SystemMemory::Lgdt | SystemMemory::Lidt => {
                     m.load_table(addr, op == SystemMemory::Lidt)?
                 }

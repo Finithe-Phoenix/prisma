@@ -218,6 +218,8 @@ fn gpr_from_sib_index(index: u8, prefixes: &PrefixSet) -> Gpr {
 /// Memory forms of the descriptor-table and TLB operations used in long mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemMemory {
+    Sgdt,
+    Sidt,
     Lgdt,
     Lidt,
     Invlpg,
@@ -239,6 +241,8 @@ pub fn system_memory64(
     }
     let (mr, offset) = parse_modrm(bytes, start + 2)?;
     let op = match mr.reg {
+        0 => SystemMemory::Sgdt,
+        1 => SystemMemory::Sidt,
         2 => SystemMemory::Lgdt,
         3 => SystemMemory::Lidt,
         7 => SystemMemory::Invlpg,
@@ -524,13 +528,16 @@ mod tests {
 
     #[test]
     fn system_memory_uses_64_bit_addressing_and_only_consumes_its_operand() {
-        use super::SystemMemory::{Invlpg, Lgdt, Lidt};
+        use super::SystemMemory::{Invlpg, Lgdt, Lidt, Sgdt, Sidt};
         let mut regs = [0; 16];
         regs[7] = 0x1234;
         regs[12] = 5;
         regs[13] = 0x3000;
         for (bytes, op, expected) in [
-            (&[15, 1, 0x1f][..], Lidt, 0x1234),
+            (&[15, 1, 0x44, 0x24, 6][..], Sgdt, 6),
+            (&[0x43, 15, 1, 0x4c, 0xa5, 0xfc], Sidt, 0x3010),
+            (&[15, 1, 0x0d, 0xf9, 0xff, 0xff, 0xff], Sidt, 0x2000),
+            (&[15, 1, 0x1f], Lidt, 0x1234),
             (&[0x43, 15, 1, 0x54, 0xa5, 0xfc], Lgdt, 0x3010),
             (&[15, 1, 0x1d, 0xf9, 0xff, 0xff, 0xff], Lidt, 0x2000),
             (
@@ -553,6 +560,9 @@ mod tests {
         }
         for bytes in [
             &[15, 1, 0xdf][..],
+            &[15, 1, 0xc0],
+            &[15, 1, 0xc8],
+            &[0xf0, 15, 1, 0x08],
             &[15, 1, 0xf8],
             &[15, 1, 0x20],
             &[0x67, 15, 1, 0x1f],

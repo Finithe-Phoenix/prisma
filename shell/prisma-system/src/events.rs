@@ -264,6 +264,20 @@ impl Machine {
         Ok(())
     }
 
+    pub(super) fn store_table64(&mut self, addr: u64, idt: bool) -> Result<()> {
+        // The current CR4 mask excludes UMIP. Check it before any memory
+        // access so extending that mask cannot silently expose these registers.
+        const UMIP: u64 = 1 << 11;
+        if self.control.paging.read(4) & UMIP != 0 {
+            self.privileged()?;
+        }
+        let table = if idt { self.idtr } else { self.gdtr };
+        let mut data = [0; 10];
+        data[..2].copy_from_slice(&table.limit.to_le_bytes());
+        data[2..].copy_from_slice(&table.base.to_le_bytes());
+        self.store(addr, &data, self.control.cpl)
+    }
+
     // LGDT and LIDT have a 32-bit base until CS.L becomes active.
     pub(super) fn load_table(&mut self, addr: u64, idt: bool) -> Result<()> {
         self.privileged()?;

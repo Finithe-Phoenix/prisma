@@ -2977,3 +2977,86 @@ fn fs_movsxd_sib_retries_a_split_read_before_replacing_the_index() {
         assert_eq!(m.decoded.hits, 1);
     }
 }
+
+#[test]
+fn kernel_sgdt_writes_the_packed_guest_table_at_rsp_plus_six() {
+    let mut m = raw(&[15, 1, 0x44, 0x24, 6, 15, 1, 0x4c, 0x24, 0x16]);
+    let mut t = Translator::for_dispatch();
+    let mut table = [0; 10];
+    table[..2].copy_from_slice(&0x0123u16.to_le_bytes());
+    table[2..].copy_from_slice(&0xffff_ffff_8100_4000u64.to_le_bytes());
+    m.ram.write(0xc000, &table).unwrap();
+    m.load_table(0xc000, false).unwrap();
+    let idt = [0xff, 0xf, 0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0];
+    m.ram.write(0xc000, &idt).unwrap();
+    m.load_table(0xc000, true).unwrap();
+    m.ram.write(0xc000, &[0; 10]).unwrap();
+    m.frame.gpr[RSP] = 0x8fe0;
+    m.frame.rflags = 0x247;
+    m.frame.cf = 1;
+    let before = m.frame.gpr;
+    m.ram.write(0x8fe0, &[0x55; 33]).unwrap();
+    m.step(&mut t).unwrap();
+    assert_eq!(m.rip, ENTRY + 5);
+    assert_eq!(m.ram.read(0x8fe6), Ok(table));
+    assert_eq!(m.ram.word(0x8fe8), Ok(0xffff_ffff_8100_4000));
+    m.step(&mut t).unwrap();
+    assert_eq!(m.ram.read(0x8ff6), Ok(idt));
+    for addr in [0x8fe0, 0x8ff0] {
+        assert_eq!(m.ram.read(addr), Ok([0x55; 6]));
+    }
+    assert_eq!(m.ram.read(0x9000), Ok([0x55]));
+    assert_eq!((m.rip, m.frame.gpr), (ENTRY + 10, before));
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x247, 1));
+}
+
+#[test]
+fn user_table_store_checks_both_pages_and_retries_without_partial_data() {
+    for (mr, idt) in [(7, false), (15, true)] {
+        let mut m = raw(&[15, 1, mr]);
+        let packed = [0x78, 0, 0x21, 0x43, 0x65, 0x87, 0, 0, 0, 0];
+        m.ram.write(0xc000, &packed).unwrap();
+        m.load_table(0xc000, idt).unwrap();
+        m.control.cpl = 3;
+        m.frame.gpr[7] = 0xaffc;
+        m.ram.write(0xaffc, &[0xee; 4]).unwrap();
+        let before = (m.frame.gpr, m.frame.rflags, m.frame.cf);
+        assert_eq!(system(&mut m, &[15, 1, mr]), Err(Error::PageFault(7)));
+        assert_eq!((m.rip, m.control.cr2), (ENTRY, 0xb000));
+        assert_eq!(m.ram.read(0xaffc), Ok([0xee; 4]));
+        assert_eq!((m.frame.gpr, m.frame.rflags, m.frame.cf), before);
+        m.ram.write(0xb058, &0xd007u64.to_le_bytes()).unwrap();
+        m.control.paging.flush();
+        m.step(&mut Translator::for_dispatch()).unwrap();
+        assert_eq!(m.rip, ENTRY + 3);
+        assert_eq!(m.load::<10>(0xaffc, 3), Ok(packed));
+    }
+}
+
+#[test]
+fn saved_gdt_restores_the_table_used_by_ltr() {
+    let mut m = raw(&[
+        15, 1, 0x44, 0x24, 6, // SGDT [RSP+6]
+        15, 1, 0x17, // LGDT [RDI]
+        15, 1, 0x54, 0x24, 6, // LGDT [RSP+6]
+        15, 0, 0xd8, // LTR AX
+    ]);
+    let mut t = Translator::for_dispatch();
+    m.frame.gpr[RSP] = 0x8ff0;
+    m.frame.gpr[7] = 0xc000;
+    m.frame.gpr[0] = 0x40;
+    m.ram.write(0xc000, &[0; 10]).unwrap();
+    m.ram.write(0xc020, &0x7fu16.to_le_bytes()).unwrap();
+    m.ram.write(0xc022, &GDT.to_le_bytes()).unwrap();
+    let available = 0x8900_0000_0067u64 | (TSS << 16);
+    m.ram
+        .write(GDT + 0x40, &u128::from(available).to_le_bytes())
+        .unwrap();
+    m.load_table(0xc020, false).unwrap();
+    for _ in 0..4 {
+        m.step(&mut t).unwrap();
+    }
+    assert_eq!(m.rip, ENTRY + 16);
+    assert_eq!(m.ram.word(0x8ff8), Ok(GDT));
+    assert_eq!(m.ram.word(GDT + 0x40), Ok(available | (2 << 40)));
+}
