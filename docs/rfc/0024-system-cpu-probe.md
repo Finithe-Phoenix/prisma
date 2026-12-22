@@ -478,3 +478,116 @@ DEC de memoria con esos segmentos en los subopcodes 0 y 1 de FF. La
 dirección segmentada se calcula en cada ejecución a partir de la base
 vigente, aun si la decodificación estaba en caché. Las formas indirectas
 de control de flujo de FF con esos prefijos continúan fuera del perfil.
+
+### SETcc con destino en memoria · 0.31
+
+Se aceptan las 16 condiciones con ModR/M de memoria en la CPU de
+sistema. El decodificador utiliza Select y una escritura de ocho bits.
+SETP y SETNP en memoria leen PF mediante LoadRflags y una comparación
+temporal, igual que las pruebas de paridad de los saltos. El mismo
+mecanismo evalúa el acarreo para SETB y SETAE. Las banderas temporales
+no se copian al estado arquitectónico. El camino de registro de la CPU
+de sistema mantiene su tratamiento de AH a BH y de REX.
+
+Con un acierto de caché se vuelven a leer registros y banderas. La MMU
+valida el destino aun cuando el resultado sea cero. La CPU solo avanza
+RIP después de escribir el byte. LOCK queda excluido y los accesos
+a memoria permanecen en el intérprete de IR. No cambia el CPUID.
+
+### Operaciones con LOCK en la ALU · 0.32
+
+Se admiten ADD, OR, AND, SUB y XOR cuando el destino es memoria y la
+fuente un registro o un inmediato. Las comprobaciones del ModR/M
+excluyen los destinos de registro, CMP, ADC y SBB de esta ampliación.
+Se mantiene el contrato de propiedad exclusiva de la RAM durante el
+paso de la única vCPU. Antes de incorporar SMP habrá que verificar otra
+vez la atomicidad y el orden de memoria.
+
+En la caché de decodificación se clasifica el acceso de lectura para
+escritura una vez por instrucción. Cuando los bytes siguen vigentes, se
+usa esa clasificación con los registros y traducciones actuales. Para
+estas cinco operaciones con y sin LOCK se validan las dos páginas antes
+de leer un operando partido y se conserva el error de escritura. Los
+cambios a memoria y banderas se publican después de comprobar el destino.
+
+En Linux x86-64, `differential_locked_alu_against_native_x86_64` usa
+instrucciones nativas con datos locales para contrastar 80 casos de
+fuente registro. Se comparan los ocho bytes completos, la fuente y las
+banderas definidas. AF queda fuera de la comparación en las operaciones
+lógicas. Las pruebas portátiles cubren inmediatos, direcciones relativas
+a RIP, fallo de escritura y reintento.
+
+### Lectura de selectores y retorno por IRETQ · 0.33
+
+La ruta de sistema acepta [MOV desde un registro de segmento](https://www.felixcloutier.com/x86/mov)
+en modo largo con dirección de 64 bits. El operando contiene el selector
+visible de ES, CS, SS, DS, FS o GS. Se conservan las bases de FS y GS.
+El destino de 16 bits preserva el resto del registro. Los destinos de
+32 y 64 bits se extienden con ceros. En memoria se escriben dos bytes
+incluso con REX.W. Los selectores reservados y los prefijos fuera del
+perfil se rechazan. No se modifica la ruta de modo usuario.
+
+El decodificador comparte el cálculo de dirección de las tablas y
+de INVLPG. La lectura de código se detiene en cuanto el ModR/M, SIB
+y desplazamiento están completos. El destino de memoria pasa por la
+MMU antes de avanzar RIP. Se prueba una escritura partida con fallo
+en la segunda página y reintento. El programa de control conserva las
+instrucciones originales de Parrot desde MOV EAX,SS hasta IRETQ y
+verifica el marco de cinco palabras tanto con SS nulo como con SS de
+datos de núcleo. Las comprobaciones de descriptores y privilegios las
+realiza el mismo IRETQ que ejecuta la CPU del APK.
+
+### XOR entre registros con prefijos CS · 0.34
+
+El [código de llamadas estáticas de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/static_call.c)
+incluye una secuencia de cinco bytes para poner EAX a cero en el espacio
+de un CALL. En modo largo la ruta de sistema admite uno o más prefijos
+CS seguidos de 31 con ModR/M de registro y respeta el límite de quince
+bytes. El decodificador y el traductor ordinarios reciben la instrucción
+completa. La ruta nueva excluye operandos de memoria y combinaciones con
+LOCK. Se conserva la longitud y cada byte de la clave para volver a
+validar el código antes de reutilizar IR o bloques ejecutables.
+
+La prueba sobre código modificable empieza con un CALL, lo reemplaza
+por XOR, repite la instrucción y modifica únicamente el ModR/M final.
+Se verifican RAX, RSP, RIP y las banderas definidas. En la S9 Ultra se
+exigen un acierto del JIT y un reemplazo, y se vuelve a ejecutar el CALL.
+El ensayo del kernel en WSL comprueba por separado los bytes de la RAM
+invitada antes y después del cambio. Las comprobaciones de direcciones
+específicas de la imagen se compilan únicamente en las pruebas.
+
+### IN y OUT de 8, 16 y 32 bits · 0.36
+
+La CPU acepta las formas de [IN](https://www.felixcloutier.com/x86/in)
+y [OUT](https://www.felixcloutier.com/x86/out) con DX o puerto inmediato
+en el perfil largo. Se extrae el ancho del opcode y del prefijo 66.
+Se verifica CPL frente a IOPL antes del dispositivo. La protección sigue
+siendo conservadora mientras falte el mapa de permisos de E/S de la TSS.
+Las lecturas a AL o AX conservan los bits superiores y las lecturas a
+EAX extienden con ceros. Los puertos ajenos al perfil devuelven un
+error sin avanzar RIP. No se reenvía E/S al anfitrión.
+
+El [acceso PCI temprano de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/pci/early.c)
+escribe la dirección en 0xCF8 y consulta datos entre 0xCFC y 0xCFF.
+En [el mecanismo 1 de PCI](https://wiki.osdev.org/PCI),
+el perfil implementa el registro de dirección convencional de 32 bits
+por máquina, con espacio de 256 bytes por función. Solo se aceptan
+transferencias alineadas en la ventana de datos habilitada. Las
+funciones ausentes devuelven unos del ancho solicitado y las escrituras
+no crean estado de dispositivo. Un acceso a la ventana deshabilitada
+queda como puerto sin implementar.
+
+Este perfil tiene el bus vacío. Faltan la incorporación de funciones,
+BAR, interrupciones y los dispositivos VirtIO de F3-SYS-002.
+COM1 conserva su interfaz de ocho bits. El registro de configuración
+se reinicia con la máquina y no tiene recursos externos.
+### AF en las operaciones lógicas de la ALU · 0.36
+
+[XOR](https://www.felixcloutier.com/x86/xor) deja AF indefinida.
+Para que el resultado de PUSHFQ sea reproducible, el intérprete de
+sistema conserva el valor anterior de AF en XOR, OR y AND, igual que
+el traductor ARM64 cuando el decodificador omite el productor de AF.
+PF se calcula a partir del resultado. CMPXCHG sigue calculando AF y PF
+con la resta, incluso cuando el IR de comparación omite esos campos.
+Las pruebas cubren ambos valores iniciales de AF, la secuencia de pila
+observada en el kernel y actualizaciones de memoria con LOCK.

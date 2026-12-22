@@ -4,6 +4,186 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Consultas PCI tempranas · APK 0.36-lab
+
+En la SM-X910, seleccionar **Kernel amd64** y **Prueba extensa**.
+Se ejecuta el vmlinuz amd64 de Parrot 7.5 con el motor Rust de Prisma.
+El kernel usa OUT DX,EAX para seleccionar una dirección de configuración
+en 0xCF8 e IN AX,DX para leer una palabra. La máquina de esta prueba
+tiene un bus PCI vacío. La lectura devuelve 0xffff. Se superó la
+parada de 0.34 en 30 965 pasos. Aún faltan la consola interactiva,
+los dispositivos de almacenamiento, el initramfs y la carga desde la ISO.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 016 562 668 |
+| Huella de RIP y registros generales | `91308290c3625ac8` |
+| JIT en la SM-X910 | 438 572 695 instrucciones y 436 930 943 aciertos |
+| Reutilizaciones de IR | 923 998 211 |
+| Última instrucción completada | 0xffffffff83ae0810 |
+| Operación pendiente | `86 e0` en 0xffffffff83ae0815 |
+| SHA-256 del APK instalado | `ff4fbbd160b2952a440f1abdbb01e8550b70a86113d5041665a10a25a46c1882` |
+| SHA-256 del informe extenso | `23424b82c6dbe00078f9eb42a0313b5f8a360197deb775ecb338580e6528d793` |
+
+### Próximo trabajo de CPU en Rust
+
+El ELF contiene MOV ECX,123, XCHG AL,AH y REP MOVSD. Comprobar el
+intercambio de ambos bytes del mismo registro conservando las banderas
+y los bits superiores. Con REX cambia la selección de los registros de
+ocho bits. Revisar `byte_index` y `jit_safe` en
+[scalar.rs](../../shell/prisma-system/src/scalar.rs). El
+[decodificador](../../shell/prisma-decoder/src/decode.rs) ya genera
+las dos cargas antes de ambas escrituras de registro. Tratar por separado
+el caso de memoria. Su dirección relativa a RIP aún necesita el PC final
+y AtomicXchg requiere validación de escritura, incluso sin LOCK.
+No ampliar CPUID con estas pruebas.
+
+### Discrepancia de 0.35 y corrección en 0.36
+
+El APK 0.35 de diagnóstico local tenía SHA-256
+`d88d79e322aa29418e497c897d041d894b871705df407f8212f724b5f78d51d6`.
+Los dos motores llegaron al mismo punto, pero la huella de WSL era
+`cfb74308b3e05a4b` y la de ARM64 era `91308290c3625ac8`.
+Se compararon 30 966 pasos desde 1 016 531 703. Coincidieron todos los
+RIP y hubo 330 diferencias de registros. Tras SUB RSP,0x88 y XOR EAX,EAX
+en 0xffffffff8143622a, el estado de las banderas enmascaradas era
+0x44 en el intérprete y 0x54 en ARM64. Tras PUSHFQ, el primer cambio
+en los registros generales fue POP RAX en 0xffffffff8217bed5, paso
+1 016 542 061. Ahora la prueba extensa comprueba ese RIP, los bits bajos
+relevantes de RAX, la huella intermedia y la huella del último paso.
+
+En el directorio de registros se conservaron `sys001iProbeAC.log`
+(101, conflicto de archivos de diagnóstico) y `sys001iProbeAC2.log`
+(0, prueba aislada). Se retiró esa instrumentación temporal.
+`sys001acAfRed.log` reprodujo 0x246 en lugar de 0x256 (101).
+Una primera corrección demasiado amplia afectó a CMPXCHG
+(`sys001adtest.log`, 101). La corrección final conserva AF solo en las
+operaciones lógicas de la ALU. Las pruebas y Clippy pasaron en
+`sys001adRetrytest.log` y `sys001adRetryclippy.log`. También pasaron
+ASan, Clippy de Android ARM64, las 301 pruebas del decodificador y
+5 de integración, 22 pruebas Android locales y las 1 188 de CTest.
+
+### Procedimiento y resultados de 0.31 a 0.36
+
+Cada APK usa la misma imagen privada de Parrot 7.5, una vCPU y 96 MiB
+de RAM. En **Kernel amd64**, comparar el resultado breve y el de
+**Prueba extensa**. Repetir tres veces junto con **CPU x86-64**.
+Son 54 informes. Se cotejaron por SHA-256 los grupos de tres de cada
+tipo y versión. La interfaz muestra pasos incluidos los eventos de
+excepción. El contador de JIT cubre instrucciones traducidas ejecutadas.
+
+| APK | Commit | Pruebas WSL | Pruebas en la SM-X910 |
+| --- | --- | --- | --- |
+| 0.31 | `314086b1` | 109 | 107 |
+| 0.32 | `3aac99e3` | 114 | 111 |
+| 0.33 | `a7a77aab` | 118 | 115 |
+| 0.34 | `b8f4740c` | 120 | 117 |
+| 0.35 | diagnóstico local | 125 | 122 |
+| 0.36 | `a1f78921` | 127 | 124 |
+
+Las columnas cuentan pruebas de prisma-system. Las pruebas nativas de
+referencia x86-64 solo se ejecutan en WSL y la imagen real de la tableta
+se comprueba a través del APK. Salvo la discrepancia de 0.35, el recorrido extenso de
+WSL con intérprete y el de la tableta con JIT coinciden en pasos, huella
+de RIP y registros, última dirección y punto de parada. Se comprobaron
+cinco muestras del ELF en WSL, los 64 253 108 bytes de la última muestra
+en el paso 983 902 208 y la entrada a 0x3adeec0 en el paso 983 936 039.
+
+La serie se reproduce en Ubuntu 22.04 con el procedimiento de prueba
+extensa de este archivo y `PRISMA_LAB_STEPS=4294967295`. En
+`~/prisma-logs/F3-WN-019-20261221/` consultar `sys001iEntryY.log`,
+`sys001iEntryZ.log`, `sys001iEntryAA.log`, `sys001iEntryAB.log`,
+`sys001iEntryAC.log` y `sys001iEntryAD.log` con sus archivos `.exit`. Los registros del APK
+tienen prefijo `fluidSys001` y sufijos y, z, aa, ab, ac y ad. Los informes
+físicos y las capturas se guardaron localmente bajo
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+Se conservan el primer diagnóstico de Clippy en `sys001aaclippy.log`
+(código 101) y su repetición satisfactoria en `sys001aaRetryclippy.log`.
+
+## Cambio de código durante el arranque · APK 0.34-lab
+
+El ELF contiene CALL en 0xffffffff821861dd. En WSL se comprueban
+los cinco bytes de RAM en 0x21861dd en dos momentos de la ejecución.
+En el paso 983 936 038 son `e8 96 98 00 00`. En el paso 1 013 462 586
+son `2e 2e 2e 31 c0`. Tras ejecutar el XOR se comprueban RAX a cero,
+los bits de estado definidos y RIP en 0xffffffff821861e2. El programa
+de prueba aislado en ARM64 verifica la invalidación del JIT al cambiar
+solo el último byte. En el APK físico el informe de kernel acredita el
+avance de 3 069 117 pasos hasta OUT DX,EAX.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 016 531 703 |
+| Huella de RIP y registros generales | `ebf48ec0d08f084b` |
+| JIT en la SM-X910 | 438 561 049 instrucciones y 436 922 922 aciertos |
+| Reutilizaciones de IR | 923 973 561 |
+| Última instrucción completada | 0xffffffff8213bfbd |
+| Operación pendiente | `ef` en 0xffffffff8213bfc2 |
+| SHA-256 del APK instalado | `733e7ad0788d0b6790559e08f1fa8241eed4a06667366b0cb15de4b5ffd24907` |
+| SHA-256 del informe extenso | `af9d77374d62da08c248ef031e9f10523965aeefbe34193f9f9680c1223c8047` |
+
+## Selectores de segmento e IRETQ · APK 0.33-lab
+
+En la SM-X910 el kernel superó MOV EAX,SS en 0xffffffff812ec5db y
+avanzó 1 038 407 pasos más. El control de regresión usa los mismos 20
+bytes del kernel. Comprueba PUSH RSP, el ajuste del valor guardado,
+PUSHFQ, MOV EAX,CS, el inmediato de retorno con extensión de signo
+y el IRETQ a 0xffffffff812ec5ef con la pila original.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 013 462 586 |
+| Huella de RIP y registros generales | `7867098791e74262` |
+| JIT en la SM-X910 | 437 864 488 instrucciones y 436 226 636 aciertos |
+| Reutilizaciones de IR | 921 099 949 |
+| Última instrucción completada | 0xffffffff821861da |
+| Operación pendiente | `2e 2e 2e 31` en 0xffffffff821861dd |
+| SHA-256 del APK instalado | `3fd67dac4af2b61602b1563fae556f0b6797a8f9c1c7edb9e7b0d6ad594881b0` |
+| SHA-256 del informe extenso | `9f7bd5cdbae7a89f693639c9bf2125bd4311d566540f0818c16fb807006981d7` |
+
+## Operaciones aritméticas y lógicas con LOCK · APK 0.32-lab
+
+La versión 0.32 ejecutó `LOCK OR byte ptr [R13+0x3d],0x80` y avanzó
+28 456 855 pasos más hasta el inicio de un marco de retorno del kernel.
+El siguiente MOV lee el selector de pila, seguido de PUSH RAX y PUSH RSP.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 012 424 179 |
+| Huella de RIP y registros generales | `dc2426bc1762fefa` |
+| JIT en la SM-X910 | 437 636 014 instrucciones y 435 998 199 aciertos |
+| Reutilizaciones de IR | 920 127 984 |
+| Última instrucción completada | 0xffffffff83b6e15f |
+| Operación pendiente | `8c d0` en 0xffffffff812ec5db |
+| SHA-256 del APK instalado | `517aa3879b7e547bd6735b5057033026a515831897b0dcebbc0b54ffcb0660fd` |
+| SHA-256 del informe extenso | `1b1f046401a58133f629d60dbbf031b4fe3d406b5d4e79a2f3593e3c3637e527` |
+
+## Escritura condicional en la pila · APK 0.31-lab
+
+En el ELF verificado, `0f 94 44 24 2a` guarda el resultado de ZF en
+RSP+0x2a. Siguen TEST RCX,RCX y otro SETE en RSP+0x2b. El recorrido
+superó ambas instrucciones y llegó a `f0 41 80 4d 3d 80` en
+0xffffffff812fdd14, un LOCK OR de un byte en R13+0x3d. El nuevo
+punto de parada queda 11 244 pasos después del anterior.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 983 967 324 |
+| Huella de RIP y registros generales | `6404c71a7c22cba2` |
+| JIT en la SM-X910 | 427 388 538 instrucciones y 425 751 349 aciertos |
+| Reutilizaciones de IR | 893 568 853 |
+| Última instrucción completada | 0xffffffff812fdd0e |
+| SHA-256 del APK instalado | `daef37d98dd7278173c44eeef3223261ecdb2a47852dc89cffd893f6a418c39e` |
+| SHA-256 del informe extenso | `facdbe11fbabca8dbe4bbc5fbe8c6b3082e9222fb9c41ad72f0634a454fe6636` |
+
+La prueba `setcc_memory_all_conditions_and_flag_combinations`
+verifica 512 casos con base e índice extendidos, desplazamiento
+negativo, conservación de los registros, banderas y bytes vecinos.
+`kernel_sete_writes_adjacent_bytes_using_live_flags` comprueba los
+dos resultados y reutiliza la decodificación. La prueba de SETNP
+relativo a RIP observa #PF(3) incluso con resultado cero y reintenta
+la misma instrucción después de restablecer el permiso de escritura.
+
 ## Contador de la CPU invitada · APK 0.30-lab
 
 En la SM-X910, seleccionar **Kernel amd64** y después **Prueba extensa**.
@@ -49,18 +229,6 @@ Ver `sys001iEntryS.log` hasta `sys001iEntryX.log` y sus archivos
 `%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
 Entre la 0.19 y la 0.30 se cotejaron los 36 informes extensos, 36 breves y
 36 controles de CPU en grupos de tres por versión y tipo mediante SHA-256.
-
-### Próximo trabajo de CPU en Rust
-
-El desensamblado del ELF muestra `SETE BYTE PTR [RSP+0x2a]`, seguido
-por TEST RCX,RCX y otro SETE en RSP+0x2b. Revisar `decode_setcc` en
-[el decodificador](../../shell/prisma-decoder/src/decode.rs) y la
-admisión del opcode en [el intérprete](../../shell/prisma-system/src/scalar.rs).
-El caso de registro ya tiene una ruta propia. Validar ZF en ambos
-estados, el byte contiguo, la conservación de las banderas y los
-permisos de escritura. Comprobar cada condición antes de admitirla,
-incluidas las condiciones de acarreo y paridad. Mantener la memoria
-invitada fuera del JIT de registros y CPUID limitado al perfil validado.
 
 ## CMP y TEST relativos a RIP · APK 0.29-lab
 
@@ -288,6 +456,11 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | CMP y TEST relativos a RIP | Dirección calculada con la longitud completa | Orden, JB, CR2 y permisos de la página | `parrot_cmp_reads_high_half_data_then_branches_on_unsigned_borrow` y 0.29 |
 | TEST inmediato con FS y GS | IR con base actual y lectura paginada | Extensión con signo, cruce de página y JE | `segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip` y 0.29 |
 | INC y DEC con FS y GS | IR de memoria con acceso de escritura | Cambio de base, CF, JE y fallo en segunda página | `gs_kernel_counter_roundtrips_across_call_and_drives_je` y 0.30 |
+| SETcc en memoria | Select y StoreMem de un byte | 16 condiciones, 32 estados de banderas y reintento tras #PF | `kernel_sete_writes_adjacent_bytes_using_live_flags` y 0.31 |
+| ADD, OR, AND, SUB y XOR con LOCK | IR y acceso exclusivo a memoria en una vCPU | Cuatro tamaños, inmediatos relativos a RIP, 80 casos nativos y reintento | `kernel_lock_or_updates_one_byte_and_reloads_on_cache_hit` y 0.32 |
+| MOV desde registro de segmento | ModR/M de sistema y MMU | Seis selectores, bases, 16 a 64 bits, fallo de escritura y retorno IRETQ | `kernel_segment_pushes_construct_a_same_ring_iretq_frame` y 0.33 |
+| XOR con prefijos CS | Decodificación y JIT de registros | Cambio de CALL a XOR, variación del ModR/M e invalidación del bloque | `replaced_kernel_call_refetches_prefixes_and_last_modrm_byte` y 0.34 |
+| IN y OUT | Despacho de puertos privado por máquina | Ancho, permisos, ambas palabras de configuración PCI y aislamiento de COM1 | `kernel_early_pci_word_query_selects_each_lane_on_the_empty_bus` y 0.36 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,
