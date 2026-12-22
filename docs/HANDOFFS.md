@@ -2,9 +2,9 @@
 
 ## F3-SYS-001 · SM-X910 · 22 de diciembre de 2026
 
-La [prueba extensa 0.46](HANDOFF/CPU-SM-X910.md) ejecutó el kernel
-principal hasta 0xffffffff8141e971 en la tableta con salida temprana
-por COM1. Continuar F3-SYS-001 en Rust con LOCK XADD [RDI],RAX.
+La [prueba extensa 0.47](HANDOFF/CPU-SM-X910.md) ejecutó el kernel
+principal hasta 0xffffffff816f812c en la tableta con salida temprana
+por COM1. Continuar F3-SYS-001 en Rust con SAR word [RBX+0x1c],1.
 Mantener el perfil actual de CPUID.
 Conservar el control SHA-256 de los 64 253 108 bytes y la entrada al ELF.
 Reproducir con PRISMA_LAB_VMLINUZ y **Kernel amd64**. El perfil ARM64

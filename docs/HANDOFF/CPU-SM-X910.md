@@ -4,6 +4,53 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Inicialización de memoria en Linux · APK 0.47-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. Tras
+completar LOCK XADD en 0xffffffff8141e971, Linux informó de la lista
+de zonas del nodo 0, con 24 478 páginas y política DMA32. También
+anunció el llenado a cero de la pila y la inicialización al reservar
+memoria dinámica. La última instrucción pendiente es SAR sobre memoria.
+
+Se ejecuta el kernel amd64 extraído de Parrot 7.5 con Prisma Core
+en una sola vCPU y 96 MiB de RAM. No se ha conectado el initramfs ni
+el disco. Faltan la consola interactiva y el escritorio. Continúan
+los avisos de CPU genérica, tablas ACPI ausentes y APIC deshabilitado.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 062 699 157 |
+| Avance desde 0.46 | 1 119 860 pasos |
+| Huella de RIP y registros generales | `749eae5f330087a1` |
+| JIT en la SM-X910 | 460 224 053 instrucciones y 458 420 809 aciertos |
+| Reutilizaciones de IR | 963 830 541 |
+| Última instrucción completada | 0xffffffff816f8126 |
+| Operación pendiente | SAR word [RBX+0x1c],1 en 0xffffffff816f812c |
+| SHA-256 del APK instalado | `ee945723ff2d7d3a05e95dd15a1ecefcef6e34d8e5d6af124377660af5c18f59` |
+| SHA-256 del informe extenso | `575e93c5656263d278e4644b2417b25c2403e7292d3eb27334a2d373a7821073` |
+
+El cambio `6c6da637` pasó 163 pruebas de sistema en WSL y 159 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 290 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001ao`, `fluidSys001ao` y `sys001iEntryAO`. Capturas en
+`sys001ao_ex-done.png` y `sys001ao_ex-tail.png`, informe de la pantalla en
+`sys001ao_ex-full.txt`.
+
+### Siguiente operación en Rust
+
+En el ELF se observa 66 D1 7B 1C y luego CMP en 0xffffffff816f8130.
+La forma de registro de SAR ya existe en scalar.rs. Compartir el cálculo
+con la forma de memoria, usando una lectura con permisos de escritura.
+Verificar las banderas, el ancho de 16 bits y el reintento sin escrituras
+parciales. Conservar el perfil de CPUID de esta prueba.
+
 ## Registros de depuración de la vCPU · APK 0.46-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU
@@ -37,7 +84,7 @@ Se conserva el procedimiento de 0.36. Los registros usan los prefijos
 `sys001an_ex-done.png` y `sys001an_ex-tail.png`, informe de la pantalla en
 `sys001an_ex-full.txt`.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.47
 
 En el ELF se observa F0 48 0F C1 07. La instrucción TEST AL,2 en
 0xffffffff8141e976 consulta el valor anterior. Conservar la propiedad
@@ -924,6 +971,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | CMOVcc de memoria con FS y GS | IR escalar y MMU | 512 combinaciones y #PF con ZF a cero | `kernel_gs_cmove_checks_the_source_even_when_zf_is_clear` en la suite física |
 | LLDT y SLDT en registros | Descriptores de la vCPU | TI, CPL, #GP, #NP, #PF y reintento | `kernel_lldt_si_invalidates_a_cached_local_table_but_not_the_gdt` y 0.45 |
 | MOV de DR0 a DR3, DR6 y DR7 | Control por vCPU | Privilegios, #GP, reinicio y rechazo de puntos activos | `kernel_debug_reset_and_aliases_use_only_guest_registers` y 0.46 |
+| XADD con y sin LOCK | IR escalar y MMU de una vCPU | Cuatro anchos, alias, RIP, #PF y reintento | `kernel_locked_xadd_returns_the_old_qword_to_the_following_test` y 0.47 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

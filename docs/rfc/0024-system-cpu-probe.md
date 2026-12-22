@@ -778,3 +778,19 @@ rechazan antes de modificar el registro, porque falta la entrega de #DB.
 No se manipula ningún registro de depuración del host. Los ensayos
 cubren los 16 registros generales, el reinicio, alias, privilegios, #GP,
 la sombra de interrupciones y la lectura del último byte de una página.
+
+### XADD con registros y memoria paginada · 0.47
+
+[XADD](https://www.felixcloutier.com/x86/xadd) deja la suma en el
+destino y el valor anterior del destino en el registro fuente. Para LOCK
+el IR usa AtomicXadd. En esta máquina una sola vCPU tiene acceso exclusivo
+a la RAM hasta confirmar la escritura y los registros. Sin LOCK se usa
+la secuencia escalar. Ambas rutas comprueban permisos de escritura
+antes de aceptar el operando en memoria. La dirección relativa a RIP
+se calcula desde el final de la instrucción, incluidos los prefijos.
+
+La prueba diferencial en WSL compara también el registro fuente con
+x86-64 nativo. Entre los 160 casos con LOCK hay 16 de XADD. Se cubren
+cuatro anchos, un registro usado como dirección y sumando, alias de
+byte alto, el fallo de la segunda página y el reintento. Sigue pendiente
+validar la exclusión entre varias vCPU.
