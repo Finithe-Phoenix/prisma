@@ -4,6 +4,53 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Desactivación de la tabla local · APK 0.45-lab
+
+En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La vCPU
+completó LLDT SI con el selector nulo y llegó a la inicialización de
+los registros de depuración. La última línea de COM1 sigue siendo el
+anuncio de la caché de inodos. Se conserva la entrada directa de
+96 MiB sin initramfs ni disco. Falta la consola interactiva.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 1 061 578 242 |
+| Avance desde 0.44 | 25 pasos |
+| Huella de RIP y registros generales | `a5ef688707737984` |
+| JIT en la SM-X910 | 459 836 611 instrucciones y 458 040 520 aciertos |
+| Reutilizaciones de IR | 962 800 549 |
+| Última instrucción completada | 0xffffffff8217c009 |
+| Operación pendiente | MOV DR7,RSI en 0xffffffff8217c00b |
+| SHA-256 del APK instalado | `3f4d97a403a93a44b461b6a9e33990e827be6b61ad81712072000a382d783fe6` |
+| SHA-256 del informe extenso | `6cb326c2b90c3c5ea0f47f3b336a1c72288c84583992390ca9aef1487acff12e` |
+
+El cambio `1295801e` pasó 157 pruebas de sistema en WSL y 153 en la
+tableta, 305 del decodificador, cinco de integración, 22 pruebas Android
+locales y 1 188 de CTest. También pasaron el formato, Clippy de host y
+ARM64 y ASan. El control de CPU y ambos recorridos del kernel se repitieron
+tres veces cada uno con informes idénticos dentro de cada grupo. El
+intérprete de WSL verificó cinco muestras del ELF. La tableta y WSL
+coinciden en la suma final, entrada, huella, recuento de pasos y parada.
+Se comprobaron 4 055 caracteres de COM1 en cada recorrido extenso.
+
+Se conserva el procedimiento de 0.36. Los registros usan los prefijos
+`sys001am`, `fluidSys001am` y `sys001iEntryAM`. Capturas en
+`sys001am_ex-done.png` y `sys001am_ex-tail.png`, informe de la pantalla en
+`sys001am_ex-full.txt`.
+
+El intérprete identificó tres escrituras en 0xffffffff81337dcf,
+a 0x174, 0x175 y 0x176 en los pasos previos 1 061 575 826,
+1 061 576 563 y 1 061 577 282. Son los índices de SYSENTER del
+[mapa de MSR de Linux](https://github.com/torvalds/linux/blob/master/arch/x86/include/asm/msr-index.h).
+El perfil no anuncia SEP. Linux usa la [ruta de escritura con recuperación](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/cpu/common.c)
+y continúa hasta LLDT. Mantener la excepción de los MSR ausentes.
+
+### Siguiente operación en Rust
+
+En el ELF se observa 0F 23 FE. La rama selecciona DR7 y continúa en
+0xffffffff8217c00e. Modelar el estado de depuración de cada vCPU
+sin acceder a los registros físicos de la tableta.
+
 ## Escritura de CSTAR durante el arranque · APK 0.44-lab
 
 En la SM-X910 abrir **Kernel amd64** y **Prueba extensa**. La escritura
@@ -45,7 +92,7 @@ El intérprete registró otro #GP(0) en WRMSR, 0xffffffff81337dcf, en
 el paso 1 061 577 283. Linux lo manejó y llegó a LLDT. Investigar el
 índice de ese MSR antes de cambiar el perfil de CPU.
 
-### Siguiente operación en Rust
+### Diagnóstico previo a 0.45
 
 En el ELF, TEST ESI,ESI seguido de JNE conduce a 0F 00 D6 con SI
 igual a cero. Invalidar la LDT de la vCPU y comprobar el paso a
@@ -836,6 +883,7 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | SGDT y SIDT | CPU de sistema y MMU | Registros de la vCPU, CPL 3, #PF y restauración con LGDT | `saved_gdt_restores_the_table_used_by_ltr` y 0.43 |
 | WRMSR y RDMSR de CSTAR | vCPU de sistema | #GP, separación de LSTAR y CPL | `guest_wrmsr_cstar_delivers_gp_without_losing_the_previous_target` y 0.44 |
 | CMOVcc de memoria con FS y GS | IR escalar y MMU | 512 combinaciones y #PF con ZF a cero | `kernel_gs_cmove_checks_the_source_even_when_zf_is_clear` en la suite física |
+| LLDT y SLDT en registros | Descriptores de la vCPU | TI, CPL, #GP, #NP, #PF y reintento | `kernel_lldt_si_invalidates_a_cached_local_table_but_not_the_gdt` y 0.45 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

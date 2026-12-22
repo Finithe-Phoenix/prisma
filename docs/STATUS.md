@@ -11,7 +11,7 @@ navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
 Accesos locales verificados en `32df7e12`. Persisten fallos de pestañas en Firefox ESR ARM64.
 
-El [APK 0.44 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
+El [APK 0.45 de laboratorio](HANDOFF/CPU-SM-X910.md) en la SM-X910
 descomprimió la imagen de Parrot amd64 con su propio código x86
 ejecutado por Prisma. Los 64 253 108 bytes coincidieron por SHA-256.
 La primera instrucción en 0x3adeec0 se completó en el paso 983 936 039.
@@ -19,8 +19,8 @@ Se activó la consola serie temprana del kernel principal en COM1.
 Linux usó la inicialización genérica para `Prisma64 CPU` y advirtió
 sobre posible inestabilidad. Linux informó que faltan tablas ACPI válidas,
 deshabilitó APIC y asignó 63 páginas por CPU. Linux anunció las cachés de
-directorios e inodos. Tras SGDT, Linux configuró CSTAR. La CPU se detuvo
-en LLDT SI en 0xffffffff813380ad tras 1 061 578 217 pasos.
+directorios e inodos. Linux configuró CSTAR e invalidó la LDT. La CPU se
+detuvo en MOV DR7,RSI en 0xffffffff8217c00b tras 1 061 578 242 pasos.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. El perfil aún carece de funciones PCI y VirtIO.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

@@ -743,3 +743,21 @@ lee el operando aunque la condición sea falsa. El IR emite la carga antes
 de la selección. Se validaron 16 condiciones por 32 combinaciones de
 banderas con FS y SIB. Para GS se ejercitó la instrucción del kernel con
 fallo de página, reintento y ambos resultados de ZF.
+
+### Tabla local de descriptores en registros · 0.45
+
+La vCPU conserva el selector, la base y el límite efectivo de la LDT.
+[LLDT](https://www.felixcloutier.com/x86/lldt) con selector nulo
+invalida la tabla. Con selector no nulo se verifica CPL 0, el índice
+en la GDT, el tipo, la presencia y la dirección base antes de sustituir
+el estado. La consulta del descriptor usa una lectura paginada de 16 bytes.
+El índice máximo de un selector solo permite direccionar los primeros
+64 KiB. El bit TI selecciona la LDT para buscar descriptores de segmento.
+Se mantienen las restricciones de segmentos planos del perfil de CPU.
+
+El diagnóstico comprueba #GP y #NP con el código de selector y el RIP
+de la instrucción, un fallo de página y reintento, la conservación del
+estado ante un fallo y la independencia de la GDT. Se incorporó
+[SLDT](https://www.felixcloutier.com/x86/sldt) con destino de registro
+de 32 o 64 bits y se generalizó LTR a los registros, incluido REX.B.
+Quedan pendientes las formas de memoria y el destino de 16 bits de SLDT.

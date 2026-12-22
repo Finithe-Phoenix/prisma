@@ -2,10 +2,10 @@
 
 ## Última prueba · F3-SYS-001
 
-El APK 0.44-lab en la SM-X910 completa la descompresión y entra al
+El APK 0.45-lab en la SM-X910 completa la descompresión y entra al
 kernel principal de Parrot amd64. Usar **Kernel amd64** y luego
 **Prueba extensa**. La [evidencia física](CPU-SM-X910.md) registra la
-parada tras 1 061 578 217 pasos en LLDT SI, 0xffffffff813380ad.
+parada tras 1 061 578 242 pasos en MOV DR7,RSI, 0xffffffff8217c00b.
 Linux configuró CSTAR sin la excepción registrada en 0.43.
 Linux llegó a `setup_percpu`. Faltan tablas ACPI válidas y APIC.
 El kernel principal imprime su versión y mensajes de arranque por COM1.
