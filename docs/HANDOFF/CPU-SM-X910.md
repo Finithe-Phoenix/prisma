@@ -4,6 +4,233 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Contador de la CPU invitada · APK 0.30-lab
+
+En la SM-X910, seleccionar **Kernel amd64** y después **Prueba extensa**.
+Prisma ejecuta directamente el vmlinuz amd64 de Parrot 7.5 con su motor
+Rust, una vCPU y 96 MiB. La CPU de sistema sigue en F3-SYS-001. Faltan
+la consola interactiva, el initramfs, el disco y el arranque por el
+cargador de la ISO. ARM64 con PRoot sigue siendo un perfil independiente.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 983 956 080 |
+| Huella de RIP y registros generales | `126a8acd97f5c38a` |
+| JIT en la SM-X910 | 427 384 377 instrucciones y 425 748 239 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 559 878 |
+| Última instrucción completada | 0xffffffff81435d66 |
+| Operación pendiente | `0f 94 44 24 2a` en 0xffffffff81435d6b |
+| SHA-256 del APK instalado | `fcc8d54ebd2c81b17a79f14d2789f158f9c09ae05de7b83a4d8a283c5f09bdf6` |
+| SHA-256 del informe físico extenso | `cc728bc53a97b018ed6bcfc06f471f5371207b1d76fd486aedbfb1045853852e` |
+
+La primera instrucción del kernel principal se ejecutó en el paso
+983 936 039. Los 64 253 108 bytes de la descompresión coinciden con la
+referencia calculada con libzstd. La versión 0.30 superó el incremento
+del contador de GS en 0xffffffff81412c29. El ELF contiene INC, CALL,
+DEC y JE. Las operaciones sobre el contador tienen desplazamientos
+distintos pero la misma dirección efectiva. Una prueba aislada emplea un
+RET local como destino de CALL. El APK ejecuta la rutina de Parrot.
+
+### Verificación de las versiones 0.25 a 0.30
+
+En `6da84267` el intérprete de WSL coincidió con la tableta en contador, huella y
+ambas direcciones. La suite con el recorrido extenso pasó 106 pruebas en
+195,14 s. Pasaron 104 pruebas del ejecutable ARM64. La imagen real se ejecutó
+por separado desde el APK. También pasaron las 299 pruebas unitarias y
+cinco de integración del decodificador, formato, Clippy en WSL y ARM64,
+ASan en WSL, 22 pruebas de Android y 1188 de CTest.
+
+Las versiones 0.25 a 0.30 corresponden a `d744d08f`, `0e2eddae`,
+`35dfe7a6`, `d8012497`, `d7b55077` y `6da84267` en ese orden. Los registros
+y códigos de salida quedan en `~/prisma-logs/F3-WN-019-20261221/`.
+Ver `sys001iEntryS.log` hasta `sys001iEntryX.log` y sus archivos
+`.exit`. La compilación se registra en `fluidSys001x.log`. Comparar con
+`sys001x_ex*-full.txt` en
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+Entre la 0.19 y la 0.30 se cotejaron los 36 informes extensos, 36 breves y
+36 controles de CPU en grupos de tres por versión y tipo mediante SHA-256.
+
+### Próximo trabajo de CPU en Rust
+
+El desensamblado del ELF muestra `SETE BYTE PTR [RSP+0x2a]`, seguido
+por TEST RCX,RCX y otro SETE en RSP+0x2b. Revisar `decode_setcc` en
+[el decodificador](../../shell/prisma-decoder/src/decode.rs) y la
+admisión del opcode en [el intérprete](../../shell/prisma-system/src/scalar.rs).
+El caso de registro ya tiene una ruta propia. Validar ZF en ambos
+estados, el byte contiguo, la conservación de las banderas y los
+permisos de escritura. Comprobar cada condición antes de admitirla,
+incluidas las condiciones de acarreo y paridad. Mantener la memoria
+invitada fuera del JIT de registros y CPUID limitado al perfil validado.
+
+## CMP y TEST relativos a RIP · APK 0.29-lab
+
+El recorrido cambió en el descompresor. La primera instrucción del
+kernel se completó en el paso 983 936 039. El control de 16 777 216
+pasos tiene la huella `0cce14553bb9ed85`. La lectura del dato a través
+de GS se completó en 0xffffffff81430937 y el flujo llegó al incremento
+del contador en GS en 0xffffffff81412c29. Las trayectorias de 0.28 y
+0.29 divergen antes del #PF de 0.28. La prueba aislada confirma la
+corrección de esa dirección. Este ensayo de arranque no demuestra una
+nueva visita a la instrucción que causó el fallo.
+
+| Medición | Resultado |
+| --- | --- |
+| Pasos completados | 983 950 042 |
+| Huella de RIP y registros generales | `6133e939f4f523d4` |
+| JIT en la SM-X910 | 427 381 273 instrucciones y 425 745 559 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 555 261 |
+| Última instrucción completada | 0xffffffff8218f370 |
+| SHA-256 del APK instalado | `397fa66a0082781c914264835f97a9f112c9de6793aa36b147f37ecbdcef0dfc` |
+| SHA-256 del informe físico extenso | `18fdf5e0e4a83cfc05e338d65899d1cab4bbaa331e3d02e51e70e6458e011560` |
+
+### Reproducción de la corrección
+
+En la SM-X910 abrir **Kernel amd64** y tocar **Prueba extensa** al
+terminar el control breve. El perfil usa 96 MiB, una vCPU, el vmlinuz
+de Parrot 7.5 y `nokaslr`. Arranca en 0x1000200 desde el APK. Cada prueba
+reinicia la CPU y la RAM. No se usa el perfil ARM64 para ejecutar el ensayo.
+
+La 0.28 produjo un #PF espurio al leer 0x1d93968 en vez de
+0xffffffff832079d8. La prueba `parrot_cmp_reads_high_half_data_then_branches_on_unsigned_borrow`
+recrea los bytes y direcciones reales de CMP y JB. Primero retira la página
+de datos y comprueba que CR2 contiene la dirección lineal correcta.
+Después la mapea en modo de solo lectura y comprueba el salto para tres
+valores, sin alterar RDI ni la memoria. Hay pruebas para los dos órdenes de
+CMP y para TEST, con desplazamientos negativos y positivos.
+
+El primer ciclo `sys001wtest` salió con código 101 al detectar una
+trayectoria distinta en el descompresor. Se identificó el primer CMP
+corregido en el paso 328 741, en 0x4dc5265, con los bytes
+`48 3b 05 fc f9 04 00`. La referencia correcta es 0x4e14c68. Antes se
+leía 0x4f9fc. En `sys001iWshort.log` se verificó el cambio y la misma
+huella SHA-256 del primer MiB. En `sys001iRetraceW.log` se midieron los
+nuevos pasos de los puntos de control. Esa ejecución terminó con código
+101 en 0xffffffff81430937 al faltar TEST con inmediato y base GS.
+Se mantuvieron los cinco SHA-256
+de referencia calculados por libzstd. La prueba de AH y SPL se conserva
+en `kernel_movzx_ah_distinguishes_bare_rex_from_no_rex`.
+
+Para repetir en WSL, usar los comandos de la sección de la 0.18 con
+`PRISMA_LAB_STEPS=4294967295`. Comparar las cinco líneas de verificación,
+la entrada, el contador, los RIP y la huella de los registros generales
+contra el resultado del APK. El contador incluye los pasos de entrega de
+excepciones. La huella no certifica todo el estado del sistema.
+
+El decodificador ya incluía el inmediato en el RIP siguiente de F6 y F7.
+La ruta de sistema acepta ahora la variante de TEST sobre memoria con FS
+o GS. Se comprueban la base activa en cada lectura, el fallo de la segunda
+página, el inmediato de 32 bits con signo sobre un dato de 64 y el salto
+condicional posterior. Se conservan los avisos de Clippy en
+`sys001wBclippy.log` y `sys001wCclippy.log` con código 101.
+Se retiró el punto y coma sobrante y se agruparon los dígitos del literal
+del test. El cuarto ciclo pasó sin suprimir avisos.
+
+## Diagnóstico de la parada del kernel · APK 0.28-lab
+
+La 0.28 reproduce el contador y la huella de la 0.27. Se añadió
+el registro acotado de la última excepción entregada, el estado de IRQ y
+los saltos de la mitad alta que se apartan de los 15 bytes siguientes.
+El APK presenta hasta tres saltos en orden inverso. El intérprete de
+prueba conserva doce. No se toca la pila ni se leen instrucciones
+posteriores a HLT para reconstruir esos saltos.
+
+La SM-X910 registró #PF(0) en 0xffffffff81474069 en el paso 983 951 001.
+CR2 contenía 0x1d93968. El desensamblado del ELF identifica
+`48 3b 3d 68 39 d9 01`, CMP RDI con el dato en RIP siguiente + 0x1d93968.
+La dirección correcta es 0xffffffff832079d8. El controlador de excepciones
+tempranas tomó el salto de 0xffffffff83aff0ab hacia 0xffffffff83aff11d
+y llamó indirectamente a 0xffffffff81337ad0. Se ejecutó HLT en
+0xffffffff81337add con las IRQ enmascaradas. La dirección de reanudación
+era 0xffffffff81337ade. La llamada está dentro de un bucle. Se preserva
+la parada tal como ocurrió y se corrige la dirección de la lectura.
+
+- APK instalado con SHA-256
+  `4a2bdd73c8c88825221c110f11c9140cc373729768ce13b1ccb2cf7ad93658c4`.
+- Informe extenso con SHA-256
+  `c13286a65935b0ac5381e5cc0800ac132d43b6688e94798118a4370bedb22961`.
+- Las 99 pruebas del ejecutable ARM64 pasaron en la tableta. Los ensayos
+  con imagen se realizaron directamente desde el APK.
+
+## CALL relativo con CS y primera parada HLT · APK 0.27-lab
+
+Tras 960 instrucciones adicionales el kernel llegó a HLT.
+La versión 0.27 muestra `Control(Halted)` y los bytes del salto de
+reanudación. La instrucción que detuvo la vCPU es `f4` en la posición
+anterior. El salto posterior todavía no se ejecutó.
+
+| Medición | Resultado |
+| --- | --- |
+| Instrucciones completadas | 983 951 098 |
+| Huella de RIP y registros generales | `583446b9ed07f49a` |
+| JIT en la SM-X910 | 427 381 601 instrucciones y 425 745 841 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 556 094 |
+| Última instrucción completada | 0xffffffff81337add |
+| RIP de reanudación | 0xffffffff81337ade |
+| SHA-256 del APK instalado | `5ad619d84a1f8c2a9c04bfed7813575e0180bacf582a8485f8e2d131363a2c40` |
+| SHA-256 del informe físico extenso | `36beeefad8d402fb87b834ff8857fbed4904eb1580c344e377623145d838fda4` |
+
+En `sys001utest.log` se conserva el primer fallo con código 101. El
+test de lectura de código esperaba #PF(16) con NXE apagado. Ahora
+comprueba los dos casos, #PF(0) sin NXE y #PF(16) con NXE.
+El ciclo `sys001uBtest` y Clippy pasaron tras el ajuste del test.
+La comparación nativa en Linux x86-64 verificó 168 casos de operaciones
+de bits. En Android pasaron 97 pruebas Rust con la imagen de prueba
+sintética y el APK usó el kernel real por separado.
+
+En WSL, las 99 pruebas de sistema con el recorrido completo pasaron en
+260,15 s. El contador y la huella se reprodujeron en el intérprete.
+
+## Cadenas de bits en memoria · APK 0.26-lab
+
+Las formas que usan un registro como índice recorren la memoria en
+ambas direcciones. En la tableta el kernel superó la secuencia de
+LOCK BTS, JB y LOCK INC. La siguiente parada fue `2e e8 d9 9a 71 00`
+en 0xffffffff81a74e21. El desensamblado del ELF indica un CALL relativo
+con prefijo CS a 0xffffffff8218e900 y retorno a 0xffffffff81a74e27.
+
+| Medición | Resultado |
+| --- | --- |
+| Instrucciones completadas | 983 950 138 |
+| Huella de RIP y registros generales | `4112f0e9d6470b5f` |
+| JIT en la SM-X910 | 427 381 311 instrucciones y 425 745 569 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 555 313 |
+| Última instrucción completada | 0xffffffff81a74e1e |
+| SHA-256 del APK instalado | `c85c16567756ebe6c766b83da6c9f3a4620a3fe8e463a7c021c0fef42622d8e5` |
+| SHA-256 del informe físico extenso | `69269b9c1644ae2f5f8a2bbdaba2355ac17cbd73f84b117e08500e774532afcc` |
+
+El primer ciclo `sys001ttest.log` salió con 101. La imagen de paginación
+ya escribe 41 en 0xc000. El nuevo caso de prueba suponía que ese valor
+era cero. Se fijó una marca explícita para verificar que el cambio en
+0xc008 no afecte a 0xc000. Se conservan el registro y el código original.
+Pasaron `sys001tBtest` y `sys001tBclippy` tras la corrección.
+
+El ensayo extenso de WSL en `sys001iEntryT.log` pasó con las 96 pruebas
+en 235,98 s. El ejecutable ARM64 pasó 95 pruebas. El ensayo con el
+archivo de la imagen se ejecutó desde el APK en la tableta.
+
+## INC y DEC con LOCK · APK 0.25-lab
+
+En `d744d08f`, las formas de memoria de 16, 32 y 64 bits se ejecutan con
+la RAM en posesión exclusiva de una vCPU. La instrucción que antes detenía
+el kernel modificó su contador y el recorrido avanzó 1854 instrucciones.
+El kernel llegó a `LOCK BTS QWORD PTR [RIP-0x5bbd2d],RAX` en
+0xffffffff83b05bc4. La base está en 0xffffffff83549ea0. El salto JB
+siguiente depende del bit previo.
+
+| Medición | Resultado |
+| --- | --- |
+| Instrucciones completadas | 983 949 670 |
+| Huella de RIP y registros generales | `2f8172bdb9763479` |
+| JIT en la SM-X910 | 427 381 214 instrucciones y 425 745 559 aciertos |
+| Reutilizaciones de IR en la SM-X910 | 893 555 106 |
+| Última instrucción completada | 0xffffffff83b05bc1 |
+| SHA-256 del APK instalado | `26cf9755dab06340efcac09372fed810ff56bb0f4561f499f92ecaa4904d6d84` |
+| SHA-256 del informe físico extenso | `bcd7238240c80cad0d7df32aa01bc776355d408ef7b3ecade32a94529de20d4f` |
+
+Pasaron 92 pruebas en la tableta y 93 en WSL. La prueba extensa del
+intérprete en `sys001iEntryS.log` alcanzó el mismo punto en 232,76 s
+para la suite completa. Los tres informes físicos extensos coinciden.
+
 ## Primer CMPXCHG con LOCK del recorrido · APK 0.24-lab
 
 En la SM-X910, abrir **Kernel amd64** y después **Prueba extensa**.
@@ -24,13 +251,7 @@ consola interactiva, el cargador de la ISO y la sesión Live.
 | SHA-256 del informe físico extenso | `4240063c534b396a7dcd5598064f62b85d43f93a4c39a7339532c27ef73644bc` |
 
 El desensamblado del ELF identifica `LOCK INC DWORD PTR [RBX+0x58]`.
-La siguiente tarea de F3-SYS-001 es incorporar las formas de memoria de
-INC y DEC con LOCK. Revisar `decode_group5` del decodificador Rust y
-`supported` e `interpret` del intérprete. Comprobar el permiso de escritura
-antes de leer, preservar CF y actualizar las demás banderas. Probar cruces
-de página, desbordamiento, índices y rechazo de LOCK con destino registro.
-Mantener el JIT de registros separado de la memoria invitada y el perfil
-de CPUID limitado a capacidades verificadas.
+La versión 0.25 superó esta parada.
 
 En `85b9e9bc`, el intérprete de WSL reprodujo el contador, la huella y las
 dos direcciones de la tabla. La suite con ese ensayo pasó 91 pruebas en
@@ -61,6 +282,12 @@ comprueban excepciones con memoria aislada de la CPU invitada.
 | MOV CR3 y ADD con RIP alto | CPU en Rust, JIT de registros y TLB | Cambio de bytes al alternar raíces y #PF(17) con NX | `upper_half_refetches_code_after_address_space_changes` en ARM64 |
 | LIDT [RDI] | ModR/M y carga mediante la MMU | Tras fallar la lectura del último byte, un #GP usa la IDT previa | `lidt_rdi_updates_exception_target_only_after_a_complete_read` |
 | CMPXCHG con memoria | IR AtomicCmpxchg con acceso exclusivo en una vCPU | Escritura en ambos resultados, fallos de permiso y ausencia | `compare_exchange_write_faults_even_when_the_comparison_fails` |
+| INC y DEC con LOCK | IR y MMU con acceso exclusivo durante el paso | CF, desbordamiento, índices y fallo sin escritura parcial | `locked_inc_dec_preserve_carry_and_obey_operand_width` y 0.25 |
+| Cadenas de bits | IR de sistema con índice firmado o inmediato | Posición de la palabra, CF, JB, rechazo de LOCK BT y fallo al cruzar página | `locked_bts_rip_publishes_the_old_bit_to_the_next_jump` y 0.26 |
+| CALL directo con CS | CALL rel32 en modo largo con prefijo en caché | Retorno, dirección de destino, fallo de pila y de lectura de código | `cs_call_checks_fetch_and_stack_before_commit` y 0.27 |
+| CMP y TEST relativos a RIP | Dirección calculada con la longitud completa | Orden, JB, CR2 y permisos de la página | `parrot_cmp_reads_high_half_data_then_branches_on_unsigned_borrow` y 0.29 |
+| TEST inmediato con FS y GS | IR con base actual y lectura paginada | Extensión con signo, cruce de página y JE | `segmented_test_immediate_reads_live_base_and_includes_the_immediate_in_rip` y 0.29 |
+| INC y DEC con FS y GS | IR de memoria con acceso de escritura | Cambio de base, CF, JE y fallo en segunda página | `gs_kernel_counter_roundtrips_across_call_and_drives_je` y 0.30 |
 | x87, SSE, AVX, AVX2 y demás formas de LOCK | Sin habilitar de forma general en la ruta de sistema | Falta validar estado, excepciones y orden de memoria | Pendiente de F3-SYS-001 |
 
 En un ejecutable de prueba independiente para aarch64-linux-android,

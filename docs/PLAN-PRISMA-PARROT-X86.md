@@ -2,11 +2,12 @@
 
 **En ejecución desde el 21 de diciembre de 2026.**
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
-La [prueba extensa del APK 0.24](HANDOFF/CPU-SM-X910.md) ejecutó en la
+La [prueba extensa del APK 0.30](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
 por SHA-256 y se comprobó la ejecución en la entrada del kernel principal.
-El kernel ejecutó código en la mitad alta, cargó su IDT y alcanzó una
-operación LOCK INC pendiente. Faltan la consola, el initramfs y el disco.
+El kernel cargó su IDT y ejecutó operaciones con LOCK y accesos mediante
+GS. El siguiente paso es SETE sobre la pila en 0xffffffff81435d6b.
+Faltan la consola, el initramfs y el disco.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -107,6 +108,10 @@ externa. Registrar por separado el fallo previo de Firefox ARM64.
   reintento desde CPL 3 en la SM-X910. Probar fallos anidados en el host.
 - [x] [Verificar casos de sistema](HANDOFF/CPU-SM-X910.md) de la pila de
   banderas, operaciones de bits, FS y GS, LIDT y CMPXCHG en una vCPU.
+- [x] Verificar INC y DEC con LOCK y las cadenas de bits en memoria.
+  Contrastar CF y los datos con instrucciones nativas x86-64 en WSL.
+- [x] Aislar la parada HLT en el controlador de excepciones, corregir
+  CMP y TEST relativos a RIP y comprobar los contadores con FS y GS.
 - [ ] Ampliar la cobertura de accesos inválidos y codificaciones de sistema
   más allá de las imágenes integradas. Mantener las restricciones del modo
   usuario. Validar el orden de memoria antes de SMP.

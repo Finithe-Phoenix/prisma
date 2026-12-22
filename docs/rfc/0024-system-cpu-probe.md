@@ -397,3 +397,84 @@ hilo, dispositivo ni callback accede a esos bytes durante la operación.
 Antes de añadir SMP, DMA concurrente o memoria compartida hace falta
 un modelo de sincronización común para todos los lectores y escritores.
 La prueba no valida el orden de memoria de varias CPU ni habilita CX8.
+
+### Incrementos y cadenas de bits en 0.25 y 0.26
+
+El intérprete usa el mismo acceso exclusivo de una vCPU en INC y DEC
+sobre memoria. El IR conserva CF y calcula las otras banderas con el
+ancho elegido. El acceso inicial valida escritura en todas las páginas.
+La ruta de [LOCK](https://www.felixcloutier.com/x86/lock) se limita a
+formas de memoria comprobadas. Se rechazan LOCK BT, LOCK sobre registros
+y las operaciones de control de flujo que comparten el opcode FF.
+
+Para [BT](https://www.felixcloutier.com/x86/bt),
+[BTS](https://www.felixcloutier.com/x86/bts), BTR y BTC, el decodificador
+de sistema amplía el índice de registro con signo, calcula el desplazamiento
+de la palabra y usa los bits bajos como posición interna. La dirección
+efectiva inicial puede estar desalineada. Solo se alinea el desplazamiento.
+Para un índice inmediato se conservan el desplazamiento codificado y la
+máscara de ancho. BT permite memoria de solo lectura. Las tres operaciones
+con escritura verifican permisos incluso cuando el nuevo bit vale lo mismo.
+
+La ruta de sistema y la de registros comparten la extracción del bit
+original y la publicación de CF. El decodificador general sigue rechazando
+las formas bloqueadas de esta familia. La operación con memoria requiere
+exclusividad durante el paso completo. El código JIT de registros nunca
+recibe estas direcciones invitadas.
+
+### Llamada directa con CS y control diferencial en 0.27
+
+Solo en la ruta de sistema en modo largo, el patrón exacto `2e e8 rel32`
+usa el decodificador de CALL sobre el opcode en RIP+1. El prefijo también
+cuenta en los seis bytes que compara la caché. La dirección de retorno
+es RIP+6 y el destino suma a ese valor el desplazamiento con signo. El
+almacenamiento de la pila sigue pasando por la MMU antes de publicar RSP
+y RIP. Una instrucción truncada por falta de página y una pila partida
+tienen pruebas distintas. Sigue vigente la política del decodificador
+general para prefijos de CALL.
+
+En Linux x86-64, el test `differential_bit_strings_against_native_x86_64`
+ejecuta instrucciones fijas en el procesador del equipo. Se contrastan
+48 bytes de memoria y ambas copias de CF con el intérprete paginado,
+en 168 combinaciones de cuatro operaciones, tres anchos, siete índices
+y dos patrones iniciales. El código ensamblador existe solo dentro del
+test de x86-64. Cada instrucción utiliza un búfer privado de la pila con
+alineación de 64 bytes y un índice acotado. No necesita memoria ejecutable
+asignada en tiempo de ejecución ni se incluye en el APK.
+
+### Excepciones de arranque y dirección efectiva de CMP y TEST
+
+Cuando HLT termina un paso se informa de esa instrucción y del RIP de
+reanudación por separado. La CPU ya no solicita los cuatro bytes de la
+siguiente instrucción para formar ese informe. Solo se informa de la
+última excepción entregada, si la hubo. Un #PF durante la descompresión
+puede ser normal. Para diagnosticar una parada se contrasta el RIP
+culpable con la dirección lineal de CR2 y el flujo de control del ELF.
+La traza acotada conserva hasta doce pares de RIP en la mitad alta que
+quedan fuera de una distancia hacia delante de 1 a 15 bytes. Puede omitir
+saltos cortos y no permite reconstruir una pila de llamadas. La interfaz
+muestra los tres más recientes.
+
+El diagnóstico de la 0.28 detectó que las formas 3A y 3B de CMP y 84 y
+85 de TEST podían emitir una referencia relativa a RIP con base cero.
+La 0.29 comparte entre estas operaciones y las formas 38 y 39 de CMP el
+cálculo de dirección y la carga de operandos. Se calcula el RIP siguiente
+con el PC del opcode y la longitud del opcode, ModR/M, SIB y desplazamiento.
+El PC del opcode ya incluye los prefijos. Solo después se escoge el orden
+de la resta o la operación AND, sin almacenar resultados en los operandos.
+Se mantienen las comprobaciones de paginación, la lectura del dato en
+cada ejecución y el tratamiento de FS y GS que corresponda.
+
+Las demás llamadas a `emit_addr_with_size` sin PC deben auditarse antes
+de habilitar sus formas relativas a RIP en la CPU de sistema. Incluyen
+las variantes de memoria de grupo 2, grupo 4, ADC, SBB, XADD, XCHG,
+POP, POPCNT, LZCNT, TZCNT, BSF, BSR, MOVBE, MOVNTI, CRC32C y ciertas
+rutas vectoriales. Cada caso requiere considerar sus bytes de escape y
+los inmediatos posteriores al ModR/M. Este cambio cubre CMP y TEST.
+
+En 0.29, las formas F6 y F7 de TEST con inmediato admiten FS y GS
+exclusivamente para memoria y el subopcode 0. En 0.30 se añaden INC y
+DEC de memoria con esos segmentos en los subopcodes 0 y 1 de FF. La
+dirección segmentada se calcula en cada ejecución a partir de la base
+vigente, aun si la decodificación estaba en caché. Las formas indirectas
+de control de flujo de FF con esos prefijos continúan fuera del perfil.
