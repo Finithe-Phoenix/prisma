@@ -271,6 +271,15 @@ impl BootMedia {
         )
     }
 
+    /// Stop at the end of the embedded object loop, before GRUB opens the live medium.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_modules_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_until(
+            Checkpoint::GrubRva(0x9007),
+            firmware::Services::with_store(dir)?,
+        )
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -293,12 +302,7 @@ impl BootMedia {
         m.ram
             .write(SP, &RETURN.to_le_bytes())
             .map_err(|_| std::io::Error::other("EFI stack"))?;
-        // GRUB visits this loop tail for every object, even those with no init.
-        while m.rip != stop
-            || (matches!(target, Checkpoint::GrubRva(0x8ff7))
-                && m.rip != RETURN
-                && report.modules < 40)
-        {
+        while m.rip != stop {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
@@ -393,7 +397,7 @@ impl BootMedia {
         }
         if let Checkpoint::GrubRva(rva) = target {
             let base = report.grub_entry.saturating_sub(0x1000);
-            if matches!(rva, 0x8eb9 | 0x8ff7) {
+            if matches!(rva, 0x8eb9 | 0x9007) {
                 report.clock_scale = u32::from_le_bytes(
                     m.ram
                         .read(base + 0x1dea0)
@@ -404,9 +408,9 @@ impl BootMedia {
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
                 || rva == 0x8e92 && m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
-                || matches!(rva, 0x8eb9 | 0x8ff7) && report.clock_scale == 0
-                || rva == 0x8ff7 && report.module_steps == 0
-                || matches!(rva, 0x640e | 0x8eb9 | 0x8ff7)
+                || matches!(rva, 0x8eb9 | 0x9007) && report.clock_scale == 0
+                || rva == 0x9007 && (report.module_steps == 0 || report.modules != 100)
+                || matches!(rva, 0x640e | 0x8eb9 | 0x9007)
                     && (!report.map_accepted
                         || report.grub_heap_pages < 8192
                         || report.pages < 8192
