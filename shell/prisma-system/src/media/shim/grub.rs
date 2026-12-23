@@ -1,6 +1,43 @@
 //! Admit the GRUB code actually relocated by the pinned guest shim.
 use super::{BootMedia, Error, Machine, BASE, HANDLE, RCX, RDX, RSP, TABLE};
 use std::ops::Range;
+// Bound the work even if several pages resemble a Linux setup header.
+pub(super) fn kernel_in_ram(m: &Machine) -> Option<u64> {
+    use crate::linux::{EXPECTED, LENGTH};
+    use prisma_cache::sha256::{sha256, to_hex};
+    let end = m.ram.len().checked_sub(LENGTH)?;
+    (8 << 20..=end)
+        .step_by(4096)
+        .map(|n| n as u64)
+        .filter(|&p| m.ram.read::<2>(p) == Ok(*b"MZ") && m.ram.read::<4>(p + 0x202) == Ok(*b"HdrS"))
+        .take(8)
+        .find(|&p| {
+            m.ram
+                .region(p, LENGTH)
+                .is_ok_and(|v| to_hex(sha256(v)) == EXPECTED)
+        })
+}
+
+#[test]
+fn verified_lab_image_efi_guest_kernel_requires_the_whole_original_image() {
+    let Some(path) = std::env::var_os("PRISMA_LAB_ISO") else {
+        return;
+    };
+    let mut src = std::fs::File::open(path).unwrap();
+    let mut bytes = vec![0; crate::linux::LENGTH];
+    crate::media::read_at(&mut src, 3_769_931, &mut bytes).unwrap();
+    let mut m = Machine::try_new(24 << 20).unwrap();
+    m.ram.write(9 << 20, &bytes).unwrap();
+    assert_eq!(kernel_in_ram(&m), Some(9 << 20));
+    m.ram
+        .write(
+            (9 << 20) + bytes.len() as u64 - 1,
+            &[bytes[bytes.len() - 1] ^ 1],
+        )
+        .unwrap();
+    assert_eq!(kernel_in_ram(&m), None);
+}
+
 const TEXT: Range<usize> = 0x1000..0xe000;
 const RELOC: Range<usize> = 0x241000..0x243000;
 

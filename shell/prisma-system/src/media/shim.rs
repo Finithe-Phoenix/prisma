@@ -239,6 +239,8 @@ pub struct Startup {
     pub cfg_sectors: u8,
     pub kernel_sectors: usize,
     pub initrd_sectors: usize,
+    pub verified_kernel: Option<u64>,
+    pub initrd_loader: Option<u64>,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -247,6 +249,8 @@ enum Checkpoint {
     Console,
     Menu,
     KernelRead,
+    InitrdRead,
+    Loader,
 }
 
 const INITIALIZED: u64 = BASE + 0x27560;
@@ -318,6 +322,24 @@ impl BootMedia {
         }
         self.run_until(Checkpoint::KernelRead, firmware::Services::with_store(dir)?)
     }
+    /// Stop after GRUB registers its EFI LoadFile2 callback for Linux.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_loader_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::Loader, firmware::Services::with_store(dir)?)
+    }
+
+    /// Verify the complete in-memory kernel and wait for the last initrd sector.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_initrd_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::InitrdRead, firmware::Services::with_store(dir)?)
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -334,16 +356,22 @@ impl BootMedia {
             Checkpoint::GrubRva(_)
             | Checkpoint::Console
             | Checkpoint::Menu
-            | Checkpoint::KernelRead => RETURN,
+            | Checkpoint::KernelRead
+            | Checkpoint::InitrdRead
+            | Checkpoint::Loader => RETURN,
         };
-        let boot = matches!(target, Checkpoint::KernelRead);
+        let loader = matches!(target, Checkpoint::Loader);
+        let initrd = matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
+        let boot = initrd || matches!(target, Checkpoint::KernelRead);
+        let limit = if initrd { 4_000_000_000 } else { 900_000_000 };
         let ram = if boot { 512 << 20 } else { 64 << 20 };
         let mut m = load_with_ram(self, ram)
             .map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
         let mut report = Startup::default();
         let mut submitted = false;
-        let mut kernel_read = false;
+        let mut delivered = false;
+        let mut checked_kernel = false;
         let mut loaded_modules = false;
         let mut t = Translator::for_dispatch();
         m.ram
@@ -359,7 +387,7 @@ impl BootMedia {
                     format!("EFI watchdog {report:?}"),
                 ));
             }
-            if report.steps >= 900_000_000 {
+            if report.steps >= limit {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
                     fw.screen.text()
@@ -417,6 +445,11 @@ impl BootMedia {
                             break;
                         }
                     }
+                    if initrd && submitted && screen.contains("Press any key to continue") {
+                        return Err(std::io::Error::other(format!(
+                            "GRUB halted {report:?} screen={screen:?}"
+                        )));
+                    }
                     if screen.ends_with("grub>") {
                         if !matches!(target, Checkpoint::Console) {
                             return Err(std::io::Error::new(
@@ -440,7 +473,32 @@ impl BootMedia {
                         m.ram.word(m.frame.gpr[RSP]).unwrap_or(0)
                     ))
                 })?;
-                (report.pages, report.tables) = fw.usage();
+                if matches!(
+                    pc,
+                    firmware::ALLOCATE_PAGES | firmware::FREE_PAGES | firmware::INSTALL_TABLE
+                ) {
+                    (report.pages, report.tables) = fw.usage();
+                }
+                if initrd && submitted && pc == firmware::ADD_PROTOCOLS {
+                    report.verified_kernel = grub::kernel_in_ram(&m);
+                    if m.frame.gpr[RAX] != 0 {
+                        return Err(std::io::Error::other(format!(
+                            "GRUB protocol install {:#x} {report:?}",
+                            m.frame.gpr[RAX]
+                        )));
+                    }
+                    let entry = fw
+                        .initrd_loader(&mut m)
+                        .map_err(|_| std::io::Error::other("invalid initrd loader"))?;
+                    if let Some(callback) = entry {
+                        if !modules.contains(callback) {
+                            return Err(std::io::Error::other(format!(
+                                "GRUB callback outside linked code {callback:#x} {report:?}"
+                            )));
+                        }
+                        report.initrd_loader = Some(callback);
+                    }
+                }
                 report.protocols = fw.installed();
                 if let Some(d) = &fw.optical {
                     report.disc_reads = d.reads;
@@ -448,10 +506,23 @@ impl BootMedia {
                     report.disc_bytes = d.bytes;
                     report.partition_reads = d.partition_reads;
                     (report.kernel_sectors, report.initrd_sectors) = d.coverage();
-                    if boot && submitted && d.kernel_read() {
+                    if initrd && d.kernel_read() && !checked_kernel && report.initrd_sectors > 256 {
+                        report.verified_kernel = grub::kernel_in_ram(&m);
+                        checked_kernel = true;
+                    }
+                    if boot
+                        && submitted
+                        && d.kernel_read()
+                        && (!initrd
+                            || loader && report.initrd_loader.is_some()
+                            || !loader && d.initrd_read())
+                    {
+                        if initrd && report.verified_kernel.is_none() {
+                            report.verified_kernel = grub::kernel_in_ram(&m);
+                        }
                         report.console_output = fw.screen.text();
                         stop = pc;
-                        kernel_read = true;
+                        delivered = true;
                         break;
                     }
                 }
@@ -515,15 +586,22 @@ impl BootMedia {
         {
             return Err(std::io::Error::other(format!("GRUB menu {report:?}")));
         }
-        if boot && (!loaded_modules || !kernel_read || report.cfg_sectors != 3) {
+        if boot
+            && (!loaded_modules
+                || !delivered
+                || report.cfg_sectors != 3
+                || initrd && report.verified_kernel.is_none())
+        {
             return Err(std::io::Error::other(format!(
                 "GRUB kernel read {report:?}"
             )));
         }
         let checks = match target {
-            Checkpoint::Console | Checkpoint::Menu | Checkpoint::KernelRead => {
-                Checkpoint::GrubRva(0x9007)
-            }
+            Checkpoint::Console
+            | Checkpoint::Menu
+            | Checkpoint::KernelRead
+            | Checkpoint::InitrdRead
+            | Checkpoint::Loader => Checkpoint::GrubRva(0x9007),
             other => other,
         };
         if let Checkpoint::GrubRva(rva) = checks {
@@ -537,7 +615,11 @@ impl BootMedia {
             }
             let module_base = if matches!(
                 target,
-                Checkpoint::Console | Checkpoint::Menu | Checkpoint::KernelRead
+                Checkpoint::Console
+                    | Checkpoint::Menu
+                    | Checkpoint::KernelRead
+                    | Checkpoint::InitrdRead
+                    | Checkpoint::Loader
             ) {
                 0
             } else {

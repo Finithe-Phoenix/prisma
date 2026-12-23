@@ -1,6 +1,15 @@
 //! Bounded guest protocol database. Interface pointers are guest values only.
 use super::*;
 type Guid = [u8; 16];
+// The vendor media path published by Parrot GRUB for Linux's initrd.
+const INITRD: [u8; 24] = [
+    4, 3, 20, 0, 0x27, 0xe4, 0x68, 0x55, 0xfc, 0x68, 0x3d, 0x4f, 0xac, 0x74, 0xca, 0x55, 0x52,
+    0x31, 0xcc, 0x68, 0x7f, 0xff, 4, 0,
+];
+const LOAD_FILE2: Guid = [
+    0xc1, 0xc0, 6, 0x40, 0xb3, 0xfc, 0x3e, 0x40, 0x99, 0x6d, 0x4a, 0x6c, 0x87, 0x24, 0xe0, 0x6d,
+];
+const ALREADY_STARTED: u64 = 1 << 63 | 20;
 const FIRST: u64 = 0x23000;
 const LIMIT: usize = 64;
 const BATCH: usize = 16;
@@ -110,6 +119,17 @@ impl Services<'_> {
         Ok(0)
     }
 
+    pub(crate) fn initrd_loader(&self, m: &mut Machine) -> Result<Option<u64>> {
+        for &(handle, key, ptr) in &self.protocols.entries {
+            if key == DEVICE_PATH && m.load::<24>(ptr, 0)? == INITRD {
+                if let Some(file) = self.interface(handle, LOAD_FILE2) {
+                    return Ok(Some(u64::from_le_bytes(m.load(file, 0)?)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn change_protocols(&mut self, m: &mut Machine) -> Result<u64> {
         let install = m.rip == ADD_PROTOCOLS;
         let first = m.frame.gpr[RCX];
@@ -157,7 +177,24 @@ impl Services<'_> {
                     return Ok(INVALID);
                 }
                 if key == DEVICE_PATH {
-                    return Ok(UNSUPPORTED);
+                    if ptr == 0 {
+                        return Ok(INVALID);
+                    }
+                    if m.load::<24>(ptr, 0)? != INITRD {
+                        return Ok(UNSUPPORTED);
+                    }
+                    // Only this path is supported on dynamically created handles.
+                    if self
+                        .protocols
+                        .entries
+                        .iter()
+                        .any(|&(_, k, _)| k == DEVICE_PATH)
+                    {
+                        return Ok(ALREADY_STARTED);
+                    }
+                }
+                if key == LOAD_FILE2 && (ptr == 0 || u64::from_le_bytes(m.load(ptr, 0)?) == 0) {
+                    return Ok(INVALID);
                 }
             } else if !self.protocols.entries.contains(&entry) {
                 return Ok(INVALID);
@@ -264,4 +301,46 @@ impl Services<'_> {
         }
         Ok(0)
     }
+}
+
+#[test]
+fn efi_initrd_path_registration_is_atomic_and_unique() {
+    let mut m = Machine::try_new(2 << 20).unwrap();
+    m.identity64().unwrap();
+    let mut fw = Services::new();
+    let slot = 0x18000;
+    let path = 0x18ff8;
+    m.rip = ADD_PROTOCOLS;
+    m.frame.gpr[RCX] = slot;
+    m.frame.gpr[RDX] = 0x18100;
+    m.frame.gpr[R8] = path;
+    m.frame.gpr[R9] = 0x18200;
+    m.frame.gpr[RSP] = 0x1a000;
+    m.ram.write(0x18100, &DEVICE_PATH).unwrap();
+    m.ram.write(0x18200, &LOAD_FILE2).unwrap();
+    m.ram.write(0x1a028, &0x18300u64.to_le_bytes()).unwrap();
+    m.ram.write(0x18300, &0x70000u64.to_le_bytes()).unwrap();
+    m.ram.write(path, &INITRD).unwrap();
+    m.ram.write(path + 23, &[1]).unwrap();
+    assert_eq!(fw.change_protocols(&mut m), Ok(UNSUPPORTED));
+    assert_eq!(fw.installed(), 0);
+    assert_eq!(m.ram.word(slot), Ok(0));
+    m.ram.write(path, &INITRD).unwrap();
+    m.ram.write(0x1a028, &0u64.to_le_bytes()).unwrap();
+    assert_eq!(fw.change_protocols(&mut m), Ok(INVALID));
+    assert_eq!(fw.installed(), 0);
+    m.ram.write(0x1a028, &0x18300u64.to_le_bytes()).unwrap();
+    assert_eq!(fw.change_protocols(&mut m), Ok(0));
+    let h = m.ram.word(slot).unwrap();
+    assert_eq!(fw.installed(), 2);
+    assert_eq!(fw.initrd_loader(&mut m), Ok(Some(0x70000)));
+    m.frame.gpr[RCX] = slot + 8;
+    assert_eq!(fw.change_protocols(&mut m), Ok(ALREADY_STARTED));
+    assert_eq!(m.ram.word(slot + 8), Ok(0));
+    assert_eq!(fw.installed(), 2);
+    m.rip = REMOVE_PROTOCOLS;
+    m.frame.gpr[RCX] = h;
+    assert_eq!(fw.change_protocols(&mut m), Ok(0));
+    assert_eq!(fw.initrd_loader(&mut m), Ok(None));
+    assert_eq!(fw.installed(), 0);
 }

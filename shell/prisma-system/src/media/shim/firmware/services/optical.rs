@@ -109,7 +109,7 @@ impl<'a> Optical<'a> {
         }
         Ok(Self {
             source,
-            kernel: Extent::new(3_769_931, 14_328_320),
+            kernel: Extent::new(3_769_931, crate::linux::LENGTH),
             initrd: Extent::new(3_653_317, 238_509_386),
             cfg_sectors: 0,
             reads: 0,
@@ -120,6 +120,9 @@ impl<'a> Optical<'a> {
 
     pub(crate) fn coverage(&self) -> (usize, usize) {
         (self.kernel.covered, self.initrd.covered)
+    }
+    pub(crate) fn initrd_read(&self) -> bool {
+        self.initrd.covered == self.initrd.seen.len()
     }
     pub(crate) fn kernel_read(&self) -> bool {
         self.kernel.covered == self.kernel.seen.len()

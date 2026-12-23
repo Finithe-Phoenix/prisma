@@ -30,8 +30,9 @@ use prisma_cache::sha256::{sha256, to_hex};
 use prisma_runtime::executor::gpr::RSI;
 use prisma_translator::Translator;
 
-const EXPECTED: &str = "a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606";
-const LENGTH: usize = 14_328_320;
+pub(crate) const EXPECTED: &str =
+    "a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606";
+pub(crate) const LENGTH: usize = 14_328_320;
 const RAM: usize = 96 << 20;
 // One page directory with 512 large pages covers exactly this profile.
 const LIVE_RAM: usize = 1 << 30;
