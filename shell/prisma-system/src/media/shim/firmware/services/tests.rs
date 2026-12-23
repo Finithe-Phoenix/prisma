@@ -241,3 +241,29 @@ mod persistent {
         assert_eq!(Services::with_store(&dir.0).unwrap().variables.len(), 1);
     }
 }
+
+#[test]
+fn efi_variable_info_reports_remaining_slots_and_validates_all_pointers() {
+    let (mut m, mut fw) = fixture();
+    m.rip = QUERY_INFO;
+    m.frame.gpr[RCX] = 6;
+    m.frame.gpr[RDX] = DEST;
+    m.frame.gpr[R9] = 2 << 20;
+    m.frame.gpr[R8] = 8 << 20;
+    assert!(matches!(fw.dispatch(&mut m), Err(Error::PageFault(_))));
+    assert_eq!(m.ram.word(DEST), Ok(0));
+    m.frame.gpr[R8] = ATTR;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok((MAX_DATA * MAX_VARS) as u64));
+    fw.variables.push(Variable {
+        vendor: SHIM,
+        name: vec![65],
+        attributes: 6,
+        data: vec![1],
+    });
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(ATTR), Ok((MAX_DATA * (MAX_VARS - 1)) as u64));
+    assert_eq!(m.ram.word(2 << 20), Ok(MAX_DATA as u64));
+    m.frame.gpr[RCX] = 4;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+}

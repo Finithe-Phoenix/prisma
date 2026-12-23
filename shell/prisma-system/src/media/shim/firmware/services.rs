@@ -21,8 +21,10 @@ const START: u64 = 0x300000;
 const END: u64 = 0x700000;
 type Result<T> = std::result::Result<T, Error>;
 
+use super::console;
 mod nvram;
 pub(crate) const SET_VARIABLE: u64 = HANDLE_PROTOCOL + 80;
+pub(crate) const QUERY_INFO: u64 = HANDLE_PROTOCOL + 96;
 const WRITE_PROTECTED: u64 = (1 << 63) | 8;
 const SHIM: [u8; 16] = [
     0x50, 0xab, 0x5d, 0x60, 0x46, 0xe0, 0, 0x43, 0xab, 0xb6, 0x3d, 0xd8, 0x10, 0xdd, 0x8b, 0x23,
@@ -40,6 +42,7 @@ struct Variable {
 
 #[derive(Default)]
 pub(crate) struct Services {
+    pub(crate) screen: console::Console,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
@@ -215,6 +218,35 @@ impl Services {
         Ok(0)
     }
 
+    fn query_info(&self, m: &mut Machine) -> Result<u64> {
+        let attr = m.frame.gpr[RCX] as u32;
+        if attr == 0 || attr & 2 == 0 {
+            return Ok(INVALID);
+        }
+        if attr & !7 != 0 {
+            return Ok(UNSUPPORTED);
+        }
+        let outputs = [m.frame.gpr[RDX], m.frame.gpr[R8], m.frame.gpr[R9]];
+        if outputs.contains(&0) {
+            return Ok(INVALID);
+        }
+        for out in outputs {
+            m.check_write(out, 8)?;
+        }
+        // All writable attributes draw from the same fixed number of slots.
+        let used = self.variables.iter().filter(|v| v.vendor == SHIM).count();
+        let free = MAX_VARS.saturating_sub(used);
+        let limit = MAX_DATA as u64;
+        for (addr, value) in
+            outputs
+                .into_iter()
+                .zip([MAX_VARS as u64 * limit, free as u64 * limit, limit])
+        {
+            m.store(addr, &value.to_le_bytes(), 0)?;
+        }
+        Ok(0)
+    }
+
     fn allocate(&mut self, m: &mut Machine) -> Result<u64> {
         let kind = m.frame.gpr[RCX] as u32;
         let out = m.frame.gpr[R8];
@@ -255,17 +287,19 @@ impl Services {
         let query = m.frame.gpr[RCX] as u32;
         let guid = m.frame.gpr[RDX];
         let size = m.frame.gpr[R9];
-        let mut list = [0u8; 16];
+        let mut list = [0u8; 24];
         let n = match query {
             0 => {
                 list[..8].copy_from_slice(&HANDLE.to_le_bytes());
-                list[8..].copy_from_slice(&DEVICE.to_le_bytes());
-                16
+                list[8..16].copy_from_slice(&DEVICE.to_le_bytes());
+                list[16..].copy_from_slice(&console::HANDLE.to_le_bytes());
+                24
             }
             2 if guid != 0 => {
                 let handle = match m.load::<16>(guid, 0)? {
                     LOADED_IMAGE => HANDLE,
                     DEVICE_PATH => DEVICE,
+                    console::GUID => console::HANDLE,
                     _ => return Ok(MISSING),
                 };
                 list[..8].copy_from_slice(&handle.to_le_bytes());
@@ -279,20 +313,24 @@ impl Services {
 
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
         if m.control.cpl != 0
-            || !matches!(
-                m.rip,
-                HANDLE_PROTOCOL
-                    | GET_VARIABLE
-                    | SET_VARIABLE
-                    | ALLOCATE_POOL
-                    | FREE_POOL
-                    | LOCATE_HANDLE
-            )
+            || !console::owns(m.rip)
+                && !matches!(
+                    m.rip,
+                    HANDLE_PROTOCOL
+                        | GET_VARIABLE
+                        | QUERY_INFO
+                        | SET_VARIABLE
+                        | ALLOCATE_POOL
+                        | FREE_POOL
+                        | LOCATE_HANDLE
+                )
             || m.fetch::<1>(m.rip)? != [0xc3]
         {
             return Err(Error::Unsupported);
         }
         m.frame.gpr[RAX] = match m.rip {
+            pc if console::owns(pc) => self.screen.dispatch(m)?,
+            QUERY_INFO => self.query_info(m)?,
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
@@ -302,10 +340,14 @@ impl Services {
                 let handle = m.frame.gpr[RCX];
                 let guid = m.frame.gpr[RDX];
                 let out = m.frame.gpr[R8];
-                if !matches!(handle, HANDLE | DEVICE) || guid == 0 || out == 0 {
+                if !matches!(handle, HANDLE | DEVICE | console::HANDLE) || guid == 0 || out == 0 {
                     INVALID
                 } else {
                     match (handle, m.load::<16>(guid, 0)?) {
+                        (console::HANDLE, console::GUID) => {
+                            m.store(out, &console::PROTOCOL.to_le_bytes(), 0)?;
+                            0
+                        }
                         (HANDLE, LOADED_IMAGE) => {
                             m.store(out, &IMAGE.to_le_bytes(), 0)?;
                             0

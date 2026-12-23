@@ -240,12 +240,16 @@ impl BootMedia {
             report.outstanding = fw.outstanding();
             let pc = m.rip;
             if report.steps >= 3_000_000 {
-                return Err(std::io::Error::other(format!("EFI limit {report:?}")));
+                return Err(std::io::Error::other(format!(
+                    "EFI limit {report:?} screen={:?}",
+                    fw.screen.text()
+                )));
             }
             if !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 fw.dispatch(&mut m).map_err(|e| {
                     std::io::Error::other(format!(
-                        "EFI dispatch {e:?} {report:?} return={:#x}",
+                        "EFI dispatch {e:?} {report:?} screen={:?} return={:#x}",
+                        fw.screen.text(),
                         m.ram.word(m.frame.gpr[RSP]).unwrap_or(0)
                     ))
                 })?;
@@ -268,7 +272,8 @@ impl BootMedia {
                 Ok(Step::System) => {}
                 other => {
                     return Err(std::io::Error::other(format!(
-                        "EFI step {other:?} {report:?} pc={pc:#x}"
+                        "EFI step {other:?} {report:?} pc={pc:#x} screen={:?}",
+                        fw.screen.text()
                     )))
                 }
             }

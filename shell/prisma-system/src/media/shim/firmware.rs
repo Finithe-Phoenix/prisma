@@ -3,6 +3,7 @@
 use crate::events::{Error, Machine};
 #[cfg(test)]
 use prisma_runtime::executor::gpr::{R8, RAX, RCX, RDX};
+mod console;
 mod services;
 pub(super) use services::*;
 
@@ -51,6 +52,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     let mut system = [0u8; 120];
     system[88..96].copy_from_slice(&RUNTIME.to_le_bytes());
     system[96..104].copy_from_slice(&BOOT.to_le_bytes());
+    console::install(m, &mut system)?;
     seal(&mut system, b"IBI SYST");
     let mut boot = [0u8; 376];
     boot[152..160].copy_from_slice(&HANDLE_PROTOCOL.to_le_bytes());
@@ -61,6 +63,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     let mut rt = [0u8; 136];
     rt[72..80].copy_from_slice(&GET_VARIABLE.to_le_bytes());
     rt[88..96].copy_from_slice(&SET_VARIABLE.to_le_bytes());
+    rt[128..136].copy_from_slice(&QUERY_INFO.to_le_bytes());
     seal(&mut rt, b"RUNTSERV");
     let mut image = [0u8; 96];
     image[..4].copy_from_slice(&0x1000u32.to_le_bytes());
@@ -100,6 +103,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         FREE_POOL,
         LOCATE_HANDLE,
         SET_VARIABLE,
+        QUERY_INFO,
     ] {
         m.ram.write(addr, &[0xc3])?;
     }
