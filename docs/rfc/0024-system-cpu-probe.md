@@ -1920,3 +1920,32 @@ Las entradas restantes quedan nulas. La CPU ejecuta la llamada indirecta
 y el retorno x86. El servicio en Rust comprueba el privilegio y los
 argumentos mediante la MMU. Todos los datos viven en la máquina de esa
 prueba. Aún no hay firmware completo ni ejecución de GRUB.
+
+### Servicios de firmware de una máquina privada
+
+[Prueba física y registros](../HANDOFF/CPU-SM-X910.md).
+Se conserva el punto de entrada de Linux independiente del subsistema
+EFI. La máquina del cargador tiene RAM privada y publica sus tablas con
+CRC. Las llamadas usan direcciones del invitado, incluida la dirección
+del quinto argumento en la pila. La CPU ejecuta la llamada y el retorno.
+
+La [memoria de arranque](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
+dispone de 4 MiB en rangos alineados a ocho bytes. Cada rango liberado
+se limpia. Las [rutas de dispositivo](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html)
+describen el CD del catálogo y el archivo de la partición por separado.
+
+Para [variables UEFI](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html)
+el perfil admite 64 registros de shim de hasta 4096 bytes, con nombres de
+hasta 255 unidades CHAR16. El idioma del laboratorio es volátil. El perfil
+rechaza escrituras de otros proveedores y atributos de autenticación que
+no puede procesar. No se accede al firmware real de Android ni del PC.
+La copia persistente se publica mediante escritura en un temporal nuevo,
+sincronización, cambio de nombre en la misma carpeta privada y sincronización
+del directorio. Se libera el bloqueo al cerrar el archivo del directorio.
+La huella detecta corrupción accidental. La firma de la ISO y Secure Boot
+siguen requiriendo validación independiente.
+
+La [consola de texto](https://uefi.org/specs/UEFI/2.11/12_Protocols_Console_Support.html)
+conserva las celdas, atributos y cursor en memoria del proceso. El informe
+muestra texto escapado para que los controles del invitado no lleguen al
+terminal anfitrión. Todavía no hay presentación gráfica en el APK.

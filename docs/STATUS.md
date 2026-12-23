@@ -60,7 +60,10 @@ PID 1. La prueba en Rust tardó 872,30 s fuera del APK. Se detuvo
 antes de montar el medio Live. En 3.10 Prisma ya lee el catálogo El Torito y
 verifica BOOTX64.EFI y GRUBX64.EFI desde la ISO en WSL. El intérprete de
 Prisma ejecutó la entrada de BOOTX64.EFI y su primera consulta
-HandleProtocol. Continuar con GetVariable y validar el JIT en ARM64.
+HandleProtocol. La SM-X910 ya leyó la ISO completa y ejecutó el cargador
+con JIT ARM64 hasta 0x22794e en dos máquinas sucesivas con variables
+compartidas. El APK no cambió. Continuar en 3.10 con el sistema de archivos
+EFI de solo lectura para que shim pueda abrir los archivos de la partición.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

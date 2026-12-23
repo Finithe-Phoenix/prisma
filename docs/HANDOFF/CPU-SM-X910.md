@@ -1,8 +1,123 @@
 # Diagnóstico de CPU de sistema de Prisma en la SM-X910
 
-22 de diciembre de 2026 · Avance parcial de F3-SYS-002 y F3-SYS-003 ·
+23 de diciembre de 2026 · Avance parcial de F3-SYS-002 y F3-SYS-003 ·
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
+
+## Paso 3.10 · dos ejecuciones del cargador original en la SM-X910
+
+El 23 de diciembre se probó la entrada de BOOTX64.EFI en la tableta.
+El lector y la CPU son de Prisma. Se conservó el APK 0.80 y se usó un
+proceso de diagnóstico independiente. El criterio de finalización sigue
+siendo llegar a GRUB y Linux desde la ISO original. Estos resultados
+alcanzan puntos intermedios del cargador.
+
+En `06d40f6b` el [programa Rust](../../shell/prisma-system/examples/efi_start.rs)
+inicia la biblioteca de la imagen verificada con la misma CPU que Linux.
+En WSL se selecciona el intérprete. En Android se usa el JIT ARM64.
+Se obtuvieron estos resultados en la SM-X910 con la partición verificada.
+
+| Punto de parada | Pasos | Pasos JIT | Resultado |
+| --- | --- | --- | --- |
+| Entrada efi_main | 47 921 | 19 174 | 4778 reubicaciones verificadas |
+| HandleProtocol | 47 992 | 19 203 | Tipo de memoria de la imagen leído |
+| Retorno de InitializeLib | 48 317 | 19 340 | Dos consultas, dos reservas y dos liberaciones |
+| Registro de diagnóstico | 75 034 | 28 257 | Pasó la instrucción MOVAPS |
+| Primera llegada a 0x22794e | 156 197 | 54 509 | 11 consultas, 2 aciertos y 1 actualización |
+| Segunda llegada a 0x22794e | 269 141 | 93 863 | 12 consultas, 3 aciertos y 2 actualizaciones |
+
+Se ejecutó dos veces el mismo binario desde la entrada original con
+máquinas nuevas. Se cerró el archivo entre máquinas y se comprobó la
+igualdad de los bytes persistentes. La prueba usa una carpeta temporal
+y la elimina al finalizar. El archivo de WSL conserva SbatLevel, de
+18 bytes y atributos 3. La memoria todavía en uso al parar en mitad
+de la ejecución pertenece a cada invitado y se libera con él.
+
+En `98760fa1` el [almacén](../../shell/prisma-system/src/media/shim/firmware/services/nvram.rs)
+separa las variables de shim del anfitrión. Se probó exclusión mutua,
+reapertura, actualización, eliminación y rechazo de daños, enlaces y
+una escritura incompleta antes de publicar. El dispositivo virtual apunta
+a la entrada 1 del catálogo, bloque 479 y 2112 bloques de 2048 bytes.
+La ruta de archivo es `\EFI\BOOT\BOOTX64.EFI`.
+
+### Reproducción de las pruebas del cargador
+
+En Ubuntu 22.04, con PRISMA_LAB_ISO apuntando al medio original y el
+repositorio en el sistema de archivos de WSL, usar una carpeta 0700
+dedicada a esta máquina. Conservar la ruta entre ejecuciones.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable test --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib efi_ -- --nocapture
+cargo +stable run --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO"
+cargo +stable run --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --trace
+```
+
+El comando sin opción vuelve con 0 al completar InitializeLib. La traza
+avanza hasta una operación pendiente o hasta el límite y devuelve 1 si no
+completa la ejecución. Tras un fallo interno de rustc al leer la caché
+incremental en sys003cxUnit2 se recompiló con CARGO_INCREMENTAL=0.
+Los registros originales quedan en ~/prisma-logs/F3-WN-019-20261221.
+
+- sys003cwTrace1 se detuvo en 0x2876de por la configuración inicial de
+  SSE en VPoolPrint. Se habilitó OSFXSR y OSXMMEXCPT en la entrada EFI.
+  La entrada directa de Linux conserva su estado.
+- sys003cwTrace2 llegó a la primera llamada a SetVariable en 90 165 pasos.
+  sys003cxTrace1 y 2 agotaron sus presupuestos en UnpackDevicePath por
+  falta de la ruta de la imagen. Tras incorporar ambas rutas,
+  sys003cxTrace3 llegó a PFLUSH y se detuvo al imprimir.
+- En `41118b17`, [la consola de firmware](../../shell/prisma-system/src/media/shim/firmware/console.rs)
+  recoge texto en 80 × 25 celdas. sys003cyTrace2 registró el mensaje
+  del cargador `Failed to find fs: Unsupported` y la consulta de capacidad
+  de las variables. Con QueryVariableInfo se alcanzó el límite de
+  3 000 000 pasos en sys003cyTrace3. Sigue EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
+  para atender las aperturas reales bajo EFI/BOOT. Volver a comprobar
+  las rutas de los archivos de confianza y el cargador GRUB.
+
+### Evidencia del laboratorio
+
+En Windows se guardaron los resultados en
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+Verificar el código de salida y las trazas del cargador. Las pruebas
+condicionales sin imagen no certifican el uso del medio.
+
+- sys003cv-arm-efi1.log verificó el binario anterior con el JIT de la
+  tableta. sys003cx-arm-efi1.log contiene la ejecución con la partición.
+  El binario sys003cx-system-tests tiene SHA-256
+  `e844ac3dcaf6ede24ac529c713a5425f15759f9fc0f250769c5ac281a2089b87`.
+- sys003cx-iso1.log repitió los mismos puntos de parada con el lector
+  de la ISO completa en la SM-X910. Se verificaron 7 772 276 736 bytes
+  y SHA-256
+  `37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97`
+  antes de ejecutar. Registro SHA-256
+  `4041e99bf8a49526d274b02916c70d4a29d264faf497b8cc6bb630c5af7d1653`.
+  Pasaron las 20 pruebas efi_ y 346 de regresión con el filtro
+  `--skip verified_lab_image`. Se retiró la copia de la tableta.
+  Para repetir, usar una carpeta privada nueva en /data/local/tmp,
+  comprobar huellas, modo 0700 para la carpeta y el binario test,
+  0400 para parrot.iso y guardar ambos códigos de salida.
+
+```sh
+TMPDIR="$PWD" PRISMA_LAB_ISO=./parrot.iso ./test efi_ --nocapture --test-threads=1
+TMPDIR="$PWD" ./test --test-threads=1 --skip verified_lab_image
+```
+
+- sys003cy-arm-efi1.log corresponde al binario con consola
+  `9a8818a3da469253d2a5f13f66e192049aac58ba8dddadf51c16f66081a2acb6`.
+  Pasaron 23 pruebas con PRISMA_LAB_ESP. La prueba que requiere el
+  catálogo completo solo ejercitó esa ruta con PRISMA_LAB_ISO.
+  Las carpetas temporales fueron retiradas y se detuvo la activación
+  periódica de pantalla al acabar las pruebas.
+- En WSL los registros sys003cwFinalTest y sys003cwFinalAsan contienen
+  369 pruebas con código 0. sys003cxFinalTest1 y sys003cxFinalAsan1
+  verificaron 375 y 20 pruebas. sys003cyFinalTest1 y sys003cyFinalAsan1
+  verificaron 378 y 23 pruebas. Estos dos últimos ciclos limitaron ASan
+  a media con detección de fugas. Formato, Clippy local, Clippy para
+  Android y compilaciones ARM64 terminaron en 0.
 
 ## Paso 3.10 · primera consulta de BOOTX64.EFI en WSL
 
@@ -57,7 +172,8 @@ PRISMA_LAB_ESP=./efi.img ./sys003cv-system-tests efi_ --nocapture --test-threads
 Exigir las dos trazas y jit positivo en ARM64. Retirar solo los archivos
 propios y la carpeta vacía tras guardar registro y código de salida.
 La partición permite comprobar el cargador por separado del lector de ISO.
-ADB dejó de detectar la SM-X910 antes de la prueba física de 3.10.
+ADB perdió la conexión en esta etapa. El 23 de diciembre se recuperó
+y se completó la prueba de la primera consulta indicada arriba.
 
 Registros en ~/prisma-logs/F3-WN-019-20261221. En sys003cuFinalTest y
 sys003cuFinalAsan pasaron 360 pruebas de prisma-system, incluida la
