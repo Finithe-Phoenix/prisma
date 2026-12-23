@@ -245,6 +245,19 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             }
             2
         }
+        // Without REX.W, the absolute address is still 64 bits in long mode.
+        [op @ 0xa0..=0xa3, address @ ..] if long && address.len() >= 8 => {
+            let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
+            let cpl = m.control.cpl;
+            let acc = m.frame.gpr[RAX];
+            match *op {
+                0xa0 => m.frame.gpr[RAX] = (acc & !255) | u64::from(m.load::<1>(addr, cpl)?[0]),
+                0xa1 => m.frame.gpr[RAX] = u64::from(u32::from_le_bytes(m.load(addr, cpl)?)),
+                0xa2 => m.store(addr, &[acc as u8], cpl)?,
+                _ => m.store(addr, &(acc as u32).to_le_bytes(), cpl)?,
+            }
+            9
+        }
         [0x48, op @ (0xa1 | 0xa3), address @ ..] if address.len() >= 8 => {
             let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
             if *op == 0xa1 {
@@ -414,6 +427,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [0x83 | 0xc0 | 0xc1, ..] => 3,
             [0x11 | 0x13 | 0x19 | 0x1b | 0x8e | 0xd0..=0xd3 | 0xf7, ..] => 2,
             [0xb8..=0xba, ..] => 5,
+            [0xa0..=0xa3, ..] if long && rex == 0 => 9,
             [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
             _ => 1,
         } + rex;
@@ -615,5 +629,48 @@ impl Machine {
             }
             result => result,
         }
+    }
+}
+
+#[test]
+fn efi_moffs_uses_full_addresses_and_only_transfers_the_accumulator_width() {
+    let mut m = Machine::try_new(2 << 20).unwrap();
+    m.identity64().unwrap();
+    let mut t = Translator::for_dispatch();
+    let dest = 0x1afffu64;
+    let end = 2u64 << 20;
+    let pc = end - 9;
+    m.ram.write(dest, &[0x55; 8]).unwrap();
+    m.frame.gpr[RAX] = 0xffff_ffff_8070_6050;
+    for (op, expected, bytes) in [
+        (0xa3, 0xffff_ffff_8070_6050, 0x5555_5555_8070_6050),
+        (0xa0, 0xffff_ffff_8070_6050, 0x5555_5555_8070_6050),
+        (0xa2, 0xffff_ffff_8070_60fe, 0x5555_5555_8070_60fe),
+        (0xa1, 0x8070_60fe, 0x5555_5555_8070_60fe),
+    ] {
+        if op == 0xa0 {
+            m.frame.gpr[RAX] &= !255;
+        }
+        if op == 0xa2 {
+            m.frame.gpr[RAX] |= 0xfe;
+        }
+        m.ram.write(pc, &[op]).unwrap();
+        m.ram.write(pc + 1, &dest.to_le_bytes()).unwrap();
+        m.rip = pc;
+        assert!(matches!(m.step(&mut t), Ok(Step::System)));
+        assert_eq!(m.rip, end);
+        assert_eq!(m.frame.gpr[RAX], expected);
+        assert_eq!(m.ram.word(dest), Ok(bytes));
+    }
+    for addr in [dest + (1 << 32), end - 2] {
+        m.rip = pc;
+        m.ram.write(pc, &[0xa3]).unwrap();
+        m.ram.write(pc + 1, &addr.to_le_bytes()).unwrap();
+        let before = m.ram.word(end - 8).unwrap();
+        m.frame.gpr[RAX] = 0;
+        assert!(matches!(m.retire(&mut t), Err(Error::PageFault(_))));
+        assert_eq!(m.rip, pc);
+        assert_eq!(m.ram.word(end - 8), Ok(before));
+        assert_eq!(m.ram.word(dest), Ok(0x5555_5555_8070_60fe));
     }
 }
