@@ -14,6 +14,7 @@ mod fpu;
 mod io;
 mod jit;
 pub mod linux;
+pub mod media;
 mod mmu;
 mod pic;
 mod pit;
