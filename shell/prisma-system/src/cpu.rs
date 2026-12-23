@@ -537,6 +537,17 @@ impl Machine {
     }
 
     fn retire(&mut self, translator: &mut Translator) -> Result<Step> {
+        if let Some(rt) = &self.efi_runtime {
+            if rt.owns(self.rip)
+                && self.control.cpl == 0
+                && self.control.paging.mode == Mode::Long64
+            {
+                let mut rt = self.efi_runtime.take().ok_or(Error::Execution)?;
+                let result = rt.dispatch(self);
+                self.efi_runtime = Some(rt);
+                result?;
+            }
+        }
         // Only the long-mode scalar fallback caches decoded instructions.
         // A hit rechecks execute permission and every byte before dispatch.
         if self.control.paging.mode == Mode::Long64 {

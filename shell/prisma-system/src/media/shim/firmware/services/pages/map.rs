@@ -24,7 +24,7 @@ fn append(map: &mut Vec<u8>, kind: u32, start: u64, end: u64) {
 }
 
 impl Memory {
-    fn descriptors(&self, end: u64) -> Vec<u8> {
+    pub(in super::super) fn descriptors(&self, end: u64) -> Vec<u8> {
         let mut map = Vec::new();
         // The fixed low arena is not available for AllocatePages. The pool
         // suballocates from boot services data and never grows into free pages.

@@ -7,6 +7,7 @@ mod console;
 mod input;
 pub(crate) use input::READ_KEY;
 mod services;
+pub(crate) use services::Runtime;
 pub(super) use services::*;
 
 pub(super) const HANDLE: u64 = 0x10000;
@@ -78,6 +79,10 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     boot[184..192].copy_from_slice(&LOCATE_DEVICE_PATH.to_le_bytes());
     seal(&mut boot, b"BOOTSERV");
     let mut rt = [0u8; 136];
+    for slot in rt[24..].as_chunks_mut::<8>().0 {
+        slot.copy_from_slice(&RT_UNSUPPORTED.to_le_bytes());
+    }
+    rt[56..64].copy_from_slice(&SET_VIRTUAL_MAP.to_le_bytes());
     rt[72..80].copy_from_slice(&GET_VARIABLE.to_le_bytes());
     rt[88..96].copy_from_slice(&SET_VARIABLE.to_le_bytes());
     rt[128..136].copy_from_slice(&QUERY_INFO.to_le_bytes());
@@ -134,6 +139,8 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         LOCATE_HANDLE,
         LOCATE_DEVICE_PATH,
         SET_VARIABLE,
+        SET_VIRTUAL_MAP,
+        RT_UNSUPPORTED,
         QUERY_INFO,
     ] {
         m.ram.write(addr, &[0xc3])?;

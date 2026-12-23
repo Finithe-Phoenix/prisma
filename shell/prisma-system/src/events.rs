@@ -141,6 +141,7 @@ pub(super) struct Machine {
     pub(super) pci: super::io::PciConfig,
     pub(super) pit: super::pit::Pit,
     pub(super) efi_timer: Option<super::pit::Counter2>,
+    pub(super) efi_runtime: Option<Box<super::media::Runtime>>,
     pub(super) pics: super::pic::Pics,
     pub(super) post: u8,
     pub(super) rtc: super::rtc::Rtc,

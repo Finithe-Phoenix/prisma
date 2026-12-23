@@ -19,6 +19,7 @@ mod firmware;
 mod grub;
 mod modules;
 mod stub;
+pub(crate) use firmware::Runtime;
 use firmware::{HANDLE, TABLE};
 
 #[cfg(test)]
@@ -940,7 +941,7 @@ impl BootMedia {
             if report.linux_entry.is_none() || commands.len() != 0 {
                 return Err(std::io::Error::other("incomplete Live handoff"));
             }
-            drop(fw);
+            m.efi_runtime = Some(fw.into_runtime(&m)?);
             drop(t);
             let disk = self.live_disk()?;
             println!("GRUB Linux {report:?} ISO sectors={}", disk.sectors());

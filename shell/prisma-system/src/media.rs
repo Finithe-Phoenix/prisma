@@ -274,4 +274,5 @@ mod tests {
 }
 
 mod shim;
+pub(crate) use shim::Runtime;
 pub use shim::Startup;

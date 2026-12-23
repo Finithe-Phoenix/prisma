@@ -346,6 +346,10 @@ impl Machine {
         Ok(true)
     }
 
+    pub(super) fn fetch_address(&mut self, addr: u64) -> Result<u64, Error> {
+        self.translate(addr, Access::Fetch, self.control.cpl)
+    }
+
     pub(super) fn fetch<const N: usize>(&mut self, addr: u64) -> Result<[u8; N], Error> {
         self.copy_in(addr, Access::Fetch, self.control.cpl)
     }

@@ -42,6 +42,8 @@ pub(crate) const ALLOCATE_PAGES: u64 = 0x16300;
 pub(crate) const FREE_PAGES: u64 = 0x16310;
 pub(crate) const INSTALL_TABLE: u64 = 0x16320;
 mod nvram;
+mod runtime;
+pub(crate) use runtime::{Runtime, RT_UNSUPPORTED, SET_VIRTUAL_MAP};
 pub(crate) const SET_VARIABLE: u64 = HANDLE_PROTOCOL + 80;
 pub(crate) const QUERY_INFO: u64 = HANDLE_PROTOCOL + 96;
 const WRITE_PROTECTED: u64 = (1 << 63) | 8;
@@ -199,11 +201,9 @@ impl<'a> Services<'a> {
         let Some((vendor, name)) = Self::key(m)? else {
             return Ok(INVALID);
         };
-        let Some(v) = self
-            .variables
-            .iter()
-            .find(|v| v.vendor == vendor && v.name == name)
-        else {
+        let Some(v) = self.variables.iter().find(|v| {
+            v.vendor == vendor && v.name == name && (!self.exited || v.attributes & 4 != 0)
+        }) else {
             return Ok(MISSING);
         };
         let dest = fifth(m)?;
@@ -421,6 +421,8 @@ impl<'a> Services<'a> {
                     HANDLE_PROTOCOL
                         | GET_VARIABLE
                         | QUERY_INFO
+                        | SET_VIRTUAL_MAP
+                        | RT_UNSUPPORTED
                         | SET_VARIABLE
                         | STALL
                         | input::RESET
@@ -454,6 +456,7 @@ impl<'a> Services<'a> {
                 .dispatch(m)?,
             pc if fs::owns(pc) => self.files.as_mut().ok_or(Error::Unsupported)?.dispatch(m)?,
             pc if console::owns(pc) => self.screen.dispatch(m)?,
+            SET_VIRTUAL_MAP | RT_UNSUPPORTED => UNSUPPORTED,
             QUERY_INFO => self.query_info(m)?,
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
