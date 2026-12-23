@@ -24,6 +24,10 @@ type Result<T> = std::result::Result<T, Error>;
 use super::console;
 mod fs;
 mod pages;
+mod protocols;
+pub(crate) const LOCATE_PROTOCOL: u64 = 0x16400;
+pub(crate) const ADD_PROTOCOLS: u64 = 0x16410;
+pub(crate) const REMOVE_PROTOCOLS: u64 = 0x16420;
 pub(crate) const ALLOCATE_PAGES: u64 = 0x16300;
 pub(crate) const FREE_PAGES: u64 = 0x16310;
 pub(crate) const INSTALL_TABLE: u64 = 0x16320;
@@ -50,6 +54,7 @@ pub(crate) struct Services<'a> {
     pub(crate) files: Option<fs::Files<'a>>,
     pub(crate) screen: console::Console,
     memory: pages::Memory,
+    protocols: protocols::Protocols,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
@@ -302,35 +307,6 @@ impl<'a> Services<'a> {
         Ok(0)
     }
 
-    fn locate(&self, m: &mut Machine) -> Result<u64> {
-        let query = m.frame.gpr[RCX] as u32;
-        let guid = m.frame.gpr[RDX];
-        let size = m.frame.gpr[R9];
-        let mut list = [0u8; 24];
-        let n = match query {
-            0 => {
-                list[..8].copy_from_slice(&HANDLE.to_le_bytes());
-                list[8..16].copy_from_slice(&DEVICE.to_le_bytes());
-                list[16..].copy_from_slice(&console::HANDLE.to_le_bytes());
-                24
-            }
-            2 if guid != 0 => {
-                let handle = match m.load::<16>(guid, 0)? {
-                    LOADED_IMAGE => HANDLE,
-                    DEVICE_PATH => DEVICE,
-                    fs::GUID if self.files.is_some() => DEVICE,
-                    console::GUID => console::HANDLE,
-                    _ => return Ok(MISSING),
-                };
-                list[..8].copy_from_slice(&handle.to_le_bytes());
-                8
-            }
-            _ => return Ok(INVALID),
-        };
-        let dest = fifth(m)?;
-        output(m, size, dest, &list[..n], None)
-    }
-
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
         if m.control.cpl != 0
             || !console::owns(m.rip)
@@ -341,6 +317,9 @@ impl<'a> Services<'a> {
                         | GET_VARIABLE
                         | QUERY_INFO
                         | SET_VARIABLE
+                        | LOCATE_PROTOCOL
+                        | ADD_PROTOCOLS
+                        | REMOVE_PROTOCOLS
                         | ALLOCATE_PAGES
                         | FREE_PAGES
                         | INSTALL_TABLE
@@ -364,34 +343,8 @@ impl<'a> Services<'a> {
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,
-            HANDLE_PROTOCOL => {
-                let handle = m.frame.gpr[RCX];
-                let guid = m.frame.gpr[RDX];
-                let out = m.frame.gpr[R8];
-                if !matches!(handle, HANDLE | DEVICE | console::HANDLE) || guid == 0 || out == 0 {
-                    INVALID
-                } else {
-                    match (handle, m.load::<16>(guid, 0)?) {
-                        (console::HANDLE, console::GUID) => {
-                            m.store(out, &console::PROTOCOL.to_le_bytes(), 0)?;
-                            0
-                        }
-                        (HANDLE, LOADED_IMAGE) => {
-                            m.store(out, &IMAGE.to_le_bytes(), 0)?;
-                            0
-                        }
-                        (DEVICE, fs::GUID) if self.files.is_some() => {
-                            m.store(out, &fs::PROTOCOL.to_le_bytes(), 0)?;
-                            0
-                        }
-                        (DEVICE, DEVICE_PATH) => {
-                            m.store(out, &CD_PATH.to_le_bytes(), 0)?;
-                            0
-                        }
-                        _ => UNSUPPORTED,
-                    }
-                }
-            }
+            HANDLE_PROTOCOL | LOCATE_PROTOCOL => self.lookup(m)?,
+            ADD_PROTOCOLS | REMOVE_PROTOCOLS => self.change_protocols(m)?,
             _ => return Err(Error::Unsupported),
         };
         Ok(())

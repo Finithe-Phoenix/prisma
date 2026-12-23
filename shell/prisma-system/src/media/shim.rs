@@ -214,6 +214,7 @@ pub struct Startup {
     pub grub_bytes: usize,
     pub pages: usize,
     pub tables: usize,
+    pub protocols: usize,
 }
 const INITIALIZED: u64 = BASE + 0x27560;
 const RETURN: u64 = 0x1f000;
@@ -246,7 +247,7 @@ impl BootMedia {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
-            if report.steps >= 30_000_000 {
+            if report.steps >= 320_000_000 {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
                     fw.screen.text()
@@ -261,6 +262,7 @@ impl BootMedia {
                     ))
                 })?;
                 (report.pages, report.tables) = fw.usage();
+                report.protocols = fw.installed();
                 if let Some(f) = &fw.files {
                     report.opens = f.opens;
                     report.missing = f.missing;
@@ -292,6 +294,18 @@ impl BootMedia {
                 }
             }
             report.steps += 1;
+        }
+        // The pinned start_image stores length at RSP and buffer at RSP+40.
+        #[cfg(test)]
+        if stop == BASE + 0x25c9d {
+            let sp = m.frame.gpr[RSP];
+            assert_eq!(m.frame.gpr[RAX], 0);
+            assert_eq!(
+                m.ram.read::<4>(sp),
+                Ok((self.grubx64().len() as u32).to_le_bytes())
+            );
+            let ptr = m.ram.word(sp + 40).unwrap();
+            assert!(m.ram.region(ptr, self.grubx64().len()).unwrap() == self.grubx64());
         }
         report.rip = m.rip;
         report.outstanding = fw.outstanding();
@@ -366,4 +380,29 @@ fn verified_lab_image_efi_shim_reopens_its_private_variables() {
     assert_eq!(fs::read(file).unwrap(), saved);
     #[cfg(target_arch = "aarch64")]
     assert!(first.jit > 0 && second.jit > 0);
+}
+
+// This checkpoint exercises millions of guest instructions. Use the release
+// harness with the verified ISO (or its exact EFI partition on Android).
+#[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "android")))]
+#[test]
+fn verified_lab_image_efi_shim_reads_original_grub() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let Some(media) = fixture() else { return };
+    let dir = crate::block::tests::Sandbox::new();
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let report = media
+        .run_to(
+            BASE + 0x25c9d,
+            firmware::Services::with_store(&dir.0).unwrap(),
+        )
+        .unwrap();
+    println!("shim read_image {report:?}");
+    assert_eq!(report.grub_bytes, media.grubx64().len());
+    assert_eq!(report.protocols, 2);
+    assert_eq!(report.tables, 1);
+    assert!(report.pages > 0);
+    assert_eq!(report.allocations - report.releases, report.outstanding);
+    #[cfg(target_arch = "aarch64")]
+    assert!(report.jit > 0);
 }

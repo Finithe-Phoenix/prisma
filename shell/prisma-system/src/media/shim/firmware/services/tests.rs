@@ -344,3 +344,52 @@ fn efi_configuration_table_is_replaced_removed_and_resealed() {
     assert_eq!(m.ram.read::<120>(TABLE), Ok(original));
     assert_eq!(call(&mut fw, &mut m), MISSING);
 }
+
+#[test]
+fn efi_protocol_batch_round_trips_guest_pointers_and_rolls_back() {
+    let (mut m, mut fw) = fixture();
+    m.rip = m.ram.word(super::super::BOOT + 328).unwrap();
+    m.frame.gpr[RCX] = DEST;
+    m.frame.gpr[RDX] = GUID;
+    m.frame.gpr[R8] = NAME;
+    m.frame.gpr[R9] = GUID;
+    m.ram.write(SP + 40, &SIZE.to_le_bytes()).unwrap();
+    m.ram.write(SP + 48, &0u64.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    assert_eq!(m.ram.word(DEST), Ok(0));
+    assert_eq!(fw.installed(), 0);
+    m.ram.write(ATTR, &SHIM).unwrap();
+    m.frame.gpr[R9] = ATTR;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    let handle = m.ram.word(DEST).unwrap();
+    assert_ne!(handle, 0);
+    assert_eq!(fw.installed(), 2);
+    m.rip = HANDLE_PROTOCOL;
+    m.frame.gpr[RCX] = handle;
+    m.frame.gpr[R8] = DEST;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok(NAME));
+    m.rip = m.ram.word(super::super::BOOT + 320).unwrap();
+    m.frame.gpr[RCX] = ATTR;
+    m.frame.gpr[RDX] = 0;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok(SIZE));
+    m.rip = LOCATE_HANDLE;
+    m.frame.gpr[RCX] = 2;
+    m.frame.gpr[RDX] = GUID;
+    m.frame.gpr[R9] = SIZE;
+    m.ram.write(SP + 40, &DEST.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok(handle));
+    m.rip = m.ram.word(super::super::BOOT + 336).unwrap();
+    m.frame.gpr[RCX] = handle;
+    m.frame.gpr[R8] = NAME;
+    m.frame.gpr[R9] = ATTR;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    assert_eq!(fw.installed(), 2);
+    m.ram.write(SP + 40, &SIZE.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(fw.installed(), 0);
+    m.rip = HANDLE_PROTOCOL;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+}
