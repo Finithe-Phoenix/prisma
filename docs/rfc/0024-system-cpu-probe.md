@@ -1857,3 +1857,34 @@ entre otros, NaN, infinitos, operandos subnormales, división por cero
 y desbordamiento. El comparador carga cuatro u ocho bytes según el
 tamaño y mantiene el acarreo sincronizado con RFLAGS. Estas pruebas
 no acreditan la traducción JIT de operaciones de precisión simple.
+
+### Entrada directa de Parrot Security amd64 · paso 3.9
+
+El [laboratorio Rust](../../shell/prisma-system/src/linux/parrot_lab.rs)
+admite el par exacto de kernel e initramfs de la ISO 7.5. Mantiene el
+perfil de CPU de servicios. La tabla inicial de 512 entradas de 2 MiB
+cubre 1 GiB. Se autoriza ese tamaño para el ensayo y se mantienen
+los límites de los demás perfiles. La copia del archivo se hace en la
+región de RAM ya reservada, después de comprobar el espacio de
+descompresión del kernel y el límite indicado por initrd_addr_max.
+La longitud y el SHA-256 se verifican antes de publicar la ubicación
+y el tamaño en los parámetros de arranque. La máquina local se
+descarta si la lectura o la comprobación fallan.
+
+Se usa la opción break=top de initramfs-tools. La entrada por COM1
+espera al prompt y respeta el espacio disponible de la FIFO. El
+resultado requiere el anuncio de /init, la respuesta con arquitectura,
+versión y nombre del proceso 1, el retorno al prompt, cero bytes
+descartados y la parada solicitada por el ensayo. El eco de la orden
+por sí solo es insuficiente. El perfil no conecta la ISO como disco.
+UEFI y el arranque desde el medio se evalúan por separado.
+
+El perfil usa rootfstype=ramfs para evitar la cuota predeterminada
+de tmpfs durante la extracción. El tamaño del invitado sigue acotado
+a 1 GiB y el archivo admitido es fijo. El verificador rechaza un
+aviso de extracción incompleta incluso si se consigue abrir una shell.
+
+DIVSD se limita al perfil escalar finito del intérprete. El cálculo
+usa enteros de 128 bits, el redondeo predeterminado y la marca de
+precisión en MXCSR. Se mantiene el rechazo de excepciones sin soporte,
+incluida la división por cero. Esta prueba no mide el JIT de DIVSD.

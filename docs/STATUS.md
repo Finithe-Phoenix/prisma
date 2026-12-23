@@ -54,7 +54,11 @@ servicios, el desmontaje y la detención de la CPU sin apagado por ACPI.
 El paso 3.8 se verificó en la SM-X910 con el motor Rust fuera del APK.
 El kernel de Parrot cambió a una raíz mínima de Debian amd64 en VirtIO.
 Se recuperó y verificó en WSL el archivo creado por el invitado.
-Continuar en 3.9 con el kernel y el initramfs originales de Parrot.
+En 3.9 la shell del initramfs original de Parrot respondió por COM1
+en la SM-X910 y confirmó x86_64, 7.2.11+parrot7.1-amd64 e init como
+PID 1. La prueba en Rust tardó 872,30 s fuera del APK. Se detuvo
+antes de montar el medio Live. Continuar en 3.10 con UEFI y el cargador
+de la ISO de Parrot en solo lectura.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

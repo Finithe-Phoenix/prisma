@@ -4,6 +4,293 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Parrot Security 7.5 amd64 · paso 3.9 verificado
+
+La consola del initramfs original respondió en la SM-X910 en 872,30 s.
+El arranque desde la ISO con firmware UEFI sigue pendiente. La prueba
+se ejecuta fuera del APK 0.80 y se detiene antes de montar el medio Live.
+
+El [programa de prueba](../../shell/prisma-system/examples/parrot_boot.rs)
+ejecuta la misma CPU de Prisma sin CPIO de diagnóstico ni BusyBox
+externo. La [imagen de arranque](#medio-oficial-y-controladores-de-almacenamiento)
+se mantiene intacta. El kernel tiene SHA-256
+`a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606`.
+Los 238 509 386 bytes de live/initrd.img tienen SHA-256
+`afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac`.
+Se revisaron /init, /scripts/functions y /scripts/live del archivo
+original. El punto de parada top precede a los scripts init-top.
+
+En Ubuntu 22.04, desde el repositorio nativo y con el NDK configurado,
+usar las entradas extraídas en la carpeta privada indicada por lab.
+
+```bash
+export PRISMA_LAB_VMLINUZ="$lab/vmlinuz"
+export PRISMA_LAB_INITRD="$lab/initrd.img"
+cargo +stable test --manifest-path shell/Cargo.toml --locked --offline \
+  -p prisma-system --lib parrot_
+cargo +stable build --manifest-path shell/Cargo.toml --locked --offline \
+  --release --target aarch64-linux-android -p prisma-system --example parrot_boot
+```
+
+Usar un directorio nuevo con modo 0700 en /data/local/tmp. Comprobar
+las huellas de vmlinuz, initrd.img y parrot_boot tras la transferencia.
+Las imágenes llevan modo 0400 y el ejecutable 0700. Ejecutar en esa
+carpeta `./parrot_boot .`. Conservar la salida y el código del comando
+y retirar solo los tres archivos de esa prueba cuando finalice.
+
+El primer ejecutable ARM64 de `81c10e77` tiene SHA-256
+`712c6c92618f5024d83755113eabced9e24982df319445e36f09b0f65a693712`.
+Prisma cargó el archivo en 0x31c8a000 con 1 GiB de RAM. El kernel
+anunció 736 740 KiB disponibles, pasó boot=live, components y
+break=top al espacio de usuario y escribió
+`Trying to unpack rootfs image as initramfs...` en 3,206634 s del
+reloj virtual. La consola ttyS0 está en el puerto 0x3f8 con IRQ 4.
+El aviso de ACPI sin RSDP permanece. No hay un segundo hipervisor.
+
+Los registros locales en WSL sys003ckFinal* y sys003ckCheck acreditan
+839 pruebas Rust, 832 con AddressSanitizer y 1 181 casos de C++ con
+`~signal_handler*`. Clippy pasó en Linux y en aarch64-linux-android.
+El primer registro de la tableta está en
+`SM-X910-20261221/desktop/sys003ck-parrot1.log` en Windows.
+
+La ejecución de pruebas release en la tableta acreditó 321 casos
+con 14 filtrados que usan archivos externos. El primer intento real
+terminó en 710,43 s con código 1, paso 6 542 436 762, huella
+ad1d2bc8c2aa997e, 2 907 662 507 pasos JIT y GuestPanic en
+0xffffffff81cf96ef. Se conservó la salida y el código originales.
+
+```text
+[   34.969881] Initramfs unpacking failed: write error
+[   36.446548] Freeing initrd memory: 232920K
+[   53.153213] Failed to execute /init (error -2)
+[   53.156546] Kernel panic - not syncing: No working init found.
+```
+
+Las tres entradas CPIO iniciales contienen 72 599 106 bytes. Al
+redondear cada archivo a páginas de 4 KiB, el total estimado junto
+con el CPIO comprimido ya extraído es de 442 830 848 bytes. Se trata
+de una estimación sin descontar posibles rutas repetidas o enlaces.
+El [código de Linux](https://github.com/torvalds/linux/blob/master/init/initramfs.c)
+indica escritura incompleta sin identificar por sí solo la causa.
+La [elección de tmpfs](https://github.com/torvalds/linux/blob/master/init/do_mounts.c)
+y su [límite predeterminado](https://github.com/torvalds/linux/blob/master/mm/shmem.c)
+sugieren probar rootfstype=ramfs con el mismo GiB de RAM del invitado.
+La referencia de upstream no identifica la configuración de Parrot
+ni demuestra el código de error interno.
+
+### Prueba del intérprete escalar
+
+En los pasos 1 879 048 192 y 2 147 483 648 se observaron
+0xffffffff81b33591 y 0xffffffff81b3363e. El ELF contiene una secuencia
+de desplazamientos y lecturas indexadas de un byte. Son muestras
+de ejecución sin perfil estadístico de costes por instrucción.
+En `6da7fd08` el [intérprete](../../shell/prisma-system/src/scalar.rs)
+usa 16 posiciones cuando todos los identificadores de resultado
+son menores que 16. Las demás instrucciones conservan 128 posiciones.
+La prueba cubre también referencias dispersas, ausentes y fuera de rango.
+En el host de WSL pasaron 841 pruebas Rust, 834 con AddressSanitizer
+y 1 181 casos de C++.
+
+Se midió el mismo bucle con datos privados y 500 000 iteraciones de
+diez instrucciones, incluida la comprobación de los resultados.
+La [prueba](../../shell/prisma-system/src/scalar_tests.rs) se ejecuta
+con `PRISMA_LAB_SCALAR_BENCH=1` en release y el filtro
+`scalar_table_lookup`. Se alternaron los binarios en orden ABBA
+cuatro veces en WSL x86-64. Las medianas fueron 907,38 ms antes y
+780,02 ms después, un 14,04 % menos en esta prueba del intérprete.
+Véase sys003clCompare1.log. No extrapolar al arranque en ARM64
+ni a la velocidad del escritorio.
+
+### Arranque con ramfs
+
+El binario ARM64 `b804d440` de SHA-256
+`7c23000c5acb19b49eaa3393546ce612efe660b76e3166521b198cad26a9d653`
+usó rootfstype=ramfs, el mismo kernel y el mismo initrd. Se observaron
+736 740 KiB disponibles y la liberación de 232 920 KiB a 45,659878 s
+del reloj del invitado sin aviso de extracción fallida. Esta prueba
+incluye también el cambio de intérprete. En sys003cm-parrot1.log
+quedó registrada la primera instrucción no admitida, antes de que
+Linux anunciase la ejecución de /init. La prueba terminó a los 589,11 s
+con código 1, paso 6 154 952 666 y huella 71ec76c5d9abd769.
+En la tableta pasaron 323 pruebas Rust con 14 filtradas.
+
+El RIP 0x7fc4ec423ccf con bytes 67 8d 51 ff coincide con la instrucción
+`lea edx,[ecx-1]` a 0xbaccf de usr/lib/x86_64-linux-gnu/libc.so.6 del
+initramfs. El archivo tiene SHA-256
+`cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662`.
+Es la única coincidencia con ese desplazamiento de página en los ELF
+revisados de usr/bin, usr/sbin y usr/lib/x86_64-linux-gnu. No atribuir
+este proceso a PID 1 sin la respuesta de la consola.
+
+### Dirección de 32 bits en LEA
+
+El [decodificador](../../shell/prisma-decoder/src/decode.rs) admite
+el prefijo 67 en LEA. La escritura de 32 bits extiende con ceros y
+para destino de 64 bits se limita a 32 bits la dirección calculada.
+Se mantienen las restricciones de forma de memoria, segmento, LOCK
+y prefijos de repetición. El [ensayo](../../shell/prisma-system/src/scalar_tests.rs)
+repite la secuencia original y comprueba el resultado al cambiar los
+bytes en la misma dirección, los registros extendidos, la escala,
+el acarreo, los desplazamientos negativos y las formas relativas
+y absolutas. En la SM-X910 compara el intérprete con el JIT nativo.
+El tercer ejecutable ARM64 de `9ac5e2a8` lleva SHA-256
+`04018707059913c5e6e92d2bc126aed67d365475c31dbc67390f83482b3242d8`.
+Las pruebas Rust en la tableta pasaron 324 casos con 14 filtrados.
+
+En sys003cn-parrot1.log se superó la instrucción de libc. El kernel
+anunció `Run /init as init process` en 62,979877 s de reloj virtual.
+El intento terminó a los 686,85 s con código 1 al encontrar
+41 90 31 d2 en 0x55c99828821a, paso 7 529 736 389, huella
+c792f259dfb0b406. En WSL, sys003cnFinal* acredita 843 pruebas Rust,
+836 con AddressSanitizer y 1 181 de C++.
+
+### Intercambio de EAX con R8D
+
+En el CPIO original, bin apunta a usr/bin. Los nombres usr/bin/sh,
+usr/bin/busybox y usr/sbin/watchdog comparten el inodo 111. Los
+826 128 bytes de este ejecutable se depositan en la última entrada.
+Su SHA-256 es
+`229d805adac0896fcd6e881a0f33c2af6ea2a87976344cf4086d4b3bda8ad12a`.
+El desplazamiento 0x1021a contiene 41 90 31 d2 f7 f1 para XCHG, XOR
+y DIV. El decodificador de Prisma clasificaba 41 90 como NOP y el
+perfil de sistema rechazaba la instrucción vacía. La corrección
+`239f56cb` reutiliza XCHG del acumulador cuando REX.B selecciona R8.
+La regresión comprueba el intercambio en 16, 32 y 64 bits, las banderas,
+el código modificado en la misma dirección y el cociente y resto de
+la secuencia original. El primer Clippy de las pruebas quedó en
+sys003coLint1. La aserción corregida muestra el IR al fallar.
+
+El cuarto ejecutable ARM64 lleva SHA-256
+`2caf21b81b2eab0ec319d28f98e8703942b00988f06092587d5fb0cef0b3000c`.
+Pasaron 325 pruebas en la tableta, 14 filtradas. En sys003co-parrot1.log
+se superó XCHG y se observó que init, PID 1, recibió SIGSEGV en sh.
+Linux registró el fallo de escritura en 0x7abaf al ejecutar FE 05 AF AB
+07 00 en 0x55c9982c6e91. El intento terminó a los 695,23 s con código
+1 por GuestPanic, paso 7 529 874 080, huella 1c8f2e52d01bce44.
+
+### Incremento y decremento relativos a RIP
+
+El grupo FE usaba 0 como referencia en la dirección relativa. El
+desplazamiento se debe sumar a 0x55c9982c6e97 para obtener
+0x55c998341a46. La prueba con los bytes reales falló antes del
+cambio en sys003cpUnit1. Pasó en sys003cpUnit2 con `65ab71a2`.
+También se verifican el desplazamiento negativo, la dirección
+absoluta SIB, la escritura denegada sin efectos parciales y el
+reintento con permisos válidos. El cálculo se hace en el
+decodificador Rust de todo el perfil, sin alterar el ELF del invitado.
+
+El quinto binario ARM64 tuvo SHA-256
+`b69f17ddc80ec44871148ab0ee4c1a38b3c64d75f0b7882a463d02fa68150c2e`.
+En la SM-X910 pasaron 326 pruebas, con 14 filtradas. En WSL pasaron
+847 pruebas Rust, 840 con AddressSanitizer y 1 181 casos de C++.
+En sys003cp-parrot1.log se observa que /init escribió
+`Loading, please wait...`. Aparecieron los mensajes de usbhid y
+`Spawning shell within the initramfs`. El intento se detuvo al cabo
+de 835,79 s con código 1, en 0x7f80de83a7b2, paso 9 252 018 623,
+huella 013683e04176bcc7. No hubo respuesta de la consola.
+
+### División escalar de doble precisión
+
+En el initramfs se encontraron dos ELF con F2 0F 5E C1 en la posición
+0x7b2 dentro de una página. Uno de ellos es libply.so.5.0.0 a 0x127b2
+en ply_get_timestamp. El otro es libpangoft2-1.0.so.0.5600.3 a 0xe7b2.
+Cuatro bytes y la dirección parcial no permiten identificar el proceso.
+La [referencia](../../shell/prisma-system/src/simd/fp64.rs) de `e62a5817`
+admite DIVSD para las entradas finitas normales y ceros con signo,
+con resultado normal o cero exacto. Usa el cociente entero y conserva
+información del resto al redondear. Rechaza el divisor cero y los
+casos fuera del perfil antes de escribir el registro. Se comprueba
+la precisión de 10 000 pares frente a la división nativa y se prueba
+la conservación de la mitad alta del destino y del estado al fallar.
+
+El sexto binario tuvo SHA-256
+`ee2350da70cd67e5f0fecbf60813b6fa1057206aba27446b0ce0f667fe3e15ee`.
+Pasaron 327 pruebas Rust en Android, 14 filtradas, y en WSL pasaron
+848 pruebas Rust, 841 con AddressSanitizer y 1 181 casos de C++.
+En sys003cq-parrot1.log quedó la parada por MOVAPD en
+0x7f80de83322f a los 835,11 s, paso 9 252 018 635, código 1,
+huella 121e34cc04ac3bd5. La separación entre los dos últimos RIP
+coincide con 0x127b2 y 0xb22f de libply.so.5.0.0, de SHA-256
+`7631116a3fd3ba46774f4714edeae83c03bd6bf52eb8c72d83d4eb99ecc386c1`.
+La segunda posición se encuentra en ply_event_loop_watch_for_timeout,
+inmediatamente después de la llamada a ply_get_timestamp y de varias
+operaciones escalares.
+
+### Operaciones XMM de Plymouth
+
+361be316 amplía el decodificador Rust y el perfil de sistema para
+las copias y la selección mediante máscaras del temporizador. El
+ensayo de comparación escalar cubre las ocho condiciones con entradas
+finitas, el rechazo de NaN y la conservación de los bits superiores.
+La dirección relativa en memoria cuenta el byte de condición y la
+lectura respeta el ancho escalar al final de una página. Se exige
+alineación de 16 bytes para MOVAPD y se permite MOVUPD sin alinear.
+Se conservan sys003crLint1 y la repetición tras corregir las
+importaciones en sys003crLint2.
+
+El séptimo binario tuvo SHA-256
+`49068ffc7993f72b62f25abc65b554c578d6e0d8f3588998555c76d49c642414`.
+En Android pasaron 331 pruebas, 14 filtradas. En WSL pasaron 853
+pruebas Rust, 846 con AddressSanitizer y 1 181 de C++. En
+sys003cr-parrot1.log se ve la shell ash de BusyBox 1.37.0 de
+Debian 1:1.37.0-6+b10 y el indicador `(initramfs) `. La secuencia
+ESC [ 6 n impedía al verificador detectar el final de la línea.
+Se observó el paso 9 932 111 872 sin que el host hubiera enviado la
+orden. Se comprobó la ruta del proceso y el SHA-256. Se detuvo solo
+ese ejecutable sin disco con SIGTERM a los 955,33 s. ADB devolvió
+143 y el envoltorio de PowerShell terminó con 1.
+
+### Verificación de la consola oficial
+
+361be316 reconoce la consulta de posición tras el indicador, acepta
+solo indicadores al principio de línea y espera una nueva respuesta
+tras enviar la orden por COM1. La prueba inicial sys003csUnit1 detectó
+que el caso simulado de FIFO parcial reemplazaba la salida en vez de
+acumularla como el puerto real. La repetición con salida acumulativa
+y las pruebas de consulta tardía y eco pasaron en sys003csUnit2.
+
+El octavo ejecutable ARM64 tiene SHA-256
+`20ab322f92734c7d3ad50377127812bf83c17daff5bb2a877819dcb929362d73`.
+Con el mismo kernel e initramfs, la consola devolvió esta respuesta
+completa, separada del eco de la orden, y volvió al indicador.
+
+```text
+PRISMA_LIVE x86_64 7.2.11+parrot7.1-amd64 init
+(initramfs)
+```
+
+Para producirla, la shell del invitado comprobó BOOT=live y la
+existencia de /scripts/live y /usr/bin/live-boot. Ejecutó uname -m,
+uname -r y cat /proc/1/comm. Se recibieron los bytes por COM1 sin
+pérdidas. La parada Cancelled fue solicitada por el ensayo al recibir
+el segundo indicador. El comando terminó con código 0 en 872,30 s
+de tiempo real. La pantalla entró en reposo durante este ciclo y se
+reactivó sin reiniciar la máquina. No se introdujeron teclas manualmente.
+
+| Medida | Resultado del octavo arranque |
+| --- | --- |
+| Pasos | 9 265 545 216 |
+| Instrucciones JIT | 4 260 525 827 |
+| Último RIP | 0xffffffff81714da5 |
+| Huella de ejecución | 52cee2b16f08376c |
+| Aplicación Android | Se conservó el paquete de laboratorio 0.80 |
+| Estado del medio | Imágenes originales en solo lectura y sin disco de destino |
+
+En Windows, el archivo sys003cs-parrot1.log del directorio
+`%LOCALAPPDATA%/Prisma/diagnostics/SM-X910-20261221/desktop` tiene
+SHA-256 `22d57fd57bf8d1f488b80bf13e2f19b4a103c1387fd7eeba9203a37dfe159708`.
+Se conservan los archivos .exit, .seconds y sys003cs-abi-system-tests.txt.
+Las pruebas release en Android pasaron 332 casos con 14 filtrados.
+El registro de WSL sys003csFinal* incluye 854 pruebas Rust, 847 con
+AddressSanitizer y detección de fugas, y 1 181 casos C++ con 7 674
+aserciones y filtro `~signal_handler*`. Pasaron fmt y Clippy con
+advertencias como errores en las plataformas revisadas. Se comprobó
+el SHA-256 de las tres copias temporales antes de retirarlas y se
+verificaron de nuevo los archivos de arranque del APK. El siguiente
+ensayo debe demostrar que se ejecuta el cargador del medio por UEFI.
+No usar la respuesta del initramfs como evidencia de Plasma, navegador,
+red, instalación persistente ni rendimiento del escritorio.
+
 ## Debian amd64 mínimo · paso 3.8 verificado
 
 ### Entradas y reproducción
@@ -26,8 +313,8 @@ del archivo y de lanzamiento de trixie, huellas
 El SHA-256 del índice firmado main/binary-amd64/Packages.xz es
 `be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412`.
 El índice descomprimido se comprobó de nuevo contra InRelease. La
-validación de paquetes de Debian es independiente de la verificación
-pendiente de la firma de la ISO de Parrot.
+validación de los paquetes de Debian es independiente de la verificación
+de la ISO de Parrot registrada en el handoff del dispositivo.
 
 En WSL ejecutar los pasos de uno en uno con el control de memoria.
 La [descarga](../../tools/android/parrot/tests/fetch-debian-lab.sh) usa

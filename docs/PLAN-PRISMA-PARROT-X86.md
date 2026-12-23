@@ -274,7 +274,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.6 | Verificado en la SM-X910. Linux montó ext4 por VirtIO, escribió y desmontó. Un segundo arranque recuperó ambos archivos. |
 | 3.7 | Verificado en la SM-X910. systemd amd64 inició y detuvo los servicios, desmontó y sincronizó los archivos. Linux detuvo la CPU sin apagado por ACPI. |
 | 3.8 | Verificado en la SM-X910. Debian amd64 mínimo ejecutó programas, creó y renombró archivos. Se recuperaron los datos de ext4 tras el montaje de solo lectura. |
-| 3.9 | Kernel e initramfs oficiales de Parrot arrancan directamente |
+| 3.9 | Verificado en la SM-X910. El kernel y el initramfs originales de Parrot arrancaron directamente. La shell confirmó x86_64, versión del kernel y proceso inicial por COM1. |
 | 3.10 | Firmware UEFI compatible y cargador de la ISO arrancan desde el medio original |
 
 **Salida.** Evidencias separadas para arranque directo y desde la ISO. La
