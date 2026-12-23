@@ -84,3 +84,61 @@ fn verified_lab_image_efi_linux_stub_rejects_wrong_entry_arguments_and_modified_
     m.ram.write(m.rip, &[0]).unwrap();
     assert!(admit(&m, source).is_err());
 }
+
+// Bytes at ELF file offset 0x2cdeec0 in the pinned, decompressed vmlinux.
+// KASLR can change the physical address. The EFI stub chooses it.
+const ENTRY_BYTES: [u8; 16] = [
+    0x49, 0x89, 0xf7, 0x48, 0x8d, 0x25, 0x7e, 0x50, 0x72, 0xff, 0xb9, 0x01, 0x01, 0x00, 0xc0, 0x31,
+];
+
+pub(super) fn check_handoff(m: &mut Machine, initrd: u64) -> Result<u64, Error> {
+    let params = m.frame.gpr[RSI];
+    if params == 0 || m.rip < 8 << 20 || m.fetch::<16>(m.rip)? != ENTRY_BYTES {
+        return Err(Error::Image);
+    }
+    let bytes = m.ram.region(params, 4096)?;
+    let word = |at: usize| u64::from(super::u32_at(bytes, at));
+    let wide = |lo, hi| word(lo) | (word(hi) << 32);
+    if &bytes[0x1c0..0x1c4] != b"EL64"
+        || wide(0x1c4, 0x1d8) != TABLE
+        || !(1..=128).contains(&bytes[0x1e8])
+        || wide(0x218, 0xc0) != initrd
+        || wide(0x21c, 0xc4) != crate::linux::INITRD_SIZE as u64
+        || wide(0x228, 0xc8) == 0
+    {
+        return Err(Error::Image);
+    }
+    Ok(params)
+}
+
+#[test]
+fn efi_handoff_checks_the_guest_entry_and_high_words_of_boot_params() {
+    let mut m = Machine::try_new(16 << 20).unwrap();
+    m.identity64().unwrap();
+    m.rip = 9 << 20;
+    m.ram.write(m.rip, &ENTRY_BYTES).unwrap();
+    let p = 0x40000;
+    let rd = 12 << 20;
+    m.frame.gpr[RSI] = p;
+    m.ram.write(p + 0x1c0, b"EL64").unwrap();
+    m.ram.write(p + 0x1e8, &[3]).unwrap();
+    for (at, value) in [
+        (0x1c4, TABLE),
+        (0x218, rd),
+        (0x21c, crate::linux::INITRD_SIZE as u64),
+        (0x228, 0x60000),
+    ] {
+        m.ram.write(p + at, &(value as u32).to_le_bytes()).unwrap();
+    }
+    assert_eq!(check_handoff(&mut m, rd), Ok(p));
+    for at in [0xc0, 0xc4, 0x1d8] {
+        m.ram.write(p + at, &[1]).unwrap();
+        assert_eq!(check_handoff(&mut m, rd), Err(Error::Image));
+        m.ram.write(p + at, &[0]).unwrap();
+    }
+    m.ram.write(m.rip, &[0]).unwrap();
+    assert_eq!(check_handoff(&mut m, rd), Err(Error::Image));
+    m.frame.gpr[RSI] = u64::MAX;
+    m.ram.write(m.rip, &ENTRY_BYTES).unwrap();
+    assert!(check_handoff(&mut m, rd).is_err());
+}

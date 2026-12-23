@@ -310,10 +310,23 @@ impl<'a> Services<'a> {
     fn allocate(&mut self, m: &mut Machine) -> Result<u64> {
         let kind = m.frame.gpr[RCX] as u32;
         let out = m.frame.gpr[R8];
-        if out == 0 || !matches!(kind, 1..=6) {
+        if out == 0 || !matches!(kind, 1..=6 | 9) {
             return Ok(INVALID);
         }
         let len = m.frame.gpr[RDX].max(1);
+        // Linux publishes its final memory map as EfiACPIReclaimMemory.
+        // The fixed boot-services arena becomes reusable too early for that map.
+        if kind == 9 {
+            if self.pool.len() >= 4096 {
+                return Ok(EXHAUSTED);
+            }
+            let status = self.memory.acpi_pool(m, len, out)?;
+            if status == 0 {
+                let base = u64::from_le_bytes(m.load(out, 0)?);
+                self.pool.insert(base, len.next_multiple_of(4096));
+            }
+            return Ok(status);
+        }
         let Some((base, len)) = self.pool_slot(len) else {
             return Ok(EXHAUSTED);
         };
@@ -328,7 +341,7 @@ impl<'a> Services<'a> {
         }
         let len = len.next_multiple_of(8);
         let mut base = START;
-        for (&addr, &bytes) in &self.pool {
+        for (&addr, &bytes) in self.pool.range(..END) {
             if base + len <= addr {
                 break;
             }
@@ -342,7 +355,14 @@ impl<'a> Services<'a> {
         let Some(&len) = self.pool.get(&base) else {
             return Ok(INVALID);
         };
-        m.ram.region_mut(base, len as usize)?.fill(0);
+        if base >= END {
+            let status = self.memory.release(m, base, len / 4096)?;
+            if status != 0 {
+                return Ok(status);
+            }
+        } else {
+            m.ram.region_mut(base, len as usize)?.fill(0);
+        }
         self.pool.remove(&base);
         Ok(0)
     }
@@ -440,7 +460,19 @@ impl<'a> Services<'a> {
             ALLOCATE_PAGES => self.memory.allocate(m)?,
             EXIT_BOOT_SERVICES => self.exit_boot_services(m)?,
             GET_MAP => self.memory.get_map(m)?,
-            FREE_PAGES => self.memory.free(m)?,
+            FREE_PAGES => {
+                let first = m.frame.gpr[RCX];
+                let end = first.saturating_add(m.frame.gpr[RDX].saturating_mul(4096));
+                if self
+                    .pool
+                    .range(END..)
+                    .any(|(&base, &len)| first < base + len && base < end)
+                {
+                    INVALID
+                } else {
+                    self.memory.free(m)?
+                }
+            }
             INSTALL_TABLE => self.memory.configure(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,

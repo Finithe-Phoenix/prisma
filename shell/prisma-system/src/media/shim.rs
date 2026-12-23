@@ -252,6 +252,8 @@ pub struct Startup {
     pub stub_steps: usize,
     pub stub_handle: u64,
     pub exit_map_key: Option<u64>,
+    pub linux_entry: Option<u64>,
+    pub boot_params: Option<u64>,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -262,6 +264,7 @@ enum Checkpoint {
     KernelRead,
     InitrdRead,
     ExitBootServices,
+    Handoff,
     Loader,
     Stub,
 }
@@ -374,6 +377,15 @@ impl BootMedia {
         )
     }
 
+    /// Let the pinned EFI stub jump to the decompressed Linux ELF entry.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_handoff_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::Handoff, firmware::Services::with_store(dir)?)
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -393,6 +405,7 @@ impl BootMedia {
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
             | Checkpoint::ExitBootServices
+            | Checkpoint::Handoff
             | Checkpoint::Loader
             | Checkpoint::Stub => RETURN,
         };
@@ -403,7 +416,8 @@ impl BootMedia {
         let mut load_return = 0;
         let mut size_ptr = 0;
         let mut buffer = 0;
-        let exit = matches!(target, Checkpoint::ExitBootServices);
+        let handoff = matches!(target, Checkpoint::Handoff);
+        let exit = handoff || matches!(target, Checkpoint::ExitBootServices);
         let live = exit || matches!(target, Checkpoint::InitrdRead);
         let initrd = stub_only || live || loader;
         let boot = initrd || matches!(target, Checkpoint::KernelRead);
@@ -516,6 +530,15 @@ impl BootMedia {
                     .ok_or_else(|| std::io::Error::other("invalid LoadFile2 buffer argument"))?;
             }
             let in_stub = kernel_code.contains(&pc);
+            // Linux reports the firmware status here before returning to GRUB,
+            // which clears the screen on the way back to its menu.
+            if exit && in_stub && pc == report.stub_entry - 0x13 {
+                return Err(std::io::Error::other(format!(
+                    "Linux EFI exit failed status={:#x} {report:?} screen={:?}",
+                    m.frame.gpr[prisma_runtime::executor::gpr::RBX],
+                    fw.screen.text()
+                )));
+            }
             if in_stub && pc == load_return {
                 report.load_status = Some(m.frame.gpr[RAX]);
                 report.load_size = m.ram.word(size_ptr).ok();
@@ -638,8 +661,10 @@ impl BootMedia {
                     report.exit_map_key = Some(m.frame.gpr[RDX]);
                     report.console_output = fw.screen.text();
                     // Execute the firmware RET through the guest CPU before declaring success.
-                    stop = ret;
-                    delivered = true;
+                    if !handoff {
+                        stop = ret;
+                        delivered = true;
+                    }
                 }
                 if initrd && submitted && pc == firmware::ADD_PROTOCOLS {
                     report.verified_kernel = grub::kernel_in_ram(&m);
@@ -744,6 +769,35 @@ impl BootMedia {
             report.grub_steps += usize::from(in_grub);
             report.module_steps += usize::from(in_module);
             report.stub_steps += usize::from(in_stub);
+            // Final indirect jump at RVA 0xd9c060 in the pinned vmlinuz.
+            if handoff && in_stub && report.exit_map_key.is_some() && pc == report.stub_entry - 0x1f
+            {
+                let entry = m.rip;
+                let params = stub::check_handoff(&mut m, buffer).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "Linux entry {e:?} rip={entry:#x} params={:#x} {report:?}",
+                        m.frame.gpr[prisma_runtime::executor::gpr::RSI]
+                    ))
+                })?;
+                report.linux_entry = Some(entry);
+                report.boot_params = Some(params);
+                match m.step(&mut t) {
+                    Ok(Step::Translated) => report.jit += 1,
+                    Ok(Step::System) => {}
+                    other => {
+                        return Err(std::io::Error::other(format!(
+                            "Linux first step {other:?} {report:?}"
+                        )))
+                    }
+                }
+                report.steps += 1;
+                if m.rip != entry + 3 || m.frame.gpr[prisma_runtime::executor::gpr::R15] != params {
+                    return Err(std::io::Error::other(format!("Linux entry MOV {report:?}")));
+                }
+                stop = m.rip;
+                delivered = true;
+                break;
+            }
         }
         if matches!(target, Checkpoint::Console) {
             let output = &report.console_output;
@@ -778,6 +832,7 @@ impl BootMedia {
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
             | Checkpoint::ExitBootServices
+            | Checkpoint::Handoff
             | Checkpoint::Loader
             | Checkpoint::Stub => Checkpoint::GrubRva(0x9007),
             other => other,
@@ -798,6 +853,7 @@ impl BootMedia {
                     | Checkpoint::KernelRead
                     | Checkpoint::InitrdRead
                     | Checkpoint::ExitBootServices
+                    | Checkpoint::Handoff
                     | Checkpoint::Loader
                     | Checkpoint::Stub
             ) {

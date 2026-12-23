@@ -14,7 +14,8 @@ fn main() -> io::Result<()> {
     if matches!(
         mode.as_deref().and_then(|s| s.to_str()),
         Some(
-            "--grub-exit"
+            "--grub-handoff"
+                | "--grub-exit"
                 | "--grub-iso"
                 | "--grub-kernel"
                 | "--grub-initrd"
@@ -30,6 +31,8 @@ fn main() -> io::Result<()> {
             media.grub_stub_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-loader")) {
             media.grub_loader_with_store(std::path::Path::new(&dir))?
+        } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-handoff")) {
+            media.grub_handoff_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-exit")) {
             media.grub_exit_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-initrd")) {

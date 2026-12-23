@@ -43,6 +43,24 @@ impl Memory {
         if mode == 2 && !addr.is_multiple_of(PAGE) {
             return Ok(INVALID);
         }
+        self.reserve(m, mode, kind, count, out, addr)
+    }
+
+    pub(super) fn acpi_pool(&mut self, m: &mut Machine, bytes: u64, out: u64) -> Result<u64> {
+        let count = bytes.div_ceil(PAGE);
+        let status = self.reserve(m, 0, 9, count, out, 0)?;
+        Ok(if status == MISSING { EXHAUSTED } else { status })
+    }
+
+    fn reserve(
+        &mut self,
+        m: &mut Machine,
+        mode: u32,
+        kind: u32,
+        count: u64,
+        out: u64,
+        addr: u64,
+    ) -> Result<u64> {
         let end = m.ram.len() as u64;
         let limit = if mode == 1 {
             end.min(addr.saturating_add(1))
@@ -86,6 +104,10 @@ impl Memory {
     pub(super) fn free(&mut self, m: &mut Machine) -> Result<u64> {
         let base = m.frame.gpr[RCX];
         let count = m.frame.gpr[RDX];
+        self.release(m, base, count)
+    }
+
+    pub(super) fn release(&mut self, m: &mut Machine, base: u64, count: u64) -> Result<u64> {
         if !base.is_multiple_of(PAGE) || count == 0 || count > u64::MAX / PAGE {
             return Ok(INVALID);
         }

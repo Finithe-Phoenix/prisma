@@ -613,3 +613,48 @@ fn efi_exit_requires_current_map_then_retires_boot_services() {
     m.frame.gpr[RCX] = 0;
     assert_eq!(call(&mut fw, &mut m), INVALID);
 }
+
+#[test]
+fn efi_acpi_pool_has_distinct_pages_and_only_free_pool_can_release_them() {
+    let mut m = Machine::try_new(10 << 20).unwrap();
+    m.identity64().unwrap();
+    super::super::install(&mut m, 0x200000, 0xde000).unwrap();
+    let mut fw = Services::new();
+    m.rip = ALLOCATE_POOL;
+    m.frame.gpr[RCX] = 9;
+    m.frame.gpr[RDX] = u64::MAX;
+    m.frame.gpr[R8] = NAME;
+    assert_eq!(call(&mut fw, &mut m), EXHAUSTED);
+    m.frame.gpr[RDX] = 4097;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    let base = m.ram.word(NAME).unwrap();
+    assert_eq!(base, (10 << 20) - 8192);
+    assert_eq!(fw.usage().0, 2);
+    assert_eq!(fw.outstanding(), 1);
+    m.ram.write(base + 4096, &[0x88]).unwrap();
+    m.rip = GET_MAP;
+    m.ram.write(SIZE, &4096u64.to_le_bytes()).unwrap();
+    m.frame.gpr[RCX] = SIZE;
+    m.frame.gpr[RDX] = 0x40000;
+    m.frame.gpr[R8] = ATTR;
+    m.frame.gpr[R9] = GUID;
+    m.frame.gpr[RSP] = SP;
+    m.ram.write(SP + 40, &DEST.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), 0);
+    let last = 0x40000 + m.ram.word(SIZE).unwrap() - m.ram.word(GUID).unwrap();
+    assert_eq!(m.ram.word(last), Ok(9));
+    assert_eq!(m.ram.word(last + 8), Ok(base));
+    assert_eq!(m.ram.word(last + 24), Ok(2));
+    m.rip = FREE_PAGES;
+    m.frame.gpr[RCX] = base + 4096;
+    m.frame.gpr[RDX] = 1;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    m.rip = FREE_POOL;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    m.frame.gpr[RCX] = base;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(base + 4096), Ok(0));
+    assert_eq!(fw.outstanding(), 0);
+    assert_eq!(fw.usage().0, 0);
+    assert!(!fw.memory.accepts(m.ram.word(ATTR).unwrap()));
+}
