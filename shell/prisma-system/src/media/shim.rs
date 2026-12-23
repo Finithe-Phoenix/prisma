@@ -18,6 +18,7 @@ const SP: u64 = 0x7f_ffd8;
 mod firmware;
 mod grub;
 mod modules;
+mod stub;
 use firmware::{HANDLE, TABLE};
 
 #[cfg(test)]
@@ -241,6 +242,9 @@ pub struct Startup {
     pub initrd_sectors: usize,
     pub verified_kernel: Option<u64>,
     pub initrd_loader: Option<u64>,
+    pub stub_entry: u64,
+    pub stub_steps: usize,
+    pub stub_handle: u64,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -251,6 +255,7 @@ enum Checkpoint {
     KernelRead,
     InitrdRead,
     Loader,
+    Stub,
 }
 
 const INITIALIZED: u64 = BASE + 0x27560;
@@ -331,6 +336,15 @@ impl BootMedia {
         self.run_until(Checkpoint::Loader, firmware::Services::with_store(dir)?)
     }
 
+    /// Require the first call made by the Linux EFI stub loaded by GRUB.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_stub_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::Stub, firmware::Services::with_store(dir)?)
+    }
+
     /// Verify the complete in-memory kernel and wait for the last initrd sector.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn grub_initrd_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
@@ -358,10 +372,13 @@ impl BootMedia {
             | Checkpoint::Menu
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
-            | Checkpoint::Loader => RETURN,
+            | Checkpoint::Loader
+            | Checkpoint::Stub => RETURN,
         };
         let loader = matches!(target, Checkpoint::Loader);
-        let initrd = matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
+        let stub_only = matches!(target, Checkpoint::Stub);
+        let mut kernel_code = 0..0;
+        let initrd = stub_only || matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
         let boot = initrd || matches!(target, Checkpoint::KernelRead);
         let limit = if initrd { 4_000_000_000 } else { 900_000_000 };
         let ram = if boot { 512 << 20 } else { 64 << 20 };
@@ -423,7 +440,41 @@ impl BootMedia {
                 report.modules += 1;
             }
             let in_module = !in_grub && pc >= 8 << 20 && modules.contains(pc);
-            if !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
+            if !in_grub
+                && !in_module
+                && pc >= 8 << 20
+                && kernel_code.is_empty()
+                && report.initrd_loader.is_some()
+            {
+                let caller = m.ram.word(m.frame.gpr[RSP]).unwrap_or(0);
+                if !modules.contains(caller) {
+                    return Err(std::io::Error::other(format!(
+                        "invalid stub caller {caller:#x} {report:?}"
+                    )));
+                }
+                kernel_code =
+                    stub::admit(&m, report.verified_kernel.unwrap_or(0)).map_err(|e| {
+                        std::io::Error::other(format!(
+                            "Linux stub {e:?} image={:#x} table={:#x} {report:?}",
+                            m.frame.gpr[RCX], m.frame.gpr[RDX]
+                        ))
+                    })?;
+                report.stub_entry = pc;
+                report.stub_handle = m.frame.gpr[RCX];
+            }
+            let in_stub = kernel_code.contains(&pc);
+            if stub_only && in_stub && report.stub_steps == 7 {
+                if !stub::first_call(&m, report.stub_entry, report.stub_handle) {
+                    return Err(std::io::Error::other(format!(
+                        "Linux EFI first call {report:?}"
+                    )));
+                }
+                stop = pc;
+                delivered = true;
+                break;
+            }
+            if !in_stub && !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc)
+            {
                 if pc == firmware::READ_KEY && fw.keyboard.empty() {
                     let screen = fw.screen.text();
                     if (matches!(target, Checkpoint::Menu) || boot && !submitted)
@@ -515,7 +566,7 @@ impl BootMedia {
                         && d.kernel_read()
                         && (!initrd
                             || loader && report.initrd_loader.is_some()
-                            || !loader && d.initrd_read())
+                            || !loader && !stub_only && report.stub_steps > 0 && d.initrd_read())
                     {
                         if initrd && report.verified_kernel.is_none() {
                             report.verified_kernel = grub::kernel_in_ram(&m);
@@ -569,6 +620,7 @@ impl BootMedia {
             report.steps += 1;
             report.grub_steps += usize::from(in_grub);
             report.module_steps += usize::from(in_module);
+            report.stub_steps += usize::from(in_stub);
         }
         if matches!(target, Checkpoint::Console) {
             let output = &report.console_output;
@@ -601,7 +653,8 @@ impl BootMedia {
             | Checkpoint::Menu
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
-            | Checkpoint::Loader => Checkpoint::GrubRva(0x9007),
+            | Checkpoint::Loader
+            | Checkpoint::Stub => Checkpoint::GrubRva(0x9007),
             other => other,
         };
         if let Checkpoint::GrubRva(rva) = checks {
@@ -620,6 +673,7 @@ impl BootMedia {
                     | Checkpoint::KernelRead
                     | Checkpoint::InitrdRead
                     | Checkpoint::Loader
+                    | Checkpoint::Stub
             ) {
                 0
             } else {
