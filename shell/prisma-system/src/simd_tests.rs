@@ -1241,3 +1241,34 @@ fn scalar_compare_and_arithmetic_keep_exception_cases_restartable() {
         assert_eq!((m.rip, m.fpu.mxcsr, m.frame.gpr[0]), (ENTRY, mxcsr, 13));
     }
 }
+
+#[test]
+fn scalar_double_division_preserves_high_lane_and_fault_state() {
+    let mut t = Translator::for_dispatch();
+    let mut m = guest(&[0xf2, 15, 0x5e, 0xc1]);
+    for (a, b, exact) in [
+        (1.0f64, 2f64, true),
+        (77_633_209_000., 1_000_000_000., false),
+        (-1., 3., false),
+        (0., -2., true),
+    ] {
+        m.rip = ENTRY;
+        m.fpu.mxcsr = 0x1f80;
+        let mut dst = [0xa5; 16];
+        dst[..8].copy_from_slice(&a.to_le_bytes());
+        m.frame.set_xmm(0, dst);
+        m.frame.set_xmm(1, u128::from(b.to_bits()).to_le_bytes());
+        let flags = m.frame.rflags;
+        assert_eq!(m.step(&mut t), Ok(Step::System));
+        dst[..8].copy_from_slice(&(a / b).to_le_bytes());
+        assert_eq!(m.frame.xmm(0), Some(dst));
+        assert_eq!((m.rip, m.frame.rflags), (ENTRY + 4, flags));
+        assert_eq!(m.fpu.mxcsr, if exact { 0x1f80 } else { 0x1fa0 });
+    }
+    m.rip = ENTRY;
+    m.frame.set_xmm(1, [0; 16]);
+    let before = (m.frame.xmm(0), m.fpu.mxcsr);
+    assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+    assert_eq!(m.rip, ENTRY);
+    assert_eq!((m.frame.xmm(0), m.fpu.mxcsr), before);
+}

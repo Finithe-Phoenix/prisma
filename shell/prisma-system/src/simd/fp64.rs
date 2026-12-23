@@ -56,6 +56,22 @@ pub(super) fn arithmetic(op: VecFpBinOpKind, lhs: u64, rhs: u64) -> Result<(u64,
     let rhs = match op {
         VecFpBinOpKind::Add => rhs,
         VecFpBinOpKind::Sub => rhs ^ SIGN,
+        VecFpBinOpKind::Div => {
+            let (a, b) = (split(lhs)?, split(rhs)?);
+            if b.mantissa == 0 {
+                return Err(Error::Unsupported);
+            }
+            // Normal significands have a ratio in (1/2, 2). Keep at least
+            // two bits below the retained 53 and fold the remainder into bit 0.
+            let scaled = u128::from(a.mantissa) << 55;
+            let divisor = u128::from(b.mantissa);
+            let sticky = u128::from(!scaled.is_multiple_of(divisor));
+            return pack(
+                a.sign ^ b.sign,
+                (scaled / divisor) | sticky,
+                a.exponent - b.exponent - 55,
+            );
+        }
         VecFpBinOpKind::Mul => {
             let (a, b) = (split(lhs)?, split(rhs)?);
             return pack(
@@ -150,7 +166,7 @@ pub(super) fn compare(lhs: u64, rhs: u64) -> Result<u64, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use VecFpBinOpKind::{Add, Mul, Sub};
+    use VecFpBinOpKind::{Add, Div, Mul, Sub};
 
     #[test]
     fn nearest_even_matches_native_for_normals_with_varied_signs_and_gaps() {
@@ -162,7 +178,7 @@ mod tests {
         };
         for _ in 0..10000 {
             let (a, b) = (random(), random());
-            for (op, expected) in [(Add, a + b), (Sub, a - b), (Mul, a * b)] {
+            for (op, expected) in [(Add, a + b), (Sub, a - b), (Mul, a * b), (Div, a / b)] {
                 assert_eq!(
                     arithmetic(op, a.to_bits(), b.to_bits()).unwrap().0,
                     expected.to_bits(),
@@ -175,6 +191,22 @@ mod tests {
     #[test]
     fn exact_cancellation_signed_zero_ties_and_limits() {
         let one = 1.0f64.to_bits();
+        assert_eq!(arithmetic(Div, 0, one | SIGN), Ok((SIGN, false)));
+        assert_eq!(arithmetic(Div, one, one | SIGN), Ok((one | SIGN, false)));
+        assert_eq!(
+            arithmetic(Div, one, 3f64.to_bits()),
+            Ok(((1f64 / 3.).to_bits(), true))
+        );
+        for (a, b) in [
+            (one, 0),
+            (one, SIGN),
+            (one, 1),
+            (one, f64::INFINITY.to_bits()),
+            (f64::MIN_POSITIVE.to_bits(), 2f64.to_bits()),
+            (f64::MAX.to_bits(), 0.5f64.to_bits()),
+        ] {
+            assert_eq!(arithmetic(Div, a, b), Err(Error::Unsupported));
+        }
         let half = 2f64.powi(-53).to_bits();
         assert_eq!(arithmetic(Add, one, half), Ok((one, true)));
         assert_eq!(arithmetic(Add, one + 1, half), Ok((one + 2, true)));
