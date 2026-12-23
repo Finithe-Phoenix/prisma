@@ -2246,3 +2246,30 @@ El modo `--grub-exit` se detiene en el retorno al cargador de Linux.
 `--grub-handoff` sigue la rama indirecta de RVA 0xd9c060 hasta la
 dirección elegida por el invitado y verifica la primera instrucción del
 ELF. Ver la [prueba en ARM64](../HANDOFF/CPU-SM-X910.md).
+
+### Consola serie y medio Live
+
+`--grub-live` selecciona la consola del GRUB verificado con la tecla c.
+Envía las órdenes linux, initrd y boot a través de EFI. Los parámetros
+de diagnóstico fijan COM1, desactivan la aleatorización de direcciones,
+seleccionan ramfs y piden al initramfs de Parrot una pausa tras mountroot.
+La [prueba de entrada](../HANDOFF/CPU-SM-X910.md) mantiene por separado
+la selección Try / Install con sus parámetros originales.
+
+La unidad óptica de EFI y VirtIO usan el mismo archivo de solo lectura.
+El descriptor se duplica sin resolver de nuevo la ruta. Los accesos de
+VirtIO son posicionales y se comprueba la longitud exacta del medio.
+El cierre del dispositivo libera su descriptor y BootMedia conserva el
+original hasta el fin de la sesión. El dispositivo anuncia protección
+contra escritura y rechaza también escrituras emitidas sin negociar RO.
+
+La consola exige un mensaje de ejecución de /init, una línea distinta
+del eco del comando y otro prompt. La prueba requiere /dev/vda, SquashFS,
+una raíz overlay en /root, os-release de Parrot, systemd ejecutable,
+arquitectura x86_64 y la versión del kernel de la ISO. Un pánico, pérdida
+de datos serie o agotar el presupuesto de pasos invalida la prueba.
+
+En el [i8254](https://www.cs.umb.edu/cs341/Intel8254/I8254PIT.pdf),
+las lecturas del contador 2 en modo cero alternan bytes bajo y alto.
+El latch conserva una muestra para el par de lecturas. El contador
+continúa tras llegar a cero y la señal OUT permanece activa.

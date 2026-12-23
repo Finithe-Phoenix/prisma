@@ -4,6 +4,39 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · Consola serie desde la ISO y acceso al medio por VirtIO
+
+En `6fca2273`, `--grub-live` abre la línea de órdenes del GRUB original
+mediante su teclado EFI. Introduce las rutas de vmlinuz e initrd del
+menú y conserva los parámetros de Live. Para observar el arranque,
+sustituye quiet y splash por consola serie, earlyprintk, nokaslr,
+rootfstype=ramfs y break=bottom. Es un perfil de diagnóstico aparte
+de la selección Try / Install comprobada en `65982ab7`. El medio no
+se modifica. El programa mantiene la CPU y la RAM del mismo invitado.
+
+Al terminar EFI se duplica el descriptor del archivo ISO abierto.
+El dispositivo PCI VirtIO ofrece 15 180 228 sectores de 512 bytes en
+solo lectura. En sys003dx-arm-tests1, la prueba de la cola leyó el
+descriptor primario ISO9660 después de cerrar el firmware, rechazó una
+escritura y comprobó el contenido original. Esto verifica el dispositivo
+sin acreditar que Linux haya montado el sistema Live.
+
+En sys003dw-arm-cli1 Linux imprimió por COM1 su versión y los argumentos
+de arranque, y se detuvo en el puerto 0x42 tras 33 159 222 pasos del
+kernel. La corrección de `b435320d` implementó las lecturas del canal 2
+del i8254 en modo cero. En sys003dx-arm-cli1 detectó 99,994 MHz, activó
+ttyS0 y llegó a efi_set_virtual_address_map. La tabla de servicios en
+esa versión contenía un puntero nulo. Linux registró una excepción al
+ejecutar esa dirección y un pánico tras 233 466 720 pasos. Ambos
+intentos terminaron con código 1. El registro de la segunda ejecución
+tiene SHA-256
+`6704c7d363c9ed3fa53a02c10efc43291a3a9f4e7b897832a028eb095858d6da`.
+
+En WSL, sys003dxFinalTest1 pasó 412 pruebas y sys003dxFinalAsan1 pasó
+57 de EFI con detección de fugas. En la SM-X910 pasaron las 60 pruebas
+de sys003dx-arm-tests1. Los resultados de las pruebas aisladas se
+registran por separado de los dos intentos de arranque.
+
 ## Paso 3.10 · Entrada al kernel principal desde GRUB en la SM-X910
 
 En `65982ab7`, la opción `--grub-handoff` arrancó desde la ISO original
