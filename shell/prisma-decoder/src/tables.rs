@@ -255,8 +255,10 @@ pub enum TwoByteOpcode {
     MovLowPd,
     /// MOVHPS, MOVHPD or MOVLHPS (0F 16 /r).
     MovHigh,
-    /// XORPS xmm, xmm/m128 (0F 57 /r).
+    /// Bitwise legacy floating-point vector operations.
     XorPs,
+    PackedLogic,
+    ScalarFpCompare,
     /// PXOR xmm, xmm/m128 (66 0F EF /r).
     Pxor,
     Psubb,
@@ -466,7 +468,9 @@ pub const fn classify_two_byte(opcode: u8) -> TwoByteOpcode {
         0x30u8 | 0x32u8 | 0x33u8 | 0x34u8 | 0x35u8 => TwoByteOpcode::SystemTrap,
         0x31u8 => TwoByteOpcode::Rdtsc,
         0x40u8..=0x4Fu8 => TwoByteOpcode::Cmov,
+        0x54u8..=0x56u8 => TwoByteOpcode::PackedLogic,
         0x57u8 => TwoByteOpcode::XorPs,
+        0xc2u8 => TwoByteOpcode::ScalarFpCompare,
         0x58u8 | 0x59u8 | 0x5Cu8 | 0x5Eu8 => TwoByteOpcode::ScalarFpBin,
         0x60u8..=0x62u8 | 0x68u8..=0x6Au8 | 0x6Cu8 | 0x6Du8 => TwoByteOpcode::Punpck,
         0x64u8..=0x66u8 | 0x74u8..=0x76u8 => TwoByteOpcode::VecCmp,

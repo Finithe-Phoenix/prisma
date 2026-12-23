@@ -29,9 +29,9 @@ pub(super) fn xmm(code: &[u8]) -> bool {
     };
     matches!(
         (prefix, body),
-        (0, [15, 0x10 | 0x11 | 0x12 | 0x16 | 0x28 | 0x29 | 0x57 | 0xc6, ..])
-            | (0x66, [15, 0x12 | 0x16 | 0x64..=0x66 | 0x72..=0x76 | 0xc6 | 0xd4 | 0xf8..=0xfd | 0xd7 | 0xda | 0xdb | 0xde | 0xdf | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
-            | (0xf2 | 0xf3, [15, 0x10 | 0x11, ..])
+        (0, [15, 0x10 | 0x11 | 0x12 | 0x16 | 0x28 | 0x29 | 0x54..=0x57 | 0xc6, ..])
+            | (0x66, [15, 0x10 | 0x11 | 0x12 | 0x16 | 0x28 | 0x29 | 0x54..=0x57 | 0x64..=0x66 | 0x72..=0x76 | 0xc6 | 0xd4 | 0xf8..=0xfd | 0xd7 | 0xda | 0xdb | 0xde | 0xdf | 0xe7 | 0xeb | 0xef | 0xfe | 0x6f | 0x7f | 0x6e | 0x7e | 0xd6 | 0x60..=0x62 | 0x68..=0x6a | 0x6c | 0x6d, ..])
+            | (0xf2 | 0xf3, [15, 0x10 | 0x11 | 0xc2, ..])
             | (0, [15, 0x2e|0x2f,..])
             | (0xf3,[15,0x2a|0x2c|0x58|0x59|0x5c|0x5e,..])
             | (0xf3,[0x48..=0x4f,15,0x2a|0x2c,..])
@@ -220,6 +220,25 @@ pub(super) fn interpret(m: &mut Machine, code: &[u8], d: &Decoded) -> Result<(),
                 )?;
                 inexact |= lost;
                 out[..8].copy_from_slice(&bits.to_le_bytes());
+                Value::Vector(out)
+            }
+            Op::VecFpCompare(x) if !x.is_packed && default_fp => {
+                use prisma_ir::VecFpCmpPred::{Eq, Le, Lt, Neq, Nle, Nlt, Ord, Unord};
+                let mut out = vec(x.lhs)?;
+                // Only finite operands reach the mask computation.
+                let flags = fp64::compare(fp_word(out, x.size)?, fp_word(vec(x.rhs)?, x.size)?)?;
+                let yes = match x.pred {
+                    Eq => flags == 0x40,
+                    Lt => flags == 1,
+                    Le => flags != 0,
+                    Unord => false,
+                    Neq => flags != 0x40,
+                    Nlt => flags != 1,
+                    Nle => flags == 0,
+                    Ord => true,
+                };
+                let width = if x.size == FpSize::F32 { 4 } else { 8 };
+                out[..width].fill(if yes { 255 } else { 0 });
                 Value::Vector(out)
             }
             Op::WriteFlagsFp(x) if last && default_fp => {

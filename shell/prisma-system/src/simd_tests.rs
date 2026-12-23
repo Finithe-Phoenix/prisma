@@ -1272,3 +1272,129 @@ fn scalar_double_division_preserves_high_lane_and_fault_state() {
     assert_eq!(m.rip, ENTRY);
     assert_eq!((m.frame.xmm(0), m.fpu.mxcsr), before);
 }
+
+#[test]
+fn plymouth_timeout_masks_select_smaller_value_and_keep_flags() {
+    let code = [
+        0x66, 15, 0x28, 0xd9, // movapd xmm3,xmm1
+        0x66, 15, 0x54, 0x1d, 0xf4, 0x1f, 0, 0, // andpd xmm3,[rip+0x1ff4]
+        0x66, 15, 0x28, 0xd1, // movapd xmm2,xmm1
+        0xf2, 15, 0xc2, 0xd0, 2, // cmplesd xmm2,xmm0
+        0x66, 15, 0x54, 0xca, // andpd xmm1,xmm2
+        0x66, 15, 0x55, 0xd0, // andnpd xmm2,xmm0
+        0x66, 15, 0x56, 0xd1, // orpd xmm2,xmm1
+        0x66, 15, 0x28, 0xc2, // movapd xmm0,xmm2
+    ];
+    let mut t = Translator::for_dispatch();
+    for scalar in [true, false] {
+        if !scalar && !cfg!(target_arch = "aarch64") {
+            continue;
+        }
+        let mut m = guest(&code);
+        m.interpret_only = scalar;
+        m.ram
+            .write(0x4000, &u128::from(i64::MAX as u64).to_le_bytes())
+            .unwrap();
+        for (a, b) in [(1f64, -2f64), (3., 5.), (4., 4.)] {
+            m.rip = ENTRY;
+            m.frame.rflags = 0xad7;
+            m.frame.cf = 1;
+            m.frame.set_xmm(0, u128::from(a.to_bits()).to_le_bytes());
+            m.frame.set_xmm(1, u128::from(b.to_bits()).to_le_bytes());
+            for i in 0..8 {
+                let step = m.step(&mut t).unwrap();
+                assert_eq!(
+                    step,
+                    if scalar || matches!(i, 1 | 3) {
+                        Step::System
+                    } else {
+                        Step::Translated
+                    }
+                );
+            }
+            assert_eq!(
+                m.frame.xmm(3),
+                Some(u128::from(b.abs().to_bits()).to_le_bytes())
+            );
+            assert_eq!(
+                m.frame.xmm(0),
+                Some(u128::from(a.min(b).to_bits()).to_le_bytes())
+            );
+            assert_eq!(
+                (m.rip, m.frame.rflags, m.frame.cf),
+                (ENTRY + code.len() as u64, 0xad7, 1)
+            );
+        }
+    }
+}
+
+#[test]
+fn plymouth_predicates_preserve_upper_bytes_and_reject_nan() {
+    let mut t = Translator::for_dispatch();
+    for (prefix, width) in [(0xf2, 8), (0xf3, 4)] {
+        let mut m = guest(&[]);
+        for (a, b) in [(-1f64, 2f64), (2., 1.), (0., -0.)] {
+            let word = |v: f64| {
+                if width == 8 {
+                    v.to_bits()
+                } else {
+                    u64::from((v as f32).to_bits())
+                }
+            };
+            for (pred, value) in [a == b, a < b, a <= b, false, a != b, a >= b, a > b, true]
+                .into_iter()
+                .enumerate()
+            {
+                m.rip = ENTRY;
+                m.ram
+                    .write(ENTRY, &[prefix, 15, 0xc2, 0xc1, pred as u8])
+                    .unwrap();
+                let mut lhs = [0x96; 16];
+                lhs[..width].copy_from_slice(&word(a).to_le_bytes()[..width]);
+                m.frame.set_xmm(0, lhs);
+                m.frame.set_xmm(1, u128::from(word(b)).to_le_bytes());
+                assert_eq!(m.step(&mut t), Ok(Step::System));
+                lhs[..width].fill(if value { 255 } else { 0 });
+                assert_eq!(m.frame.xmm(0), Some(lhs));
+            }
+        }
+        m.rip = ENTRY;
+        m.frame.set_xmm(0, [0; 16]);
+        m.frame.set_xmm(1, [255; 16]);
+        assert_eq!(m.step(&mut t), Err(Error::Unsupported));
+        assert_eq!((m.rip, m.frame.xmm(0)), (ENTRY, Some([0; 16])));
+    }
+}
+
+#[test]
+fn plymouth_compare_rip_includes_predicate_and_loads_scalar_only() {
+    let mut t = Translator::for_dispatch();
+    let mut m = guest(&[0xf2, 15, 0xc2, 5, 0xef, 0xbf, 0, 0, 2]);
+    m.ram.write(0xdff8, &1f64.to_le_bytes()).unwrap();
+    assert_eq!(m.step(&mut t), Ok(Step::System));
+    assert_eq!(m.frame.xmm(0), Some(u128::from(u64::MAX).to_le_bytes()));
+}
+
+#[test]
+fn plymouth_vector_memory_moves_enforce_alignment_only_for_aligned_form() {
+    let mut t = Translator::for_dispatch();
+    for (load, store, addr) in [(0x10, 0x11, 0x4001), (0x28, 0x29, 0x4000)] {
+        let mut m = guest(&[0x66, 15, load, 0, 0x66, 15, store, 1]);
+        m.frame.gpr[0] = addr;
+        m.frame.gpr[1] = addr + 32;
+        m.ram.write(addr, &[0x75; 16]).unwrap();
+        for _ in 0..2 {
+            assert_eq!(m.step(&mut t), Ok(Step::System));
+        }
+        assert_eq!(m.ram.read::<16>(addr + 32).unwrap(), [0x75; 16]);
+    }
+    for op in [0x28, 0x29, 0x54, 0x55, 0x56] {
+        let mut m = guest(&[0x66, 15, op, 0]);
+        m.frame.gpr[0] = 0x4001;
+        assert_eq!(
+            crate::scalar::step(&mut m, &mut t),
+            Err(Error::Control(Fault::Protection))
+        );
+        assert_eq!(m.rip, ENTRY);
+    }
+}

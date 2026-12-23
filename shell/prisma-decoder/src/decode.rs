@@ -1173,10 +1173,10 @@ fn decode_two_byte(
         tables::TwoByteOpcode::MovqStore => {
             decode_movq_store(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::XorPs => {
+        tables::TwoByteOpcode::XorPs | tables::TwoByteOpcode::PackedLogic => {
             decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
-        tables::TwoByteOpcode::ScalarFpBin => {
+        tables::TwoByteOpcode::ScalarFpBin | tables::TwoByteOpcode::ScalarFpCompare => {
             decode_scalar_fp_bin(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::Psubb
@@ -1190,7 +1190,7 @@ fn decode_two_byte(
             decode_vec_logic(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
         }
         tables::TwoByteOpcode::MovScalarLoad => {
-            if prefixes.rep.is_none() && !prefixes.operand_override {
+            if prefixes.rep.is_none() {
                 decode_mov_vec(prefixes, op2, bytes, start, opcode_guest_pc, false, stmts)
             } else {
                 decode_mov_scalar_memory(prefixes, op2, bytes, start, opcode_guest_pc, stmts)
@@ -1308,7 +1308,7 @@ fn decode_mov_vec(
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
-        0x10 | 0x11 | 0x28 | 0x29 => !prefixes.operand_override && prefixes.rep.is_none(),
+        0x10 | 0x11 | 0x28 | 0x29 => prefixes.rep.is_none(),
         0xe7 => store && prefixes.operand_override && prefixes.rep.is_none(),
         0x6f | 0x7f => {
             (prefixes.operand_override && prefixes.rep.is_none())
@@ -2041,7 +2041,7 @@ fn decode_vec_logic(
     stmts: &mut Vec<Stmt>,
 ) -> Result<usize, crate::DecodeError> {
     let valid_prefix = match opcode {
-        0x57 => !prefixes.operand_override && prefixes.rep.is_none(),
+        0x54..=0x57 => prefixes.rep.is_none(),
         0xda | 0xdb | 0xde | 0xdf | 0xeb | 0xef | 0xf8 | 0xfc => {
             prefixes.operand_override && prefixes.rep.is_none()
         }
@@ -2092,9 +2092,9 @@ fn decode_vec_logic(
                 0xfc => VecBinOpKind::Add,
                 0xda => VecBinOpKind::UMin,
                 0xde => VecBinOpKind::UMax,
-                0xdb => VecBinOpKind::And,
-                0xdf => VecBinOpKind::AndNot,
-                0xeb => VecBinOpKind::Or,
+                0x54 | 0xdb => VecBinOpKind::And,
+                0x55 | 0xdf => VecBinOpKind::AndNot,
+                0x56 | 0xeb => VecBinOpKind::Or,
                 _ => VecBinOpKind::Xor,
             },
             lhs,
@@ -2131,13 +2131,6 @@ fn decode_scalar_fp_bin(
     {
         return Err(crate::DecodeError::UnsupportedOpcode(opcode));
     }
-    let op = match opcode {
-        0x58 => VecFpBinOpKind::Add,
-        0x59 => VecFpBinOpKind::Mul,
-        0x5C => VecFpBinOpKind::Sub,
-        0x5E => VecFpBinOpKind::Div,
-        _ => return Err(crate::DecodeError::UnsupportedOpcode(opcode)),
-    };
     let precision = if prefixes.rep == Some(0xf3) {
         FpSize::F32
     } else {
@@ -2150,6 +2143,7 @@ fn decode_scalar_fp_bin(
     };
     let (modrm, _) = modrm::parse_modrm(bytes, cursor + 1)?;
     let used = bytes_for_modrm(&modrm, bytes, cursor + 1)?;
+    let imm = usize::from(opcode == 0xc2);
     let dst_xmm = map_xmm_index(modrm.reg, &prefixes.rex, true);
     let lhs = alloc_ref(stmts);
     stmts.push(Stmt::new(
@@ -2166,7 +2160,7 @@ fn decode_scalar_fp_bin(
         ));
         rhs
     } else {
-        let rip_after = opcode_guest_pc.wrapping_add(2 + used as u64);
+        let rip_after = opcode_guest_pc.wrapping_add(2 + (used + imm) as u64);
         let (addr, actual_used) =
             emit_addr_with_size_at(modrm, prefixes, bytes, cursor + 1, rip_after, stmts)?;
         debug_assert_eq!(actual_used, used);
@@ -2186,15 +2180,35 @@ fn decode_scalar_fp_bin(
         rhs
     };
     let result = alloc_ref(stmts);
-    stmts.push(Stmt::new(
-        Some(result),
+    let operation = if opcode == 0xc2 {
+        use VecFpCmpPred::{Eq, Le, Lt, Neq, Nle, Nlt, Ord, Unord};
+        let selector = bytes
+            .get(cursor + 1 + used)
+            .ok_or(crate::DecodeError::Truncated)?;
+        let pred = [Eq, Lt, Le, Unord, Neq, Nlt, Nle, Ord][usize::from(selector & 7)];
+        Op::VecFpCompare(VecFpCompare {
+            lhs,
+            rhs,
+            size: precision,
+            pred,
+            is_packed: false,
+        })
+    } else {
+        let op = match opcode {
+            0x58 => VecFpBinOpKind::Add,
+            0x59 => VecFpBinOpKind::Mul,
+            0x5c => VecFpBinOpKind::Sub,
+            0x5e => VecFpBinOpKind::Div,
+            _ => return Err(crate::DecodeError::UnsupportedOpcode(opcode)),
+        };
         Op::VecFpScalarBinOp(VecFpScalarBinOp {
             op,
             lhs,
             rhs,
             size: precision,
-        }),
-    ));
+        })
+    };
+    stmts.push(Stmt::new(Some(result), operation));
     stmts.push(Stmt::new(
         None,
         Op::StoreVecReg(StoreVecReg {
@@ -2202,7 +2216,7 @@ fn decode_scalar_fp_bin(
             value: result,
         }),
     ));
-    Ok(1 + used)
+    Ok(1 + used + imm)
 }
 
 fn decode_mov_gpr_to_xmm(
@@ -13494,6 +13508,29 @@ mod tests {
                     }
                 ] if *actual == xmm_index && *stored == xmm_index && *actual_kind == kind
             ));
+        }
+    }
+
+    #[test]
+    fn plymouth_vector_encodings_require_complete_operands() {
+        let cmp = [0xf2, 15, 0xc2, 0xd0, 2];
+        for end in 0..cmp.len() {
+            assert_eq!(
+                decode_one(&cmp[..end], 0),
+                Err(crate::DecodeError::Truncated)
+            );
+        }
+        let d = decode_one(&cmp, 0).unwrap();
+        assert!(
+            matches!(&d.stmts[2].op,Op::VecFpCompare(c) if c.pred==VecFpCmpPred::Le && !c.is_packed && c.size==FpSize::F64)
+        );
+        for opcode in [0x10, 0x11, 0x28, 0x29, 0x54, 0x55, 0x56, 0x57] {
+            let d = decode_one(&[0x66, 15, opcode, 0xd9], 0).unwrap();
+            assert_eq!(d.bytes_consumed, 4);
+            assert!(matches!(d.stmts.last().unwrap().op, Op::StoreVecReg(_)));
+        }
+        for opcode in [0x28, 0x29, 0x54, 0x55, 0x56, 0x57] {
+            assert!(decode_one(&[0xf2, 15, opcode, 0xd9], 0).is_err());
         }
     }
 
