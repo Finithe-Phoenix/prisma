@@ -2087,3 +2087,142 @@ un periodo impar mantiene la salida alta un pulso más que la fase baja.
 Prisma usa los ciclos del invitado. La señal del altavoz se limita al
 estado del puerto 0x61. El menú de texto y la señal observada no
 demuestran salida gráfica ni audio audible.
+
+### Selección de Try / Install
+
+Se conserva el menú como punto de control sin interacción. El siguiente
+punto de control solo permite Enter sobre la opción Live marcada en pantalla.
+La ISO es la única unidad adjunta y las escrituras están protegidas.
+El contador distingue los sectores de vmlinuz y de initrd por su
+posición en el medio fijado, con una marca por sector para no contar
+repeticiones. El lector nunca pide al host que cargue el kernel al
+seleccionar esa opción.
+
+Para validar la RAM, se buscan candidatos alineados a página desde
+8 MiB con las marcas MZ y HdrS. Se calcula el SHA-256 de hasta ocho
+candidatos completos y se compara con el valor fijado para el arranque
+directo. El nivel de evidencia de una coincidencia es la presencia del
+archivo en la memoria de la máquina invitada. La transferencia de
+control al kernel y el inicio de Linux son verificaciones posteriores.
+
+### Registro de la función de carga de initrd
+
+GRUB instala EFI_LOAD_FILE2_PROTOCOL y la ruta de medios de Linux
+mediante [InstallMultipleProtocolInterfaces](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-installmultipleprotocolinterfaces).
+Se cotejan los 24 bytes de la ruta del initrd y se rechaza un segundo
+registro de la misma ruta. El registro mantiene direcciones del
+invitado. La función de carga debe pertenecer a un módulo verificado.
+La opción `--grub-loader` se detiene después del registro y de la
+comprobación del kernel en RAM.
+
+### Primera llamada del kernel en el arranque por GRUB
+
+La imagen x86-64 fijada no tiene reubicaciones PE de base.
+Prisma acepta su entrada EFI únicamente después de confirmar la
+imagen de origen en memoria, la dirección de retorno a un módulo de
+GRUB, la tabla EFI y la identidad de .text en la imagen cargada.
+El punto de control `--grub-stub` se alcanza al ejecutar la primera
+llamada. La prueba de continuación `--grub-initrd` mantiene las
+comprobaciones anteriores y contabiliza los pasos en la sección
+verificada. Los registros de esta última distinguen la lectura de
+sectores de la ejecución del kernel.
+
+La instrucción [REPE CMPSB](https://www.felixcloutier.com/x86/rep:repe:repz:repne:repnz)
+lee el origen y el destino antes de avanzar los índices. En una falta
+de página conserva los indicadores previos a la instrucción y el
+avance de las comparaciones ya completadas. La última resta de bytes
+determina los indicadores al finalizar correctamente. El contador
+cero evita toda lectura de operandos.
+
+### Servicios utilizados por el kernel EFI
+
+La implementación de LocateDevicePath se limita a la ruta del initrd
+con LoadFile2. Devuelve el identificador registrado y avanza el puntero
+solo hasta el nodo final. Se contabiliza la ejecución del punto de
+entrada de GRUB por separado de la búsqueda de la ruta.
+
+[LocateHandleBuffer](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-locatehandlebuffer)
+usa la misma tabla que LocateHandle y admite AllHandles y ByProtocol.
+El resultado contiene un recuento de identificadores y un puntero del
+pool de arranque que el invitado devuelve mediante FreePool. Si no
+existe una interfaz compatible se devuelve EFI_NOT_FOUND. El perfil
+de diagnóstico sigue sin publicar un protocolo de salida gráfica.
+
+
+### Selección de Try / Install
+
+Se conserva el menú como punto de control sin interacción. El siguiente
+punto de control solo permite Enter sobre la opción Live marcada en pantalla.
+La ISO es la única unidad adjunta y las escrituras están protegidas.
+El contador distingue los sectores de vmlinuz y de initrd por su
+posición en el medio fijado, con una marca por sector para no contar
+repeticiones. El lector nunca pide al host que cargue el kernel al
+seleccionar esa opción.
+
+Para validar la RAM, se buscan candidatos alineados a página desde
+8 MiB con las marcas MZ y HdrS. Se calcula el SHA-256 de hasta ocho
+candidatos completos y se compara con el valor fijado para el arranque
+directo. El nivel de evidencia de una coincidencia es la presencia del
+archivo en la memoria de la máquina invitada. La transferencia de
+control al kernel y el inicio de Linux son verificaciones posteriores.
+
+### Registro de la función de carga de initrd
+
+GRUB instala EFI_LOAD_FILE2_PROTOCOL y la ruta de medios de Linux
+mediante [InstallMultipleProtocolInterfaces](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-installmultipleprotocolinterfaces).
+Se cotejan los 24 bytes de la ruta del initrd y se rechaza un segundo
+registro de la misma ruta. El registro mantiene direcciones del
+invitado. La función de carga debe pertenecer a un módulo verificado.
+La opción `--grub-loader` se detiene después del registro y de la
+comprobación del kernel en RAM.
+
+### Primera llamada del kernel en el arranque por GRUB
+
+La imagen x86-64 fijada no tiene reubicaciones PE de base.
+Prisma acepta su entrada EFI únicamente después de confirmar la
+imagen de origen en memoria, la dirección de retorno a un módulo de
+GRUB, la tabla EFI y la identidad de .text en la imagen cargada.
+El punto de control `--grub-stub` se alcanza al ejecutar la primera
+llamada. La prueba de continuación `--grub-initrd` mantiene las
+comprobaciones anteriores y contabiliza los pasos en la sección
+verificada. Los registros de esta última distinguen la lectura de
+sectores de la ejecución del kernel.
+
+La instrucción [REPE CMPSB](https://www.felixcloutier.com/x86/rep:repe:repz:repne:repnz)
+lee el origen y el destino antes de avanzar los índices. En una falta
+de página conserva los indicadores previos a la instrucción y el
+avance de las comparaciones ya completadas. La última resta de bytes
+determina los indicadores al finalizar correctamente. El contador
+cero evita toda lectura de operandos.
+
+### Servicios utilizados por el kernel EFI
+
+La implementación de LocateDevicePath se limita a la ruta del initrd
+con LoadFile2. Devuelve el identificador registrado y avanza el puntero
+solo hasta el nodo final. Se contabiliza la ejecución del punto de
+entrada de GRUB por separado de la búsqueda de la ruta.
+
+[LocateHandleBuffer](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-locatehandlebuffer)
+usa la misma tabla que LocateHandle y admite AllHandles y ByProtocol.
+El resultado contiene un recuento de identificadores y un puntero del
+pool de arranque que el invitado devuelve mediante FreePool. Si no
+existe una interfaz compatible se devuelve EFI_NOT_FOUND. El perfil
+de diagnóstico sigue sin publicar un protocolo de salida gráfica.
+
+### Recepción del initrd por Linux
+
+La opción `--grub-initrd` comparte con el arranque directo el tamaño de
+RAM de 1 GiB y los valores de longitud y SHA-256 fijados para la imagen de
+Parrot. La sesión crea su propio mapa. El modo del menú conserva 64 MiB
+y las pruebas que se detienen en la lectura de vmlinuz, el registro del
+cargador o la primera llamada del kernel conservan 512 MiB.
+
+La primera invocación de LoadFile2 sirve para conocer el tamaño.
+La prueba de recepción espera el retorno de la transferencia al código
+del kernel. Exige un resultado EFI_SUCCESS y comprueba la longitud, la
+cobertura de los sectores y el SHA-256 del bloque que recibió el invitado.
+Las direcciones de los argumentos pertenecen al mapa de identidad
+de esta fase. No se inserta una copia del initrd desde el host.
+
+La prueba completa tiene un límite de 6 000 000 000 pasos. Si el invitado
+retorna al menú inicial se informa del fallo sin volver a enviar Enter.

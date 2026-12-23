@@ -4,6 +4,295 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · Linux recibe el initrd completo de la ISO en la SM-X910
+
+En `3e07edaa`, la opción `--grub-initrd` inicia una máquina de 1 GiB.
+Prisma ejecutó BOOTX64.EFI, GRUB, la opción Try / Install y la entrada
+EFI del kernel amd64 en el mismo invitado. Linux encontró la ruta del
+initrd y llamó dos veces a LoadFile2. La segunda llamada a GRUB devolvió
+EFI_SUCCESS. El diagnóstico terminó en la primera instrucción de Linux
+tras ese retorno, 0x3cf88f75. La prueba independiente de arranque directo
+del paso 3.9 no interviene en la cadena.
+
+| Medida en la SM-X910 | Resultado |
+| --- | --- |
+| Pasos de la máquina | 3 324 940 880 |
+| Pasos del JIT ARM64 | 1 368 651 197 |
+| Pasos en la entrada EFI del kernel | 986 802 390 |
+| Lecturas de la ISO | 447 |
+| Bytes entregados por la unidad óptica | 255 950 848 |
+| Sectores distintos de vmlinuz | 6997 |
+| Sectores distintos del initrd | 116 460 |
+| vmlinuz verificado en RAM | 0x3d008000 |
+| Entrada EFI del kernel | 0x3cf8e07f |
+| initrd verificado en RAM | 0x2de7c000 |
+| Tamaño devuelto por LoadFile2 | 238 509 386 bytes |
+| Fallos de reserva de páginas | 0 |
+| Salida del diagnóstico | 0 |
+
+El SHA-256 del bloque recibido por Linux coincide con el del initrd
+original, `afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac`.
+La prueba exige también que la imagen del kernel concuerde con su
+SHA-256, que la sección de código sea idéntica y que se hayan leído
+todos los sectores de ambos archivos. Los registros están en
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+
+- SHA-256 de sys003dtArmCli1
+  `3c3a0cfac2a20c7cd67b6e838a984c7a0cd85c6834cc4d0c5e1c2e30cd4099b8`.
+- SHA-256 de sys003dt-arm-cli1.log
+  `00cead72fc5517bac9c54b05f7aa6e4366fd5057abdeca470ceb5aa406e9ebfb`.
+- SHA-256 de sys003dtArmBuild1
+  `008a70c3e556d77cf8f5ee74de292846222abb75f9d2a609653f4a39f7a0bad8`.
+- SHA-256 de sys003dt-arm-tests1.log
+  `00a71aea3ee35ccd9b3f87825fbd8a1f82fab93298a00e5660b20b8444f38127`.
+
+sys003dt-arm-tests1 pasó 54 pruebas en 52,16 s con salida 0.
+En WSL, sys003czLint50, sys003dtArmLint1 y sys003dtFinalFmt1 terminaron
+con código 0. sys003dtFinalTest1 pasó las 406 pruebas de biblioteca y
+sys003dtFinalAsan1 las 51 de EFI con detección de fugas. Se conservan
+registros y archivos .exit en `~/prisma-logs/F3-WN-019-20261221`.
+
+Para reproducir, comprobar la ISO y definir PRISMA_LAB_ISO. En WSL
+usar la copia nativa del repositorio y la protección local de recursos.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub-initrd
+```
+
+El paso 3.10 sigue abierto. Continuar tras el retorno al kernel,
+verificar la salida de los servicios de arranque EFI, mantener la ISO
+accesible mediante un dispositivo de bloques que Linux pueda reconocer
+y comprobar que el proceso inicial monta el sistema Live. Exigir una
+prueba de la terminal en esta misma máquina. El diagnóstico se ejecutó
+fuera del APK y no instala el sistema ni inicia el escritorio.
+Se retiraron los ejecutables de prueba, las variables de laboratorio y
+la copia temporal de la ISO de la tableta.
+
+## Paso 3.10 · Diagnóstico de la reserva de memoria del initrd
+
+Con `14f5781a`, sys003ds-arm-cli1 registró el resultado de la primera
+llamada a LoadFile2 antes del retorno al menú. GRUB devolvió
+EFI_BUFFER_TOO_SMALL y 238 509 386 bytes. Es la consulta inicial de
+tamaño del kernel. La petición de 58 230 páginas contiguas devolvió
+EFI_NOT_FOUND en la máquina de 512 MiB. Linux no llegó a la segunda
+llamada. La salida del diagnóstico fue 1.
+
+- SHA-256 de sys003dsArmCli1
+  `a5dba71d90095793a801c0ce539ee860a37bf6f18bad86505fc1ef19025c5a62`.
+- SHA-256 de sys003ds-arm-cli1.log
+  `bb13b930398cba9d983830126f688cae8216710af61e6d3d1aa1db43725a270f`.
+- SHA-256 de sys003dsArmBuild1
+  `d85e98957f340c37e428ce38183369f7f6ed7835731a1f60c3488b1ed25f12f9`.
+- SHA-256 de sys003ds-arm-tests1.log
+  `e1020f7d518bbe5d2139cf6261ad5684c077327bf208470a608ac49ca6ee3a74`.
+
+sys003ds-arm-tests1 pasó 53 pruebas en 51,78 s con salida 0.
+En WSL, sys003czLint49, sys003dsArmLint1 y sys003dsFinalFmt1 terminaron
+con código 0. sys003dsFinalTest1 pasó las 405 pruebas de biblioteca y
+sys003dsFinalAsan1 las 50 de EFI con detección de fugas.
+
+## Paso 3.10 · Consulta de interfaces gráficas desde Linux EFI
+
+En `70cf5aaf`, LocateHandleBuffer comparte la consulta de protocolos de
+LocateHandle. Devuelve la lista en memoria del pool que puede liberar
+el invitado. Se verificó una consulta sin resultados, la recuperación
+de un identificador válido y el borrado al liberar la lista. El perfil
+de prueba de Prisma sigue sin GOP.
+
+sys003dr-arm-cli1 confirmó una llamada a LoadFile2 y dos búsquedas más
+de identificadores. El kernel volvió a GRUB y el invitado quedó esperando
+en el menú. El diagnóstico alcanzó el límite de 4 000 000 000 pasos
+con salida 1. Las lecturas seguían en 256 sectores del initrd.
+
+- SHA-256 de sys003drArmCli1
+  `b7d4f4192d368a1721e94c1f9d8d7d5d64f9165e4f0fce65a06e6e8f2a35bf18`.
+- SHA-256 de sys003dr-arm-cli1.log
+  `40e67ad49a3d2b055e7b5f623ec1ff460ce2a2ef03e0643a24c86c6ee110ac56`.
+- SHA-256 de sys003drArmBuild1
+  `dab35fc73cf9f369fb54ff79245e1b84e47c7b20c9ed9a007f88da412fe68549`.
+- SHA-256 de sys003dr-arm-tests1.log
+  `ba76bb1e9eb550efb5091669720e748362142e475585ea30c3f5a27d497a88ef`.
+
+sys003dr-arm-tests1 pasó las 53 pruebas en 51,45 s con salida 0.
+En WSL, sys003czLint48, sys003drArmLint1 y sys003drFinalFmt1 terminaron
+con código 0. sys003drFinalTest1 pasó las 405 pruebas de biblioteca y
+sys003drFinalAsan1 las 50 de EFI con detección de fugas.
+
+## Paso 3.10 · Linux encuentra el initrd e invoca LoadFile2
+
+En `f70128a6`, LocateDevicePath reconoce la ruta de proveedor del
+initrd registrada por GRUB cuando se solicita LoadFile2. El kernel
+recibe el identificador del dispositivo y la dirección del nodo final.
+Se comprueban ambos destinos antes de modificar la RAM invitada.
+
+La ejecución sys003dq-arm-cli1 confirmó `initrd_located: true` y
+`initrd_calls: 1`. El kernel entró en la función de GRUB una vez.
+Todavía se contaban los mismos 256 sectores del initrd. La consulta
+siguiente fue para localizar dispositivos gráficos mediante
+LocateHandleBuffer. El puntero de la tabla en 0x138 estaba a cero.
+La ejecución terminó con código 1 y retorno a 0x1cf8a4f0 tras
+986 805 390 pasos en el código de entrada del kernel.
+
+- SHA-256 de sys003dqArmCli1
+  `b95abb4a512d97fefbf69ff406a13bd67a03495c11c9da2217e9436a43e2b0b9`.
+- SHA-256 de sys003dq-arm-cli1.log
+  `ec806e4fed583e3ee06a0c6848373e3fddf1d0ebbedec1f2986e8ef9be7f98ae`.
+- SHA-256 de sys003dqArmBuild1
+  `600d9ef7a3658974f14c98b1869275cf60560f02e4c9f9f488a81c6960a1abdc`.
+- SHA-256 de sys003dq-arm-tests1.log
+  `a5a2f6628200ef74e08b4e1c7fd18215e1f36f794446031c017c94da1a6edc07`.
+
+sys003dq-arm-tests1 pasó las 52 pruebas en 50,98 s con salida 0.
+En WSL, sys003czLint47, sys003dqArmLint1 y sys003dqFinalFmt1 terminaron
+con código 0. sys003dqFinalTest1 pasó las 404 pruebas de biblioteca y
+sys003dqFinalAsan1 las 49 de EFI con detección de fugas.
+
+## Paso 3.10 · Linux busca la ruta EFI del initrd
+
+En `3bbe0888` la CPU Rust ejecuta REPE CMPSB. Se comprobó la resta en
+el orden origen menos destino, el cambio de sentido, el contador cero,
+los indicadores y la reanudación exacta después de un fallo de página.
+La primera ejecución de `--grub-initrd` con esta instrucción en la SM-X910,
+sys003dp-arm-cli1, llegó a 986 802 301 pasos en la entrada EFI de Linux
+y 1 877 775 704 en total. El kernel llamó al desplazamiento 0xb8 de la
+tabla de servicios de arranque y encontró una dirección nula.
+La dirección de retorno 0x1cf88e05 coincide con RVA 0xd96e05 en el
+kernel original. El diagnóstico terminó con salida 1.
+
+- SHA-256 de sys003dpArmCli1
+  `b33d9a28e6ee8172907da8d32cbd9df6d9de570bb02a7d9c002e546552d281a2`.
+- SHA-256 de sys003dp-arm-cli1.log
+  `aa85681070e9fd69d9080004c87ca5c4c11658b51a595746e61d74564dbdd6dc`.
+- SHA-256 de sys003dpArmBuild1
+  `83aac91ce827de42a010667b36fa7be284a4225888ab42b2df39a843a741e5a3`.
+- SHA-256 de sys003dp-arm-tests1.log
+  `0864ccb75e6e6afca1219974094c11b5df424cbdfceae02f515090495627e0a0`.
+
+sys003dp-arm-tests1 pasó 52 pruebas en 50,54 s con salida 0. En WSL,
+sys003czLint46, sys003dpArmLint1 y sys003dpFinalFmt1 terminaron con
+código 0. sys003dpFinalTest1 pasó las 404 pruebas de la biblioteca y
+sys003dpFinalAsan1 las 49 de EFI con detección de fugas.
+
+## Paso 3.10 · Primera llamada EFI del kernel ejecutada en la tableta
+
+GRUB transfirió el control a 0x1cf8e07f en el invitado de la SM-X910.
+El [control de entrada](../../shell/prisma-system/src/media/shim/stub.rs)
+comprueba la sección .text completa, el retorno a un módulo de GRUB y
+los argumentos de entrada. El SHA-256 de .text en la imagen de esta ISO es
+`88f3efe48c269a83294cc431b165968d0d2fb730142967b57fcf9268424eedea`.
+El PE del kernel carece de reubicaciones de base. Se cotejan los bytes
+con los de la imagen original que sigue en la RAM invitada.
+
+sys003do-arm-cli1 ejecutó `--grub-stub` y terminó con código 0 en
+890 973 396 pasos con 455 965 286 pasos del JIT. En la séptima instrucción
+del kernel se ejecutó la llamada desde RVA 0xd9c08a a 0xd9ac62.
+Se verificaron RDI, RSI, RDX y el retorno guardado en la pila. Se conserva
+el mismo invitado desde BOOTX64.EFI. El arranque directo del paso 3.9
+permanece como prueba independiente.
+
+La continuación sys003do-arm-cli2 con `--grub-initrd` terminó con salida 1
+tras 18 537 pasos dentro del código EFI de Linux. El punto de parada fue
+0x1cf80686, RVA 0xd8e686, bytes F3 A6 de REPE CMPSB.
+
+- SHA-256 de sys003doArmCli1
+  `ecb92082c1c231aeb12b265b042a7c0208e7a4ac548e23d9018ee4754c273848`.
+- SHA-256 de sys003do-arm-cli1.log
+  `8c55a965d1907dcd41701ea755731b89cdc1406c204f3fb57297c106611e4cf9`.
+- SHA-256 de sys003do-arm-cli2.log
+  `c768e0a30d2166b45c49a1ec86b383f959ff3512bcf33f08322ceb1959deb501`.
+- SHA-256 de sys003doArmBuild1
+  `7f0a8fa48e4c0d16e8813e161b589789b8d0d4acef966ebbb0b8305a3996bd08`.
+- SHA-256 de sys003do-arm-tests1.log
+  `df64a0636142131b9fdee82ce2fa6482bc0c136484f88fd7d790454c723d270e`.
+
+sys003do-arm-tests1 pasó las 50 pruebas en 50,14 s con salida 0.
+En WSL, sys003czLint45, sys003doArmLint1 y sys003doFinalFmt1 terminaron
+con código 0. sys003doFinalTest1 pasó las 402 pruebas de la biblioteca y
+sys003doFinalAsan1 pasó las 47 de EFI con detección de fugas.
+
+## Paso 3.10 · Kernel íntegro en RAM y registro de LoadFile2
+
+La prueba sys003dm-arm-cli1 terminó con código 1. GRUB mostró
+`error: failed to install protocols.` y pidió una tecla.
+Prisma rechazaba cualquier ruta EFI registrada por el invitado.
+Se conservó el primer registro, junto a las 48 pruebas de
+sys003dm-arm-tests1 que sí pasaron. En WSL, sys003dmFinalTest1 y
+sys003dmFinalAsan1 dieron 400 y 45 resultados correctos.
+
+El módulo linux de esta ISO publica el nodo de proveedor de medios
+de Linux para initrd junto con EFI_LOAD_FILE2_PROTOCOL. En `fbcd0e35`
+se acepta esa ruta completa, incluido el nodo final. Se rechazan
+rutas desconocidas, duplicados y punteros nulos antes de publicar el
+conjunto de protocolos. El diagnóstico comprueba que la dirección de
+la función pertenece a código enlazado de los módulos del invitado.
+
+Con `--grub-loader`, sys003dn-arm-cli1 terminó con código 0. La SM-X910
+ejecutó 791 978 001 pasos, incluidos 419 878 397 en el JIT ARM64.
+La imagen vmlinuz de 14 328 320 bytes en 0x1d008000 dio el SHA-256
+`a3fbe888297f0f4fcb961bd124e41f429b232f7095f17af75f2690532052a606`.
+Coincidió con el archivo original de la ISO. El registro pasó de dos
+a cuatro protocolos dinámicos. La función de carga de initrd estaba
+en 0x1fbda4b0. Registrar la función aún no acredita que Linux la invoque.
+
+En la continuación `--grub-initrd`, sys003dn-arm-cli2 terminó con código
+1 en la dirección 0x1cf8e07f. Coincide con la base 0x1c1f2000 más el
+punto de entrada EFI del kernel, RVA 0xd9c07f. Faltaba admitir el
+código que acababa de cargar GRUB.
+
+- SHA-256 de sys003dnArmCli1
+  `31f840f722f96c34f877c2c1ccfdd3498eb3bcd8550856c29315278b539c3fec`.
+- SHA-256 de sys003dn-arm-cli1.log
+  `8584b7e5c82c3b361909bd5480683c04f2e62fdd8f2c296c208c94d4b853cd45`.
+- SHA-256 de sys003dn-arm-cli2.log
+  `4ab0a70c5ba505b9909aba68289b5b707292eb82865704d15b22ff8007db3a0b`.
+- SHA-256 de sys003dnArmBuild1
+  `62a92949c253716653015bd6973df6a7aa0dbefa5d8ee0816c13330003f247de`.
+- SHA-256 de sys003dn-arm-tests1.log
+  `5d75cc85da84d41b174f5c3643454f8364d6e3b3dfe9cd597589470aa0c61353`.
+
+sys003dn-arm-tests1 pasó 49 pruebas en 49,10 s con código 0.
+En WSL, sys003czLint44, sys003dnArmLint1 y sys003dnFinalFmt1 terminaron
+con código 0. sys003dnFinalTest1 pasó 401 pruebas de la biblioteca y
+sys003dnFinalAsan1 pasó las 46 de EFI con detección de fugas.
+
+## Paso 3.10 · Lectura del kernel elegido por el menú de Parrot
+
+En `7537615e`, la opción `--grub-kernel` pulsa Enter por EFI solo si
+aparecen la opción seleccionada `*Try / Install` y el submenú Advanced Modes
+tras la lectura de grub.cfg. Se detiene en la última lectura necesaria
+para cubrir el archivo vmlinuz de la ISO. La máquina usa 512 MiB de RAM
+invitada para la ruta Live. Las pruebas anteriores conservan 64 MiB.
+
+Se cuentan los sectores distintos de dos intervalos de la ISO original.
+El de vmlinuz empieza en 3 769 931 y tiene 14 328 320 bytes. El de initrd
+empieza en 3 653 317 y tiene 238 509 386 bytes. Las lecturas repetidas
+o solapadas se cuentan una vez, incluido el último sector parcial.
+El diagnóstico rechaza lecturas del kernel previas a la selección.
+
+La SM-X910 completó la prueba sys003dl-arm-cli1 con código 0 en
+781 554 235 pasos, de los que 416 348 132 pasaron por el JIT ARM64.
+Se cubrieron los 6997 sectores del kernel. La unidad respondió a 75
+lecturas de 16 875 520 bytes en total. Los 256 sectores
+del initrd observados aquí pueden proceder de la caché de lectura
+anticipada. La prueba no acredita el salto a Linux.
+
+- SHA-256 de sys003dlArmCli1
+  `d46ca4947943d32f2990ca150df71673e18f7e83f796b4a1e6843e3125d7ca60`.
+- SHA-256 de sys003dl-arm-cli1.log
+  `c3e10114e731140515a416b49bf453eafba757f6752d9b1bf81f7c7b5ac74242`.
+- SHA-256 de sys003dlArmBuild1
+  `774926038f50f0d7019d53759d38dc4df6c9fff60791b1769eb0c2171f7d92dc`.
+- SHA-256 de sys003dl-arm-tests1.log
+  `9ea62bfc7a6f8d424431979a13ccf36f39d4f0257f36ab26b3d30a02d2340fff`.
+
+sys003dl-arm-tests1 pasó las 47 pruebas en 48,71 s con código 0.
+En WSL, sys003czLint42, sys003dlArmLint1 y sys003dlFinalFmt1 terminaron
+con código 0. sys003dlFinalTest1 pasó las 399 pruebas de la biblioteca y
+sys003dlFinalAsan1 las 44 de EFI con detección de fugas.
+
 ## Paso 3.10 · Menú original de la ISO en la consola EFI de la SM-X910
 
 Con `faf00555`, el canal 2 del temporizador reproduce el modo 3 que
