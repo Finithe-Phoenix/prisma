@@ -189,6 +189,34 @@ fn wraps_indices_suppresses_interrupts_and_reports_ioerr_or_unsupported() {
 }
 
 #[test]
+fn verified_lab_image_efi_live_iso_survives_firmware_drop_and_rejects_guest_writes() {
+    let Some(path) = std::env::var_os("PRISMA_LAB_ISO") else {
+        return;
+    };
+    let media = crate::media::BootMedia::open_iso(std::path::Path::new(&path)).unwrap();
+    let disk = media.live_disk().unwrap();
+    drop(media);
+    let mut m = Machine::new(65536);
+    m.pci.disk = Some(Device::new(disk));
+    start(&mut m);
+    assert_eq!(input(&mut m, BAR, Dword) & RO, RO);
+    assert_eq!(input(&mut m, BAR + 20, Dword), 15_180_228);
+    // The ISO9660 primary volume descriptor is the first sector of block 16.
+    submit(&mut m, 0, 16 * 4);
+    kick(&mut m).unwrap();
+    assert_eq!(m.ram.read(STATUS), Ok([0]));
+    assert_eq!(m.ram.read(0x3600), Ok(*b"\x01CD001\x01"));
+    m.ram.write(0x3600, &[0; 7]).unwrap();
+    submit(&mut m, 1, 16 * 4);
+    kick(&mut m).unwrap();
+    assert_eq!(m.ram.read(STATUS), Ok([1]));
+    submit(&mut m, 0, 16 * 4);
+    kick(&mut m).unwrap();
+    assert_eq!(m.ram.read(0x3600), Ok(*b"\x01CD001\x01"));
+    m.pci.disk.take().unwrap().close().unwrap();
+}
+
+#[test]
 fn bus_master_required_and_read_only_media_reject_writes() {
     let dir = Sandbox::new();
     let mut m = Machine::new(65536);

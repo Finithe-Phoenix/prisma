@@ -14,7 +14,8 @@ fn main() -> io::Result<()> {
     if matches!(
         mode.as_deref().and_then(|s| s.to_str()),
         Some(
-            "--grub-handoff"
+            "--grub-live"
+                | "--grub-handoff"
                 | "--grub-exit"
                 | "--grub-iso"
                 | "--grub-kernel"
@@ -27,6 +28,16 @@ fn main() -> io::Result<()> {
         let dir = std::env::var_os("PRISMA_LAB_EFI_STATE").ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "expected PRISMA_LAB_EFI_STATE")
         })?;
+        if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-live")) {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                media.grub_live_with_store(std::path::Path::new(&dir))?;
+                println!("Parrot Live root verified");
+                return Ok(());
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let report = if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-stub")) {
             media.grub_stub_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-loader")) {

@@ -128,6 +128,27 @@ impl BootMedia {
         Ok(medium)
     }
 
+    // Duplicate the already-open read-only ISO. Positional VirtIO reads never
+    // disturb the firmware cursor, even after the original path is replaced.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn live_disk(&self) -> io::Result<crate::block::Disk> {
+        let file = self
+            .iso
+            .as_ref()
+            .ok_or_else(invalid)?
+            .lock()
+            .map_err(|_| invalid())?
+            .try_clone()?;
+        let disk = crate::block::Disk::medium_file(file)?;
+        if disk.sectors() != ISO_LEN / crate::block::SECTOR_SIZE as u64 {
+            return Err(invalid());
+        }
+        Ok(disk)
+    }
+
     fn read_blocks(&self, lba: u32, out: &mut [u8]) -> io::Result<()> {
         let mut file = self
             .iso

@@ -98,6 +98,10 @@ impl Disk {
             .read(true)
             .custom_flags(NOFOLLOW_NONBLOCK)
             .open(path)?;
+        Self::medium_file(file)
+    }
+
+    pub(crate) fn medium_file(file: File) -> io::Result<Self> {
         file.try_lock_shared()?;
         let meta = file.metadata()?;
         if !meta.is_file() || meta.len() == 0 || !meta.len().is_multiple_of(SECTOR) {

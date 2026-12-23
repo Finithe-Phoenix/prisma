@@ -61,15 +61,19 @@ struct Probe {
 
 impl Probe {
     fn poll(&mut self, tx: &[u8], buf: &mut [u8]) -> Option<usize> {
+        self.send(PROBE, tx, buf)
+    }
+
+    fn send(&mut self, command: &[u8], tx: &[u8], buf: &mut [u8]) -> Option<usize> {
         if self.sent == 0 && !at_prompt(tx) {
             return Some(0);
         }
-        if self.sent == PROBE.len() {
+        if self.sent == command.len() {
             // A delayed response query for the first PS1 is not a second prompt.
             return (!tx.get(self.after..).is_some_and(at_prompt)).then_some(0);
         }
-        let n = buf.len().min(PROBE.len() - self.sent);
-        buf[..n].copy_from_slice(&PROBE[self.sent..self.sent + n]);
+        let n = buf.len().min(command.len() - self.sent);
+        buf[..n].copy_from_slice(&command[self.sent..self.sent + n]);
         self.sent += n;
         self.after = tx.len();
         Some(n)
@@ -77,6 +81,10 @@ impl Probe {
 }
 
 fn passed(serial: &str, reason: Error, dropped: usize) -> bool {
+    verified(serial, reason, dropped, PROOF)
+}
+
+fn verified(serial: &str, reason: Error, dropped: usize, proof: &str) -> bool {
     if reason != Error::Cancelled
         || dropped != 0
         || serial.contains("Kernel panic")
@@ -88,7 +96,7 @@ fn passed(serial: &str, reason: Error, dropped: usize) -> bool {
         return false;
     };
     prefix.contains("Run /init as init process")
-        && output.lines().any(|l| l == PROOF)
+        && output.lines().any(|l| l == proof)
         && at_prompt(output.as_bytes())
 }
 
@@ -104,9 +112,40 @@ pub fn run(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// break=bottom runs after mountroot and before the initramfs moves /dev.
+const LIVE_PROBE: &[u8] = br#"cat /proc/mounts; cat /root/usr/lib/os-release; test -b /dev/vda && test -x /root/usr/lib/systemd/systemd && grep -q ' squashfs ' /proc/mounts && grep -q ' /root overlay ' /proc/mounts && grep -qi parrot /root/usr/lib/os-release && echo "PRISMA_ROOT $(uname -m) $(uname -r) $(cat /proc/1/comm)"
+"#;
+const ROOT_PROOF: &str = "PRISMA_ROOT x86_64 7.2.11+parrot7.1-amd64 init";
+
+pub(crate) fn run_live(m: Machine) -> io::Result<()> {
+    let mut probe = Probe::default();
+    let r = run_console(m, 16 * u32::MAX as usize, |tx, buf| {
+        probe.send(LIVE_PROBE, tx, buf)
+    });
+    if probe.sent != LIVE_PROBE.len() || !verified(&r.serial, r.reason, r.dropped, ROOT_PROOF) {
+        return Err(io::Error::other("Parrot Live root proof missing"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn efi_live_root_needs_real_output_and_a_return_to_the_shell() {
+        let prefix = "Run /init as init process\n(initramfs) ";
+        let echo = format!(
+            "{prefix}{}(initramfs) ",
+            String::from_utf8_lossy(LIVE_PROBE)
+        );
+        let good = format!("{prefix}cmd\n{ROOT_PROOF}\r\n(initramfs) ");
+        assert!(!verified(&echo, Error::Cancelled, 0, ROOT_PROOF));
+        assert!(!verified(&good, Error::Limit, 0, ROOT_PROOF));
+        assert!(!verified(&good, Error::Cancelled, 1, ROOT_PROOF));
+        assert!(!passed(&good, Error::Cancelled, 0));
+        assert!(verified(&good, Error::Cancelled, 0, ROOT_PROOF));
+    }
 
     #[test]
     fn parrot_probe_waits_and_handles_partial_fifo_capacity() {

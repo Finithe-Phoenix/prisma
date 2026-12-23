@@ -28,6 +28,13 @@ impl Keyboard {
     pub(crate) fn empty(&self) -> bool {
         self.0.is_empty()
     }
+    pub(crate) fn command_line(&mut self) -> std::io::Result<()> {
+        if !self.empty() {
+            return Err(std::io::Error::other("EFI keyboard busy"));
+        }
+        self.0.push_back(u16::from(b'c'));
+        Ok(())
+    }
     pub(crate) fn enter(&mut self) -> std::io::Result<()> {
         if !self.empty() {
             return Err(std::io::Error::other("EFI keyboard busy"));

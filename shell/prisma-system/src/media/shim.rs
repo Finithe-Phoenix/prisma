@@ -265,6 +265,7 @@ enum Checkpoint {
     InitrdRead,
     ExitBootServices,
     Handoff,
+    Live,
     Loader,
     Stub,
 }
@@ -386,6 +387,15 @@ impl BootMedia {
         self.run_until(Checkpoint::Handoff, firmware::Services::with_store(dir)?)
     }
 
+    /// Boot the original Live filesystem through GRUB's serial diagnostic path.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub fn grub_live_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_until(Checkpoint::Live, firmware::Services::with_store(dir)?)
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -406,6 +416,7 @@ impl BootMedia {
             | Checkpoint::InitrdRead
             | Checkpoint::ExitBootServices
             | Checkpoint::Handoff
+            | Checkpoint::Live
             | Checkpoint::Loader
             | Checkpoint::Stub => RETURN,
         };
@@ -416,7 +427,13 @@ impl BootMedia {
         let mut load_return = 0;
         let mut size_ptr = 0;
         let mut buffer = 0;
-        let handoff = matches!(target, Checkpoint::Handoff);
+        let mount_live = matches!(target, Checkpoint::Live);
+        let handoff = mount_live || matches!(target, Checkpoint::Handoff);
+        let mut commands = [
+            "linux /live/vmlinuz-7.2.11+parrot7.1-amd64 boot=live hostname=parrot components noautomount noeject console=ttyS0 earlyprintk=serial nokaslr rootfstype=ramfs break=bottom",
+            "initrd /live/initrd.img-7.2.11+parrot7.1-amd64",
+            "boot",
+        ].into_iter();
         let exit = handoff || matches!(target, Checkpoint::ExitBootServices);
         let live = exit || matches!(target, Checkpoint::InitrdRead);
         let initrd = stub_only || live || loader;
@@ -439,6 +456,9 @@ impl BootMedia {
         let mut m = load_with_ram(self, ram)
             .map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
+        if mount_live {
+            m.baseline = true;
+        }
         let mut report = Startup::default();
         let mut submitted = false;
         let mut delivered = false;
@@ -605,7 +625,11 @@ impl BootMedia {
                                     "unexpected kernel read before menu",
                                 ));
                             }
-                            fw.keyboard.enter()?;
+                            if mount_live {
+                                fw.keyboard.command_line()?;
+                            } else {
+                                fw.keyboard.enter()?;
+                            }
                             submitted = true;
                         } else {
                             report.console_output = screen;
@@ -619,19 +643,24 @@ impl BootMedia {
                         )));
                     }
                     if screen.ends_with("grub>") {
-                        if !matches!(target, Checkpoint::Console) {
+                        if mount_live && submitted {
+                            let command = commands.next().ok_or_else(|| {
+                                std::io::Error::other(format!("GRUB returned to prompt {screen:?}"))
+                            })?;
+                            fw.keyboard.submit(command)?;
+                        } else if !matches!(target, Checkpoint::Console) {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::WouldBlock,
                                 format!("EFI awaiting input {report:?} screen={screen:?}"),
                             ));
-                        }
-                        if submitted {
+                        } else if submitted {
                             report.console_output = screen;
                             stop = pc;
                             break;
+                        } else {
+                            fw.keyboard.submit("echo $grub_cpu $grub_platform")?;
+                            submitted = true;
                         }
-                        fw.keyboard.submit("echo $grub_cpu $grub_platform")?;
-                        submitted = true;
                     }
                 }
                 fw.dispatch(&mut m).map_err(|e| {
@@ -833,6 +862,7 @@ impl BootMedia {
             | Checkpoint::InitrdRead
             | Checkpoint::ExitBootServices
             | Checkpoint::Handoff
+            | Checkpoint::Live
             | Checkpoint::Loader
             | Checkpoint::Stub => Checkpoint::GrubRva(0x9007),
             other => other,
@@ -854,6 +884,7 @@ impl BootMedia {
                     | Checkpoint::InitrdRead
                     | Checkpoint::ExitBootServices
                     | Checkpoint::Handoff
+                    | Checkpoint::Live
                     | Checkpoint::Loader
                     | Checkpoint::Stub
             ) {
@@ -900,6 +931,21 @@ impl BootMedia {
             return Err(std::io::Error::other(format!(
                 "EFI pool still in use {report:?}"
             )));
+        }
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if mount_live {
+            if report.linux_entry.is_none() || commands.len() != 0 {
+                return Err(std::io::Error::other("incomplete Live handoff"));
+            }
+            drop(fw);
+            drop(t);
+            let disk = self.live_disk()?;
+            println!("GRUB Linux {report:?} ISO sectors={}", disk.sectors());
+            m.pci.disk = Some(crate::virtio::Device::new(disk));
+            crate::linux::parrot_lab::run_live(m)?;
         }
         Ok(report)
     }
