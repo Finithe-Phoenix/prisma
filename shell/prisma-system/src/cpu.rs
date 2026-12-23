@@ -248,6 +248,17 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
             }
             2
         }
+        [0x66, op @ (0xa1 | 0xa3), address @ ..] if long && address.len() >= 8 => {
+            let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
+            let acc = m.frame.gpr[RAX];
+            if *op == 0xa1 {
+                let value = u16::from_le_bytes(m.load(addr, m.control.cpl)?);
+                m.frame.gpr[RAX] = (acc & !0xffff) | u64::from(value);
+            } else {
+                m.store(addr, &(acc as u16).to_le_bytes(), m.control.cpl)?;
+            }
+            10
+        }
         // Without REX.W, the absolute address is still 64 bits in long mode.
         [op @ 0xa0..=0xa3, address @ ..] if long && address.len() >= 8 => {
             let addr = u64::from_le_bytes(address[..8].try_into().map_err(|_| Error::Unsupported)?);
@@ -430,6 +441,7 @@ pub(super) fn instruction(m: &mut Machine) -> Result<[u8; 15]> {
             [0x83 | 0xc0 | 0xc1, ..] => 3,
             [0x11 | 0x13 | 0x19 | 0x1b | 0x8e | 0xd0..=0xd3 | 0xf7, ..] => 2,
             [0xb8..=0xba, ..] => 5,
+            [0x66, 0xa1 | 0xa3, ..] if long && rex == 0 => 10,
             [0xa0..=0xa3, ..] if long && rex == 0 => 9,
             [0xa1 | 0xa3, ..] if long && bytes[0] == 0x48 => 9,
             _ => 1,
@@ -675,5 +687,28 @@ fn efi_moffs_uses_full_addresses_and_only_transfers_the_accumulator_width() {
         assert_eq!(m.rip, pc);
         assert_eq!(m.ram.word(end - 8), Ok(before));
         assert_eq!(m.ram.word(dest), Ok(0x5555_5555_8070_60fe));
+    }
+}
+
+#[test]
+fn efi_moffs_word_preserves_upper_bits_and_adjacent_bytes() {
+    let mut m = Machine::try_new(2 << 20).unwrap();
+    m.identity64().unwrap();
+    let mut t = Translator::for_dispatch();
+    let dest = 0x18fffu64;
+    let pc = (2u64 << 20) - 10;
+    m.ram.write(pc + 2, &dest.to_le_bytes()).unwrap();
+    m.ram.write(dest - 1, &[0xaa; 4]).unwrap();
+    for (op, start, expected) in [
+        (0xa3, 0x1234_5678, 0x1234_5678),
+        (0xa1, 0xdead_beef_ffff_0000, 0xdead_beef_ffff_5678),
+    ] {
+        m.frame.gpr[RAX] = start;
+        m.ram.write(pc, &[0x66, op]).unwrap();
+        m.rip = pc;
+        assert!(matches!(m.step(&mut t), Ok(Step::System)));
+        assert_eq!(m.rip, pc + 10);
+        assert_eq!(m.frame.gpr[RAX], expected);
+        assert_eq!(m.ram.read::<4>(dest - 1), Ok([0xaa, 0x78, 0x56, 0xaa]));
     }
 }
