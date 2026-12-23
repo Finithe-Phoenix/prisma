@@ -68,8 +68,9 @@ GRUB obtuvo el mapa EFI, reservó 32 MiB y calibró el reloj en `b8a7816a`.
 En `3e07edaa` la SM-X910 mostró el menú original de la ISO en la consola
 EFI de diagnóstico. GRUB inició el kernel amd64, que recibió los
 238 509 386 bytes del initrd mediante LoadFile2. Se verificaron ambas
-imágenes en la RAM del invitado. Falta continuar tras el retorno al
-kernel y montar el sistema Live. El APK 0.80 no incluye el menú.
+imágenes en la RAM del invitado. En `65982ab7` Linux salió de EFI y
+ejecutó la primera instrucción del kernel principal. Falta comprobar
+el montaje de la raíz Live. El APK 0.80 no incluye el menú.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y

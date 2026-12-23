@@ -1998,8 +1998,7 @@ firmware, cargador y pila y agrupa las páginas dinámicas contiguas por tipo.
 La clave cambia al reservar o liberar páginas. La reserva fija del pool
 evita modificar el mapa al asignar bloques dentro de esa zona.
 El descriptor de 48 bytes incluye el tipo, la dirección física, el número
-de páginas y los atributos. ExitBootServices y el mapa virtual de ejecución
-siguen pendientes.
+de páginas y los atributos. El mapa virtual de ejecución sigue pendiente.
 
 GRUB solicita 32 MiB de memoria para su asignador inicial. El perfil EFI
 utiliza 64 MiB de RAM total tras comprobar que con 32 MiB faltaban 2637
@@ -2226,3 +2225,24 @@ de esta fase. No se inserta una copia del initrd desde el host.
 
 La prueba completa tiene un límite de 6 000 000 000 pasos. Si el invitado
 retorna al menú inicial se informa del fallo sin volver a enviar Enter.
+
+### Salida de EFI y entrega a Linux
+
+El perfil verificado usa el desplazamiento 232 de la tabla de arranque para
+[ExitBootServices](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html#efi-boot-services-exitbootservices).
+Prisma exige el identificador de la imagen y una clave publicada por
+GetMemoryMap que siga vigente. Una clave obsoleta deja la tabla intacta
+y permite reintentar. Tras el éxito se desactiva el temporizador de
+vigilancia, se retiran las consolas y BootServices de la tabla de sistema
+y se vuelve a calcular el CRC. La CPU invitada ejecuta el retorno.
+
+La solicitud de tipo 9 para el mapa final recibe páginas completas de
+EfiACPIReclaimMemory. Se impide su liberación parcial por FreePages.
+FreePool limpia la reserva completa y cambia la clave del mapa.
+El perfil sigue sin implementar los grupos de eventos de salida ni
+SetVirtualAddressMap. No se presume compatibilidad con otras imágenes.
+
+El modo `--grub-exit` se detiene en el retorno al cargador de Linux.
+`--grub-handoff` sigue la rama indirecta de RVA 0xd9c060 hasta la
+dirección elegida por el invitado y verifica la primera instrucción del
+ELF. Ver la [prueba en ARM64](../HANDOFF/CPU-SM-X910.md).

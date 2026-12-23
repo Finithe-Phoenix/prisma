@@ -4,6 +4,49 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · Entrada al kernel principal desde GRUB en la SM-X910
+
+En `65982ab7`, la opción `--grub-handoff` arrancó desde la ISO original
+de Parrot 7.5 amd64 y ejecutó la primera instrucción del kernel
+descomprimido. La misma máquina de 1 GiB recorrió BOOTX64.EFI, GRUB,
+Try / Install, LoadFile2 y ExitBootServices. Prisma conservó la RAM
+y los registros del invitado. No intervino el arranque directo de 3.9.
+
+| Medida | Resultado |
+| --- | --- |
+| Pasos de la máquina y del JIT ARM64 | 3 324 943 474 y 1 368 652 115 |
+| Mapas entregados y clave de salida | 11 y 33 |
+| Páginas asignadas y tablas de configuración | 91 777 y 3 |
+| Parámetros de Linux en RSI y luego en R15 | 0x3fdb7000 |
+| Entrada del ELF y RIP después de MOV R15, RSI | 0x236deec0 y 0x236deec3 |
+| Salida del diagnóstico | 0 |
+
+El primer intento `sys003du-arm-cli1` terminó con código 1 al volver al
+menú. La implementación inicial de `810f9aa5` rechazaba el tipo 9
+que Linux solicita en la llamada de AllocatePool de RVA 0xd98e2d.
+Con páginas ACPI recuperables, Linux pudo completar la salida de EFI.
+El observador verifica los 16 primeros bytes de la entrada, los parámetros
+EFI de 64 bits, el recuento E820, el puntero de argumentos, la posición
+y el tamaño del initrd. También comprueba el efecto de la instrucción.
+La dirección elegida por Linux puede cambiar entre ejecuciones.
+
+En `~/prisma-logs/F3-WN-019-20261221`, sys003dvFinalTest2 pasó las
+409 pruebas de biblioteca y sys003dvFinalAsan2 las 54 de EFI con
+detección de fugas. sys003czLint53, sys003dvArmLint2 y sys003dvFinalFmt2
+terminaron con código 0. En la tableta pasaron 57 pruebas en 51,28 s.
+Se conservaron los archivos de salida y los códigos de retorno en
+`%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`.
+
+| Archivo o compilación | SHA-256 |
+| --- | --- |
+| sys003dvArmCli2 | `309fd98090e4cb296e1be689c91f7c1b59dd1ff3fe62fea859856bd628f9fd96` |
+| sys003dv-arm-cli2.log | `9e55275c2ba5d962dbc29d9f905d8701ecd24f6e2f6916e6c8ce14e2542a9444` |
+| sys003dv-arm-tests2.log | `bcf698eeb99ac23f267f8fd852d45cbce2aa7c1f6dfbc46ac6ea38181b0a1a31` |
+
+Para reproducir, usar la receta de la sección siguiente con
+`--grub-handoff` y un directorio de variables nuevo. Este diagnóstico
+termina antes de montar la raíz Live y se ejecuta fuera del APK.
+
 ## Paso 3.10 · Linux recibe el initrd completo de la ISO en la SM-X910
 
 En `3e07edaa`, la opción `--grub-initrd` inicia una máquina de 1 GiB.
@@ -62,8 +105,8 @@ cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml 
   -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub-initrd
 ```
 
-El paso 3.10 sigue abierto. Continuar tras el retorno al kernel,
-verificar la salida de los servicios de arranque EFI, mantener la ISO
+Este corte anterior dejó por verificar la salida de EFI, ya documentada
+en la sección previa. El paso 3.10 sigue abierto. Mantener la ISO
 accesible mediante un dispositivo de bloques que Linux pueda reconocer
 y comprobar que el proceso inicial monta el sistema Live. Exigir una
 prueba de la terminal en esta misma máquina. El diagnóstico se ejecutó
