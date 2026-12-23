@@ -615,7 +615,7 @@ impl BootMedia {
                         report.grub_heap_pages += m.frame.gpr[prisma_runtime::executor::gpr::R8];
                     }
                     firmware::GET_MAP => report.maps += usize::from(m.frame.gpr[RAX] == 0),
-                    firmware::LOCATE_HANDLE => report.lookups += 1,
+                    firmware::LOCATE_HANDLE | firmware::LOCATE_BUFFER => report.lookups += 1,
                     _ => {}
                 }
             }

@@ -72,6 +72,33 @@ fn efi_variable_checks_all_outputs_and_rejects_invalid_inputs() {
 }
 
 #[test]
+fn efi_locate_handle_buffer_returns_pool_owned_handles_and_checks_both_outputs() {
+    let (mut m, mut fw) = fixture();
+    m.rip = m.ram.word(super::super::BOOT + 312).unwrap();
+    m.frame.gpr[RCX] = 2;
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    assert_eq!(
+        (m.ram.word(SIZE), m.ram.word(DEST), fw.outstanding()),
+        (Ok(0), Ok(0), 0)
+    );
+    m.ram.write(GUID, &LOADED_IMAGE).unwrap();
+    m.ram.write(SP + 40, &0x7fffffu64.to_le_bytes()).unwrap();
+    assert!(matches!(fw.dispatch(&mut m), Err(Error::PageFault(_))));
+    assert_eq!((fw.outstanding(), m.ram.word(SIZE)), (0, Ok(0)));
+    m.ram.write(SP + 40, &DEST.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), 0);
+    let base = m.ram.word(DEST).unwrap();
+    assert_eq!(
+        (m.ram.word(SIZE), m.ram.word(base), fw.outstanding()),
+        (Ok(1), Ok(HANDLE), 1)
+    );
+    m.rip = FREE_POOL;
+    m.frame.gpr[RCX] = base;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!((m.ram.word(base), fw.outstanding()), (Ok(0), 0));
+}
+
+#[test]
 fn efi_pool_reuses_zeroed_ranges_and_rejects_invalid_frees() {
     let (mut m, mut fw) = fixture();
     m.rip = ALLOCATE_POOL;

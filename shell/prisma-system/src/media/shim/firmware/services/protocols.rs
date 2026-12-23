@@ -64,7 +64,7 @@ impl Services<'_> {
         }
     }
 
-    pub(super) fn locate(&self, m: &mut Machine) -> Result<u64> {
+    pub(super) fn locate(&mut self, m: &mut Machine) -> Result<u64> {
         let query = m.frame.gpr[RCX] as u32;
         let guid = m.frame.gpr[RDX];
         let size = m.frame.gpr[R9];
@@ -77,12 +77,39 @@ impl Services<'_> {
             }
             _ => return Ok(INVALID),
         }
-        if handles.is_empty() {
+        if m.rip == LOCATE_HANDLE && handles.is_empty() {
             return Ok(MISSING);
         }
         let list: Vec<_> = handles.into_iter().flat_map(u64::to_le_bytes).collect();
         let dest = fifth(m)?;
-        output(m, size, dest, &list, None)
+        if m.rip == LOCATE_HANDLE {
+            return output(m, size, dest, &list, None);
+        }
+        // LocateHandleBuffer returns a count and an owned pool allocation.
+        if size == 0 || dest == 0 || size.abs_diff(dest) < 8 {
+            return Ok(INVALID);
+        }
+        m.check_write(size, 8)?;
+        m.check_write(dest, 8)?;
+        if list.is_empty() {
+            m.store(size, &0u64.to_le_bytes(), 0)?;
+            m.store(dest, &0u64.to_le_bytes(), 0)?;
+            return Ok(MISSING);
+        }
+        let Some((base, len)) = self.pool_slot(list.len() as u64) else {
+            return Ok(EXHAUSTED);
+        };
+        if [size, dest]
+            .iter()
+            .any(|&ptr| ptr < base + len && ptr.saturating_add(8) > base)
+        {
+            return Ok(INVALID);
+        }
+        m.store(base, &list, 0)?;
+        m.store(size, &(len / 8).to_le_bytes(), 0)?;
+        m.store(dest, &base.to_le_bytes(), 0)?;
+        self.pool.insert(base, len);
+        Ok(0)
     }
 
     pub(super) fn lookup(&self, m: &mut Machine) -> Result<u64> {

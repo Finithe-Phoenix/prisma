@@ -66,6 +66,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     boot[256..264].copy_from_slice(&WATCHDOG.to_le_bytes());
     boot[280..288].copy_from_slice(&OPEN_PROTOCOL.to_le_bytes());
     boot[288..296].copy_from_slice(&CLOSE_PROTOCOL.to_le_bytes());
+    boot[312..320].copy_from_slice(&LOCATE_BUFFER.to_le_bytes());
     boot[320..328].copy_from_slice(&LOCATE_PROTOCOL.to_le_bytes());
     boot[328..336].copy_from_slice(&ADD_PROTOCOLS.to_le_bytes());
     boot[336..344].copy_from_slice(&REMOVE_PROTOCOLS.to_le_bytes());
@@ -118,6 +119,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         OPEN_PROTOCOL,
         CLOSE_PROTOCOL,
         LOCATE_PROTOCOL,
+        LOCATE_BUFFER,
         ADD_PROTOCOLS,
         REMOVE_PROTOCOLS,
         ALLOCATE_PAGES,

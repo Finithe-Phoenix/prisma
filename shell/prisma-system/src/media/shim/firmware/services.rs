@@ -33,6 +33,7 @@ pub(crate) const STALL: u64 = 0x16460;
 const HZ: u64 = 100_000_000;
 pub(crate) const OPEN_PROTOCOL: u64 = 0x16430;
 pub(crate) const CLOSE_PROTOCOL: u64 = 0x16440;
+pub(crate) const LOCATE_BUFFER: u64 = 0x164a0;
 pub(crate) const LOCATE_PROTOCOL: u64 = 0x16400;
 pub(crate) const ADD_PROTOCOLS: u64 = 0x16410;
 pub(crate) const REMOVE_PROTOCOLS: u64 = 0x16420;
@@ -311,8 +312,17 @@ impl<'a> Services<'a> {
             return Ok(INVALID);
         }
         let len = m.frame.gpr[RDX].max(1);
-        if len > END - START || self.pool.len() >= 4096 {
+        let Some((base, len)) = self.pool_slot(len) else {
             return Ok(EXHAUSTED);
+        };
+        m.store(out, &base.to_le_bytes(), 0)?;
+        self.pool.insert(base, len);
+        Ok(0)
+    }
+
+    fn pool_slot(&self, len: u64) -> Option<(u64, u64)> {
+        if len == 0 || len > END - START || self.pool.len() >= 4096 {
+            return None;
         }
         let len = len.next_multiple_of(8);
         let mut base = START;
@@ -322,12 +332,7 @@ impl<'a> Services<'a> {
             }
             base = addr + bytes;
         }
-        if base + len > END {
-            return Ok(EXHAUSTED);
-        }
-        m.store(out, &base.to_le_bytes(), 0)?;
-        self.pool.insert(base, len);
-        Ok(0)
+        (base + len <= END).then_some((base, len))
     }
 
     fn free(&mut self, m: &mut Machine) -> Result<u64> {
@@ -385,6 +390,7 @@ impl<'a> Services<'a> {
                         | OPEN_PROTOCOL
                         | CLOSE_PROTOCOL
                         | LOCATE_PROTOCOL
+                        | LOCATE_BUFFER
                         | ADD_PROTOCOLS
                         | REMOVE_PROTOCOLS
                         | ALLOCATE_PAGES
@@ -417,7 +423,7 @@ impl<'a> Services<'a> {
             INSTALL_TABLE => self.memory.configure(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
-            LOCATE_HANDLE => self.locate(m)?,
+            LOCATE_HANDLE | LOCATE_BUFFER => self.locate(m)?,
             LOCATE_DEVICE_PATH => self.locate_device_path(m)?,
             STALL => match m.frame.gpr[RCX]
                 .checked_mul(HZ / 1_000_000)
