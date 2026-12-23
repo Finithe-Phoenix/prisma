@@ -243,6 +243,9 @@ pub struct Startup {
     pub verified_kernel: Option<u64>,
     pub initrd_loader: Option<u64>,
     pub initrd_calls: usize,
+    pub load_status: Option<u64>,
+    pub load_size: Option<u64>,
+    pub failed_pages: Option<(u64, u64)>,
     pub initrd_located: bool,
     pub stub_entry: u64,
     pub stub_steps: usize,
@@ -380,6 +383,9 @@ impl BootMedia {
         let loader = matches!(target, Checkpoint::Loader);
         let stub_only = matches!(target, Checkpoint::Stub);
         let mut kernel_code = 0..0;
+        let mut stub_return = 0;
+        let mut load_return = 0;
+        let mut size_ptr = 0;
         let initrd = stub_only || matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
         let boot = initrd || matches!(target, Checkpoint::KernelRead);
         let limit = if initrd { 4_000_000_000 } else { 900_000_000 };
@@ -461,13 +467,31 @@ impl BootMedia {
                             m.frame.gpr[RCX], m.frame.gpr[RDX]
                         ))
                     })?;
+                stub_return = caller;
                 report.stub_entry = pc;
                 report.stub_handle = m.frame.gpr[RCX];
             }
             if in_module && report.initrd_loader == Some(pc) && report.initrd_located {
                 report.initrd_calls += 1;
+                load_return = m
+                    .ram
+                    .word(m.frame.gpr[RSP])
+                    .map_err(|_| std::io::Error::other("invalid LoadFile2 stack"))?;
+                size_ptr = m.frame.gpr[prisma_runtime::executor::gpr::R9];
             }
             let in_stub = kernel_code.contains(&pc);
+            if in_stub && pc == load_return {
+                report.load_status = Some(m.frame.gpr[RAX]);
+                report.load_size = m.ram.word(size_ptr).ok();
+                load_return = 0;
+            }
+            if in_module && pc == stub_return && report.stub_steps > 0 {
+                return Err(std::io::Error::other(format!(
+                    "Linux EFI returned {:#x} {report:?} screen={:?}",
+                    m.frame.gpr[RAX],
+                    fw.screen.text()
+                )));
+            }
             if stub_only && in_stub && report.stub_steps == 7 {
                 if !stub::first_call(&m, report.stub_entry, report.stub_handle) {
                     return Err(std::io::Error::other(format!(
@@ -555,6 +579,12 @@ impl BootMedia {
                         report.initrd_loader = Some(callback);
                     }
                 }
+                if pc == firmware::ALLOCATE_PAGES && m.frame.gpr[RAX] != 0 {
+                    report.failed_pages = Some((
+                        m.frame.gpr[prisma_runtime::executor::gpr::R8],
+                        m.frame.gpr[RAX],
+                    ));
+                }
                 report.protocols = fw.installed();
                 if pc == firmware::LOCATE_DEVICE_PATH && m.frame.gpr[RAX] == 0 {
                     report.initrd_located = true;
@@ -565,7 +595,12 @@ impl BootMedia {
                     report.disc_bytes = d.bytes;
                     report.partition_reads = d.partition_reads;
                     (report.kernel_sectors, report.initrd_sectors) = d.coverage();
-                    if initrd && d.kernel_read() && !checked_kernel && report.initrd_sectors > 256 {
+                    if initrd
+                        && d.kernel_read()
+                        && !checked_kernel
+                        && report.initrd_calls > 1
+                        && report.verified_kernel.is_none()
+                    {
                         report.verified_kernel = grub::kernel_in_ram(&m);
                         checked_kernel = true;
                     }
