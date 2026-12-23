@@ -4,7 +4,8 @@ use super::pic::Pics;
 use std::collections::VecDeque;
 
 pub(super) fn handles(port: u16) -> bool {
-    (BASE..BASE + 8).contains(&port) || matches!(port, 0x2f9 | 0x3e9 | 0x2e9)
+    (BASE..BASE + 8).contains(&port)
+        || matches!(port, 0x2f9 | 0x3e9 | 0x2e9 | 0x2ff | 0x3ef | 0x2ef)
 }
 
 const BASE: u16 = 0x3f8;
@@ -119,8 +120,7 @@ impl Serial {
         if !handles(port) {
             return Err(Error::Port(port));
         }
-        // Only the IER probe of the three missing legacy UARTs is wired.
-        // An open bus cannot retain Linux's test pattern.
+        // Absent UARTs cannot retain the Linux IER or GRUB scratch probe.
         if port < BASE {
             return Ok(0xff);
         }
@@ -293,9 +293,30 @@ mod tests {
     }
 
     #[test]
+    fn efi_grub_scratch_probe_finds_only_the_primary_uart() {
+        let mut m = Machine::default();
+        for port in [0x3ff, 0x2ff, 0x3ef, 0x2ef] {
+            for byte in [0x55, 0xaa] {
+                m.frame.gpr[0] = byte;
+                m.port(port, Width::Byte, true).unwrap();
+                m.frame.gpr[0] = 0xdead_0000;
+                m.port(port, Width::Byte, false).unwrap();
+                assert_eq!(
+                    m.frame.gpr[0],
+                    0xdead_0000 | if port == 0x3ff { byte } else { 255 }
+                );
+                if port != 0x3ff {
+                    assert_eq!(m.serial.byte(BASE + 7, None), Ok(0xaa));
+                }
+            }
+        }
+        assert!(m.serial.tx.is_empty());
+    }
+
+    #[test]
     fn absent_uart_ier_preserves_permission_width_and_neighbor_checks() {
         let mut m = Machine::default();
-        for port in [0x2f9, 0x3e9, 0x2e9] {
+        for port in [0x2f9, 0x3e9, 0x2e9, 0x2ff, 0x3ef, 0x2ef] {
             for write in [true, false] {
                 for width in [Width::Dword, Width::Word] {
                     assert_eq!(m.port(port, width, write), Err(Error::Port(port)));
