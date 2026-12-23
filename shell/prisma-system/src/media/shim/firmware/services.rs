@@ -27,6 +27,7 @@ mod pages;
 pub(crate) const GET_MAP: u64 = 0x16330;
 mod protocols;
 pub(crate) const WATCHDOG: u64 = 0x16450;
+pub(crate) const STALL: u64 = 0x16460;
 const HZ: u64 = 100_000_000;
 pub(crate) const OPEN_PROTOCOL: u64 = 0x16430;
 pub(crate) const CLOSE_PROTOCOL: u64 = 0x16440;
@@ -353,6 +354,7 @@ impl<'a> Services<'a> {
                         | GET_VARIABLE
                         | QUERY_INFO
                         | SET_VARIABLE
+                        | STALL
                         | WATCHDOG
                         | OPEN_PROTOCOL
                         | CLOSE_PROTOCOL
@@ -384,6 +386,16 @@ impl<'a> Services<'a> {
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,
+            STALL => match m.frame.gpr[RCX]
+                .checked_mul(HZ / 1_000_000)
+                .and_then(|delay| m.cycles.checked_add(delay))
+            {
+                Some(end) => {
+                    m.cycles = end;
+                    0
+                }
+                None => INVALID,
+            },
             WATCHDOG => self.watchdog(m),
             OPEN_PROTOCOL | CLOSE_PROTOCOL => self.access(m)?,
             HANDLE_PROTOCOL | LOCATE_PROTOCOL => self.lookup(m)?,

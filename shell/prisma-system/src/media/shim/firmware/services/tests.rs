@@ -506,3 +506,20 @@ fn efi_watchdog_can_be_rearmed_and_disabled_by_the_guest() {
     assert_eq!(call(&mut fw, &mut m), 0);
     assert!(!fw.expired(u64::MAX));
 }
+
+#[test]
+fn efi_stall_advances_the_guest_clock_seen_by_rdtsc() {
+    let (mut m, mut fw) = fixture();
+    m.efi_timer = Some(Default::default());
+    m.frame.gpr[RAX] = 1;
+    crate::cpu::system(&mut m, &[15, 0xa2]).unwrap();
+    assert_ne!(m.frame.gpr[RDX] & 16, 0);
+    m.rip = m.ram.word(super::super::BOOT + 248).unwrap();
+    m.frame.gpr[RCX] = 1000;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.cycles, 100_000);
+    m.frame.gpr[RCX] = u64::MAX;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    crate::cpu::system(&mut m, &[15, 0x31]).unwrap();
+    assert_eq!(m.frame.gpr[RAX], 100_000);
+}

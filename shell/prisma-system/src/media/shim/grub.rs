@@ -106,8 +106,13 @@ fn verified_lab_image_efi_grub_finds_modules_and_reads_memory_map() {
     };
     let dir = crate::block::tests::Sandbox::new();
     fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
-    let report = media.grub_heap_with_store(&dir.0).unwrap();
-    println!("GRUB memory={:#x} {report:?}", report.rip);
+    let fw = super::firmware::Services::with_store(&dir.0).unwrap();
+    let report = media
+        .run_until(super::Checkpoint::GrubRva(0x8eb9), fw)
+        .unwrap();
+    // GRUB stores milliseconds per cycle in Q32. Its PIT interval rounds to 55 ms.
+    assert!((42_500..=43_500).contains(&report.clock_scale));
+    println!("GRUB clock={:#x} {report:?}", report.rip);
     assert!(report.map_accepted);
     assert_eq!(report.grub_heap_pages, 8192);
     assert!(report.grub_steps > 530);

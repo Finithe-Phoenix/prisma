@@ -236,6 +236,9 @@ pub(super) fn system(m: &mut Machine, code: &[u8]) -> Result<()> {
         [15, 0xa2, ..] => {
             let leaf = m.frame.gpr[RAX] as u32;
             super::mmu::cpuid(&mut m.frame);
+            if leaf == 1 && m.efi_timer.is_some() {
+                m.frame.gpr[RDX] |= 1 << 4; // TSC uses the same cycle count as PIT channel 2.
+            }
             if m.baseline {
                 super::mmu::system_cpuid(&mut m.frame, leaf);
             }

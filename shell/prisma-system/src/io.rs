@@ -111,6 +111,15 @@ impl Machine {
                 self.cycles,
                 &mut self.pics,
             )?)
+        } else if width == Width::Byte
+            && self.efi_timer.is_some()
+            && (matches!(port, 0x42 | 0x61) || port == 0x43 && value.is_some_and(|v| v >> 6 == 2))
+        {
+            u32::from(self.efi_timer.as_mut().ok_or(Error::Port(port))?.access(
+                port,
+                value.map(|v| v as u8),
+                self.cycles,
+            )?)
         } else if width == Width::Byte && super::pit::handles(port) {
             u32::from(self.pit.byte(port, value.map(|b| b as u8), self.cycles)?)
         } else if width == Width::Byte && super::pic::handles(port) {

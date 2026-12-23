@@ -44,6 +44,7 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     // GRUB requests 32 MiB for its first heap in addition to the firmware and images.
     let mut m = Machine::try_new(64 << 20)?;
     m.identity64()?;
+    m.efi_timer = Some(Default::default());
     // EFI x64 callers preserve XMM6..15. Enable FXSAVE and SSE exceptions
     // before entering the image, without changing Linux's direct entry state.
     let cr4 = m.control.paging.read(4);
@@ -222,6 +223,7 @@ pub struct Startup {
     pub maps: usize,
     pub map_accepted: bool,
     pub grub_heap_pages: u64,
+    pub clock_scale: u32,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -370,11 +372,19 @@ impl BootMedia {
         }
         if let Checkpoint::GrubRva(rva) = target {
             let base = report.grub_entry.saturating_sub(0x1000);
+            if rva == 0x8eb9 {
+                report.clock_scale = u32::from_le_bytes(
+                    m.ram
+                        .read(base + 0x1dea0)
+                        .map_err(|_| std::io::Error::other("GRUB clock"))?,
+                );
+            }
             if report.grub_steps == 0
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
                 || rva == 0x8e92 && m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
-                || rva == 0x640e
+                || rva == 0x8eb9 && report.clock_scale == 0
+                || matches!(rva, 0x640e | 0x8eb9)
                     && (!report.map_accepted
                         || report.grub_heap_pages < 8192
                         || report.pages < 8192

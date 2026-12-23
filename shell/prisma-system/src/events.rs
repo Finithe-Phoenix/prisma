@@ -140,6 +140,7 @@ pub(super) struct Machine {
     pub(super) serial: super::serial::Serial,
     pub(super) pci: super::io::PciConfig,
     pub(super) pit: super::pit::Pit,
+    pub(super) efi_timer: Option<super::pit::Counter2>,
     pub(super) pics: super::pic::Pics,
     pub(super) post: u8,
     pub(super) rtc: super::rtc::Rtc,

@@ -132,6 +132,74 @@ impl Pit {
     }
 }
 
+// Counter 2 is wired to the PC speaker gate on the EFI board. Binary mode
+// zero counts only while GATE is high. OUT stays high after terminal count.
+#[derive(Default)]
+pub(super) struct Counter2 {
+    port: u8,
+    programmed: bool,
+    low: Option<u8>,
+    remaining: Option<u64>,
+    last: u64,
+}
+
+impl Counter2 {
+    pub(super) fn access(
+        &mut self,
+        port: u16,
+        value: Option<u8>,
+        cycles: u64,
+    ) -> Result<u8, Error> {
+        let now = ticks_at(cycles);
+        if self.port & 1 != 0 {
+            if let Some(left) = &mut self.remaining {
+                *left = left.saturating_sub(now.saturating_sub(self.last));
+            }
+        }
+        self.last = now;
+        match (port, value) {
+            (COMMAND, Some(0xb0)) => {
+                self.programmed = true;
+                self.low = None;
+                self.remaining = None;
+            }
+            (0x42, Some(v)) if self.programmed => {
+                if let Some(low) = self.low.take() {
+                    let n = u16::from_le_bytes([low, v]);
+                    self.remaining = Some(if n == 0 { 65536 } else { u64::from(n) });
+                } else {
+                    self.remaining = None;
+                    self.low = Some(v);
+                }
+            }
+            (0x61, Some(v)) => self.port = v & 3,
+            (0x61, None) => return Ok(self.port | (u8::from(self.remaining == Some(0)) << 5)),
+            _ => return Err(Error::Port(port)),
+        }
+        Ok(0)
+    }
+}
+
+#[test]
+fn efi_counter_two_respects_gate_low_high_reload_and_terminal_count() {
+    let mut c = Counter2::default();
+    assert_eq!(c.access(0x42, Some(0), 0), Err(Error::Port(0x42)));
+    for (port, value) in [(COMMAND, 0xb0), (0x42, 255), (0x42, 255)] {
+        c.access(port, Some(value), 0).unwrap();
+    }
+    c.access(0x61, Some(1), cycles_at(200)).unwrap();
+    c.access(0x61, Some(0), cycles_at(300)).unwrap();
+    assert_eq!(c.access(0x61, None, cycles_at(80000)), Ok(0));
+    c.access(0x61, Some(1), cycles_at(80000)).unwrap();
+    assert_eq!(c.access(0x61, None, cycles_at(145435) - 1), Ok(1));
+    assert_eq!(c.access(0x61, None, cycles_at(145435)), Ok(33));
+    let cycle = cycles_at(150000);
+    c.access(0x42, Some(0), cycle).unwrap();
+    c.access(0x42, Some(0), cycle).unwrap();
+    assert_eq!(c.access(0x61, None, cycles_at(215535)), Ok(1));
+    assert_eq!(c.access(0x61, None, cycles_at(215536)), Ok(33));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
