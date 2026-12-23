@@ -23,6 +23,10 @@ type Result<T> = std::result::Result<T, Error>;
 
 use super::console;
 mod fs;
+mod pages;
+pub(crate) const ALLOCATE_PAGES: u64 = 0x16300;
+pub(crate) const FREE_PAGES: u64 = 0x16310;
+pub(crate) const INSTALL_TABLE: u64 = 0x16320;
 mod nvram;
 pub(crate) const SET_VARIABLE: u64 = HANDLE_PROTOCOL + 80;
 pub(crate) const QUERY_INFO: u64 = HANDLE_PROTOCOL + 96;
@@ -45,6 +49,7 @@ struct Variable {
 pub(crate) struct Services<'a> {
     pub(crate) files: Option<fs::Files<'a>>,
     pub(crate) screen: console::Console,
+    memory: pages::Memory,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
@@ -106,6 +111,10 @@ impl<'a> Services<'a> {
             data: b"eng\0".to_vec(),
         });
         s
+    }
+
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        self.memory.usage()
     }
 
     pub(crate) fn outstanding(&self) -> usize {
@@ -332,6 +341,9 @@ impl<'a> Services<'a> {
                         | GET_VARIABLE
                         | QUERY_INFO
                         | SET_VARIABLE
+                        | ALLOCATE_PAGES
+                        | FREE_PAGES
+                        | INSTALL_TABLE
                         | ALLOCATE_POOL
                         | FREE_POOL
                         | LOCATE_HANDLE
@@ -346,6 +358,9 @@ impl<'a> Services<'a> {
             QUERY_INFO => self.query_info(m)?,
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
+            ALLOCATE_PAGES => self.memory.allocate(m)?,
+            FREE_PAGES => self.memory.free(m)?,
+            INSTALL_TABLE => self.memory.configure(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,

@@ -267,3 +267,80 @@ fn efi_variable_info_reports_remaining_slots_and_validates_all_pointers() {
     m.frame.gpr[RCX] = 4;
     assert_eq!(call(&mut fw, &mut m), INVALID);
 }
+
+#[test]
+fn efi_pages_obey_physical_bounds_and_clear_partial_releases() {
+    let end = 10u64 << 20;
+    let mut m = Machine::try_new(end as usize).unwrap();
+    m.identity64().unwrap();
+    super::super::install(&mut m, 0x200000, 0xde000).unwrap();
+    let mut fw = Services::new();
+    m.rip = m.ram.word(super::super::BOOT + 40).unwrap();
+    m.frame.gpr[RCX] = 0;
+    m.frame.gpr[RDX] = 6;
+    m.frame.gpr[R8] = 3;
+    m.frame.gpr[R9] = end - 1;
+    assert!(matches!(fw.dispatch(&mut m), Err(Error::PageFault(_))));
+    assert_eq!(fw.usage(), (0, 0));
+    m.frame.gpr[R9] = DEST;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    let base = end - 3 * 4096;
+    assert_eq!(m.ram.word(DEST), Ok(base));
+    m.frame.gpr[RCX] = 2;
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    m.frame.gpr[R8] = 1;
+    m.frame.gpr[RCX] = 1;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok(base - 4096));
+    m.ram.write(base + 4096, &[0xab; 8]).unwrap();
+    m.rip = m.ram.word(super::super::BOOT + 48).unwrap();
+    m.frame.gpr[RCX] = base + 4096;
+    m.frame.gpr[RDX] = 1;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(base + 4096), Ok(0));
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    m.frame.gpr[RCX] = base;
+    m.frame.gpr[RDX] = 3;
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    assert_eq!(fw.usage(), (3, 0));
+    m.rip = ALLOCATE_PAGES;
+    m.frame.gpr[RCX] = 2;
+    m.ram.write(DEST, &(base + 4096).to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), 0);
+    m.frame.gpr[R8] = u64::MAX;
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    m.frame.gpr[RDX] = 14;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    m.rip = FREE_PAGES;
+    m.frame.gpr[RCX] = base - 4096;
+    m.frame.gpr[RDX] = 4;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(fw.usage(), (0, 0));
+}
+
+#[test]
+fn efi_configuration_table_is_replaced_removed_and_resealed() {
+    use super::super::{crc32, BOOT, TABLE};
+    let (mut m, mut fw) = fixture();
+    m.rip = m.ram.word(BOOT + 192).unwrap();
+    m.frame.gpr[RCX] = GUID;
+    let original = m.ram.read::<120>(TABLE).unwrap();
+    for data in [DEST, NAME] {
+        m.frame.gpr[RDX] = data;
+        assert_eq!(call(&mut fw, &mut m), 0);
+        assert_eq!(m.ram.word(TABLE + 104), Ok(1));
+        let config = m.ram.word(TABLE + 112).unwrap();
+        assert_eq!(m.ram.read::<16>(config), Ok(GLOBAL));
+        assert_eq!(m.ram.word(config + 16), Ok(data));
+        let mut header = m.ram.read::<120>(TABLE).unwrap();
+        header[16..20].fill(0);
+        assert_eq!(
+            m.ram.read::<4>(TABLE + 16),
+            Ok(crc32(&header).to_le_bytes())
+        );
+    }
+    m.frame.gpr[RDX] = 0;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.read::<120>(TABLE), Ok(original));
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+}

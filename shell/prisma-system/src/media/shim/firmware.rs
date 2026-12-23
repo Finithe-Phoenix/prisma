@@ -56,6 +56,9 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     seal(&mut system, b"IBI SYST");
     let mut boot = [0u8; 376];
     boot[152..160].copy_from_slice(&HANDLE_PROTOCOL.to_le_bytes());
+    boot[40..48].copy_from_slice(&ALLOCATE_PAGES.to_le_bytes());
+    boot[48..56].copy_from_slice(&FREE_PAGES.to_le_bytes());
+    boot[192..200].copy_from_slice(&INSTALL_TABLE.to_le_bytes());
     boot[64..72].copy_from_slice(&ALLOCATE_POOL.to_le_bytes());
     boot[72..80].copy_from_slice(&FREE_POOL.to_le_bytes());
     boot[176..184].copy_from_slice(&LOCATE_HANDLE.to_le_bytes());
@@ -98,6 +101,9 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     // The CPU executes RET itself, including its stack and paging checks.
     for addr in [
         HANDLE_PROTOCOL,
+        ALLOCATE_PAGES,
+        FREE_PAGES,
+        INSTALL_TABLE,
         GET_VARIABLE,
         ALLOCATE_POOL,
         FREE_POOL,

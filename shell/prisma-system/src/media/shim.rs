@@ -40,7 +40,7 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     {
         return Err(Error::Image);
     }
-    let mut m = Machine::try_new(8 << 20)?;
+    let mut m = Machine::try_new(32 << 20)?;
     m.identity64()?;
     // EFI x64 callers preserve XMM6..15. Enable FXSAVE and SSE exceptions
     // before entering the image, without changing Linux's direct entry state.
@@ -212,6 +212,8 @@ pub struct Startup {
     pub missing: usize,
     pub file_bytes: usize,
     pub grub_bytes: usize,
+    pub pages: usize,
+    pub tables: usize,
 }
 const INITIALIZED: u64 = BASE + 0x27560;
 const RETURN: u64 = 0x1f000;
@@ -258,6 +260,7 @@ impl BootMedia {
                         m.ram.word(m.frame.gpr[RSP]).unwrap_or(0)
                     ))
                 })?;
+                (report.pages, report.tables) = fw.usage();
                 if let Some(f) = &fw.files {
                     report.opens = f.opens;
                     report.missing = f.missing;

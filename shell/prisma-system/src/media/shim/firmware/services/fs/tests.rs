@@ -137,7 +137,7 @@ fn verified_lab_image_efi_file_checks_page_faults_before_advancing_and_caps_hand
     let (mut m, mut fw, root) = setup(&media);
     let file = open(&mut m, &mut fw, root, r"EFI\boot\bootx64.efi");
     m.ram.write(SIZE, &8192u64.to_le_bytes()).unwrap();
-    let dest = (8 << 20) - 4096;
+    let dest = m.ram.len() as u64 - 4096;
     assert!(matches!(
         op(&mut m, &mut fw, 4, [file, SIZE, dest, 0]),
         Err(Error::PageFault(_))
