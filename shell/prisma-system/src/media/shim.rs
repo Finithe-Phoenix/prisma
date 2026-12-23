@@ -9,9 +9,8 @@ use std::{fs::File, io::Read};
 const BASE: u64 = 0x20_0000;
 const MAIN: u64 = BASE + 0x274a3;
 const SP: u64 = 0x7f_ffd8;
-// Distinct guest argument markers. Neither is dereferenced before efi_main.
-const HANDLE: u64 = 0x10000;
-const TABLE: u64 = 0x12000;
+mod firmware;
+use firmware::{HANDLE, TABLE};
 
 fn load(media: &BootMedia) -> Result<Machine, Error> {
     // Only BootMedia can supply these bytes. This shim uses a single ABSOLUTE
@@ -59,6 +58,7 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     if !executable || m.ram.read::<10>(BASE + 0x89000)? != [0, 0, 0, 0, 10, 0, 0, 0, 0, 0] {
         return Err(Error::Image);
     }
+    firmware::install(&mut m, BASE, size)?;
     m.frame.gpr[RSP] = SP;
     m.frame.gpr[RCX] = HANDLE;
     m.frame.gpr[RDX] = TABLE;
@@ -134,4 +134,49 @@ fn efi_identity_map_rejects_partial_pages_and_keeps_stack_mapped() {
     m.store(SP, &HANDLE.to_le_bytes(), 0).unwrap();
     assert_eq!(m.ram.word(SP), Ok(HANDLE));
     assert!(m.store(8 << 20, &[1], 0).is_err());
+}
+
+#[test]
+fn verified_lab_image_efi_shim_consumes_loaded_image() {
+    let Some(media) = fixture() else { return };
+    let mut m = load(&media).unwrap();
+    let mut t = Translator::for_dispatch();
+    assert_eq!(m.ram.read::<4>(BASE + 0xbbf8c), Ok(4u32.to_le_bytes()));
+    let mut calls = 0;
+    let mut jit = 0;
+    let mut steps = 0;
+    while m.rip != BASE + 0x8600b {
+        let pc = m.rip;
+        assert!(steps < 60_000, "steps={steps} rip={pc:#x}");
+        if pc == firmware::HANDLE_PROTOCOL {
+            assert_eq!(m.ram.word(m.frame.gpr[RSP]), Ok(BASE + 0x85ff4));
+            assert_eq!(m.frame.gpr[RCX], HANDLE);
+            assert_eq!(m.frame.gpr[RDX], BASE + 0xbbf30);
+            firmware::dispatch(&mut m).unwrap();
+            assert_eq!(m.frame.gpr[RAX], 0);
+            calls += 1;
+        } else {
+            assert!(
+                (BASE + 0x25000..BASE + 0x88abb).contains(&pc),
+                "steps={steps} rip={pc:#x}"
+            );
+        }
+        match m.step(&mut t) {
+            Ok(Step::Translated) => jit += 1,
+            Ok(Step::System) => {}
+            other => panic!("steps={steps} rip={pc:#x} {other:?}"),
+        }
+        steps += 1;
+    }
+    assert_eq!(calls, 1);
+    assert_eq!(m.ram.word(BASE + 0xbd948), Ok(TABLE));
+    assert_eq!(m.ram.word(BASE + 0xbd950), Ok(HANDLE));
+    // InitializeLib copies ImageDataType from the returned protocol.
+    assert_eq!(m.ram.read::<4>(BASE + 0xbbf8c), Ok(2u32.to_le_bytes()));
+    #[cfg(target_arch = "aarch64")]
+    assert!(jit > 0);
+    println!(
+        "shim HandleProtocol calls={calls} steps={steps} jit={jit} rip={:#x}",
+        m.rip
+    );
 }
