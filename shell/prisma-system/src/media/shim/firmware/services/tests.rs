@@ -7,7 +7,7 @@ const SIZE: u64 = 0x1b300;
 const DEST: u64 = 0x1b400;
 const SP: u64 = 0x1b500;
 
-fn fixture() -> (Machine, Services) {
+fn fixture() -> (Machine, Services<'static>) {
     let mut m = Machine::try_new(8 << 20).unwrap();
     m.identity64().unwrap();
     super::super::install(&mut m, 0x200000, 0xde000).unwrap();

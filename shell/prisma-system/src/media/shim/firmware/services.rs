@@ -22,6 +22,7 @@ const END: u64 = 0x700000;
 type Result<T> = std::result::Result<T, Error>;
 
 use super::console;
+mod fs;
 mod nvram;
 pub(crate) const SET_VARIABLE: u64 = HANDLE_PROTOCOL + 80;
 pub(crate) const QUERY_INFO: u64 = HANDLE_PROTOCOL + 96;
@@ -41,7 +42,8 @@ struct Variable {
 }
 
 #[derive(Default)]
-pub(crate) struct Services {
+pub(crate) struct Services<'a> {
+    pub(crate) files: Option<fs::Files<'a>>,
     pub(crate) screen: console::Console,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
@@ -85,7 +87,15 @@ fn output(
     Ok(0)
 }
 
-impl Services {
+impl<'a> Services<'a> {
+    pub(crate) fn mount(
+        &mut self,
+        m: &mut Machine,
+        media: &'a crate::media::BootMedia,
+    ) -> std::io::Result<()> {
+        self.files = Some(fs::Files::mount(media, m)?);
+        Ok(())
+    }
     pub(crate) fn new() -> Self {
         let mut s = Self::default();
         // This diagnostic profile owns a volatile language setting. No host NVRAM.
@@ -283,7 +293,7 @@ impl Services {
         Ok(0)
     }
 
-    fn locate(m: &mut Machine) -> Result<u64> {
+    fn locate(&self, m: &mut Machine) -> Result<u64> {
         let query = m.frame.gpr[RCX] as u32;
         let guid = m.frame.gpr[RDX];
         let size = m.frame.gpr[R9];
@@ -299,6 +309,7 @@ impl Services {
                 let handle = match m.load::<16>(guid, 0)? {
                     LOADED_IMAGE => HANDLE,
                     DEVICE_PATH => DEVICE,
+                    fs::GUID if self.files.is_some() => DEVICE,
                     console::GUID => console::HANDLE,
                     _ => return Ok(MISSING),
                 };
@@ -314,6 +325,7 @@ impl Services {
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
         if m.control.cpl != 0
             || !console::owns(m.rip)
+                && !fs::owns(m.rip)
                 && !matches!(
                     m.rip,
                     HANDLE_PROTOCOL
@@ -329,13 +341,14 @@ impl Services {
             return Err(Error::Unsupported);
         }
         m.frame.gpr[RAX] = match m.rip {
+            pc if fs::owns(pc) => self.files.as_mut().ok_or(Error::Unsupported)?.dispatch(m)?,
             pc if console::owns(pc) => self.screen.dispatch(m)?,
             QUERY_INFO => self.query_info(m)?,
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
-            LOCATE_HANDLE => Self::locate(m)?,
+            LOCATE_HANDLE => self.locate(m)?,
             HANDLE_PROTOCOL => {
                 let handle = m.frame.gpr[RCX];
                 let guid = m.frame.gpr[RDX];
@@ -350,6 +363,10 @@ impl Services {
                         }
                         (HANDLE, LOADED_IMAGE) => {
                             m.store(out, &IMAGE.to_le_bytes(), 0)?;
+                            0
+                        }
+                        (DEVICE, fs::GUID) if self.files.is_some() => {
+                            m.store(out, &fs::PROTOCOL.to_le_bytes(), 0)?;
                             0
                         }
                         (DEVICE, DEVICE_PATH) => {

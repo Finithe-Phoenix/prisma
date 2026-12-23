@@ -208,6 +208,10 @@ pub struct Startup {
     pub lookups: usize,
     pub rip: u64,
     pub outstanding: usize,
+    pub opens: usize,
+    pub missing: usize,
+    pub file_bytes: usize,
+    pub grub_bytes: usize,
 }
 const INITIALIZED: u64 = BASE + 0x27560;
 const RETURN: u64 = 0x1f000;
@@ -228,8 +232,9 @@ impl BootMedia {
         self.run_to(RETURN, firmware::Services::with_store(dir)?)
     }
 
-    fn run_to(&self, stop: u64, mut fw: firmware::Services) -> std::io::Result<Startup> {
+    fn run_to<'a>(&'a self, stop: u64, mut fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
+        fw.mount(&mut m, self)?;
         let mut report = Startup::default();
         let mut t = Translator::for_dispatch();
         m.ram
@@ -239,7 +244,7 @@ impl BootMedia {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
-            if report.steps >= 3_000_000 {
+            if report.steps >= 30_000_000 {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
                     fw.screen.text()
@@ -253,6 +258,12 @@ impl BootMedia {
                         m.ram.word(m.frame.gpr[RSP]).unwrap_or(0)
                     ))
                 })?;
+                if let Some(f) = &fw.files {
+                    report.opens = f.opens;
+                    report.missing = f.missing;
+                    report.file_bytes = f.bytes;
+                    report.grub_bytes = f.grub_bytes;
+                }
                 match pc {
                     firmware::SET_VARIABLE => report.updates += usize::from(m.frame.gpr[RAX] == 0),
                     firmware::GET_VARIABLE => {
