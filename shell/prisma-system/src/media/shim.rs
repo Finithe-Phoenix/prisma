@@ -242,6 +242,8 @@ pub struct Startup {
     pub initrd_sectors: usize,
     pub verified_kernel: Option<u64>,
     pub initrd_loader: Option<u64>,
+    pub initrd_calls: usize,
+    pub initrd_located: bool,
     pub stub_entry: u64,
     pub stub_steps: usize,
     pub stub_handle: u64,
@@ -462,6 +464,9 @@ impl BootMedia {
                 report.stub_entry = pc;
                 report.stub_handle = m.frame.gpr[RCX];
             }
+            if in_module && report.initrd_loader == Some(pc) && report.initrd_located {
+                report.initrd_calls += 1;
+            }
             let in_stub = kernel_code.contains(&pc);
             if stub_only && in_stub && report.stub_steps == 7 {
                 if !stub::first_call(&m, report.stub_entry, report.stub_handle) {
@@ -551,6 +556,9 @@ impl BootMedia {
                     }
                 }
                 report.protocols = fw.installed();
+                if pc == firmware::LOCATE_DEVICE_PATH && m.frame.gpr[RAX] == 0 {
+                    report.initrd_located = true;
+                }
                 if let Some(d) = &fw.optical {
                     report.disc_reads = d.reads;
                     report.cfg_sectors = d.cfg_sectors;
@@ -566,7 +574,11 @@ impl BootMedia {
                         && d.kernel_read()
                         && (!initrd
                             || loader && report.initrd_loader.is_some()
-                            || !loader && !stub_only && report.stub_steps > 0 && d.initrd_read())
+                            || !loader
+                                && !stub_only
+                                && report.stub_steps > 0
+                                && report.initrd_calls > 0
+                                && d.initrd_read())
                     {
                         if initrd && report.verified_kernel.is_none() {
                             report.verified_kernel = grub::kernel_in_ram(&m);

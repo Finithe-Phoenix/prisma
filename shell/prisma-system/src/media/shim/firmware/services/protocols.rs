@@ -130,6 +130,42 @@ impl Services<'_> {
         Ok(None)
     }
 
+    // The only dynamic device path admitted by this board is Linux's initrd.
+    pub(super) fn locate_device_path(&self, m: &mut Machine) -> Result<u64> {
+        let guid = m.frame.gpr[RCX];
+        let slot = m.frame.gpr[RDX];
+        let out = m.frame.gpr[R8];
+        if guid == 0 || slot == 0 || out == 0 || slot.abs_diff(out) < 8 {
+            return Ok(INVALID);
+        }
+        let path = u64::from_le_bytes(m.load(slot, 0)?);
+        if path == 0 {
+            return Ok(INVALID);
+        }
+        let key = m.load::<16>(guid, 0)?;
+        if key != LOAD_FILE2
+            || m.load::<4>(path, 0)? != INITRD[..4]
+            || m.load::<24>(path, 0)? != INITRD
+        {
+            return Ok(MISSING);
+        }
+        for &(handle, g, ptr) in &self.protocols.entries {
+            if g == DEVICE_PATH
+                && m.load::<24>(ptr, 0)? == INITRD
+                && self.interface(handle, key).is_some()
+            {
+                // Advance past the vendor node only. LoadFile2 receives the end node.
+                let rest = path.checked_add(20).ok_or(Error::Address)?;
+                m.check_write(slot, 8)?;
+                m.check_write(out, 8)?;
+                m.store(out, &handle.to_le_bytes(), 0)?;
+                m.store(slot, &rest.to_le_bytes(), 0)?;
+                return Ok(0);
+            }
+        }
+        Ok(MISSING)
+    }
+
     pub(super) fn change_protocols(&mut self, m: &mut Machine) -> Result<u64> {
         let install = m.rip == ADD_PROTOCOLS;
         let first = m.frame.gpr[RCX];
@@ -338,6 +374,26 @@ fn efi_initrd_path_registration_is_atomic_and_unique() {
     assert_eq!(fw.change_protocols(&mut m), Ok(ALREADY_STARTED));
     assert_eq!(m.ram.word(slot + 8), Ok(0));
     assert_eq!(fw.installed(), 2);
+    let saved = m.frame.gpr;
+    m.frame.gpr[RCX] = 0x18200;
+    m.frame.gpr[RDX] = slot + 16;
+    m.frame.gpr[R8] = 0x1fffff;
+    m.ram.write(slot + 16, &0x1c000u64.to_le_bytes()).unwrap();
+    m.ram.write(0x1c000, &INITRD).unwrap();
+    assert!(matches!(
+        fw.locate_device_path(&mut m),
+        Err(Error::PageFault(_))
+    ));
+    assert_eq!(m.ram.word(slot + 16), Ok(0x1c000));
+    m.frame.gpr[R8] = slot + 24;
+    m.ram.write(0x1c004, &[0]).unwrap();
+    assert_eq!(fw.locate_device_path(&mut m), Ok(MISSING));
+    assert_eq!(m.ram.word(slot + 24), Ok(0));
+    m.ram.write(0x1c000, &INITRD).unwrap();
+    assert_eq!(fw.locate_device_path(&mut m), Ok(0));
+    assert_eq!(m.ram.word(slot + 16), Ok(0x1c014));
+    assert_eq!(m.ram.word(slot + 24), Ok(h));
+    m.frame.gpr = saved;
     m.rip = REMOVE_PROTOCOLS;
     m.frame.gpr[RCX] = h;
     assert_eq!(fw.change_protocols(&mut m), Ok(0));

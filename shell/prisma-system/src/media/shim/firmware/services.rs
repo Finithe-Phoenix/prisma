@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 pub(crate) const GET_VARIABLE: u64 = HANDLE_PROTOCOL + 16;
 pub(crate) const ALLOCATE_POOL: u64 = HANDLE_PROTOCOL + 32;
 pub(crate) const FREE_POOL: u64 = HANDLE_PROTOCOL + 48;
+pub(crate) const LOCATE_DEVICE_PATH: u64 = 0x16490;
 pub(crate) const LOCATE_HANDLE: u64 = HANDLE_PROTOCOL + 64;
 const SMALL: u64 = (1 << 63) | 5;
 const EXHAUSTED: u64 = (1 << 63) | 9;
@@ -393,6 +394,7 @@ impl<'a> Services<'a> {
                         | ALLOCATE_POOL
                         | FREE_POOL
                         | LOCATE_HANDLE
+                        | LOCATE_DEVICE_PATH
                 )
             || m.fetch::<1>(m.rip)? != [0xc3]
         {
@@ -416,6 +418,7 @@ impl<'a> Services<'a> {
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,
+            LOCATE_DEVICE_PATH => self.locate_device_path(m)?,
             STALL => match m.frame.gpr[RCX]
                 .checked_mul(HZ / 1_000_000)
                 .and_then(|delay| m.cycles.checked_add(delay))

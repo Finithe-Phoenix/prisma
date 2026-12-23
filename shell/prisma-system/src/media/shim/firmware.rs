@@ -73,6 +73,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     boot[64..72].copy_from_slice(&ALLOCATE_POOL.to_le_bytes());
     boot[72..80].copy_from_slice(&FREE_POOL.to_le_bytes());
     boot[176..184].copy_from_slice(&LOCATE_HANDLE.to_le_bytes());
+    boot[184..192].copy_from_slice(&LOCATE_DEVICE_PATH.to_le_bytes());
     seal(&mut boot, b"BOOTSERV");
     let mut rt = [0u8; 136];
     rt[72..80].copy_from_slice(&GET_VARIABLE.to_le_bytes());
@@ -127,6 +128,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         ALLOCATE_POOL,
         FREE_POOL,
         LOCATE_HANDLE,
+        LOCATE_DEVICE_PATH,
         SET_VARIABLE,
         QUERY_INFO,
     ] {
