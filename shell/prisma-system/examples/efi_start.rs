@@ -1,4 +1,4 @@
-//! Run the bounded EFI library initialization from the original Parrot ISO.
+//! Exercise the pinned Parrot EFI chain on the Prisma guest CPU.
 use prisma_system::media::BootMedia;
 use std::{fs::File, io};
 
@@ -19,6 +19,18 @@ fn main() -> io::Result<()> {
         );
         return Ok(());
     };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if mode == "--grub" {
+        let dir = std::env::var_os("PRISMA_LAB_EFI_STATE").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "expected PRISMA_LAB_EFI_STATE")
+        })?;
+        let report = media.start_grub_with_store(std::path::Path::new(&dir))?;
+        println!(
+            "GRUB entry={:#x} main={:#x} {report:?}",
+            report.grub_entry, report.rip
+        );
+        return Ok(());
+    }
     if mode != "--trace" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

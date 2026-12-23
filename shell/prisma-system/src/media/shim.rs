@@ -16,6 +16,7 @@ const BASE: u64 = 0x20_0000;
 const MAIN: u64 = BASE + 0x274a3;
 const SP: u64 = 0x7f_ffd8;
 mod firmware;
+mod grub;
 use firmware::{HANDLE, TABLE};
 
 fn load(media: &BootMedia) -> Result<Machine, Error> {
@@ -215,6 +216,8 @@ pub struct Startup {
     pub pages: usize,
     pub tables: usize,
     pub protocols: usize,
+    pub grub_entry: u64,
+    pub grub_steps: usize,
 }
 const INITIALIZED: u64 = BASE + 0x27560;
 const RETURN: u64 = 0x1f000;
@@ -235,7 +238,23 @@ impl BootMedia {
         self.run_to(RETURN, firmware::Services::with_store(dir)?)
     }
 
-    fn run_to<'a>(&'a self, stop: u64, mut fw: firmware::Services<'a>) -> std::io::Result<Startup> {
+    /// Stop after the original GRUB has saved both EFI arguments and called its main routine.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn start_grub_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_until(None, firmware::Services::with_store(dir)?)
+    }
+
+    fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
+        self.run_until(Some(stop), fw)
+    }
+
+    fn run_until<'a>(
+        &'a self,
+        target: Option<u64>,
+        mut fw: firmware::Services<'a>,
+    ) -> std::io::Result<Startup> {
+        let mut code = 0..0;
+        let mut stop = target.unwrap_or(RETURN);
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
         let mut report = Startup::default();
@@ -247,13 +266,22 @@ impl BootMedia {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
-            if report.steps >= 320_000_000 {
+            if report.steps >= 900_000_000 {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
                     fw.screen.text()
                 )));
             }
-            if !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
+            if code.is_empty() && pc >= 8 << 20 && report.grub_bytes == self.grubx64().len() {
+                code = grub::admit(&m, self)
+                    .map_err(|e| std::io::Error::other(format!("GRUB entry {e:?} {report:?}")))?;
+                report.grub_entry = pc;
+                if target.is_none() {
+                    stop = pc - 0x1000 + 0x8e92;
+                }
+            }
+            let in_grub = code.contains(&pc);
+            if !in_grub && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 fw.dispatch(&mut m).map_err(|e| {
                     std::io::Error::other(format!(
                         "EFI dispatch {e:?} {report:?} screen={:?} return={:#x}",
@@ -294,6 +322,17 @@ impl BootMedia {
                 }
             }
             report.steps += 1;
+            report.grub_steps += usize::from(in_grub);
+        }
+        if target.is_none() {
+            let base = report.grub_entry.saturating_sub(0x1000);
+            if report.grub_steps == 0
+                || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
+                || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
+                || m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
+            {
+                return Err(std::io::Error::other(format!("GRUB handoff {report:?}")));
+            }
         }
         // The pinned start_image stores length at RSP and buffer at RSP+40.
         #[cfg(test)]
