@@ -13,7 +13,14 @@ fn main() -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     if matches!(
         mode.as_deref().and_then(|s| s.to_str()),
-        Some("--grub-iso" | "--grub-kernel" | "--grub-initrd" | "--grub-loader" | "--grub-stub")
+        Some(
+            "--grub-exit"
+                | "--grub-iso"
+                | "--grub-kernel"
+                | "--grub-initrd"
+                | "--grub-loader"
+                | "--grub-stub"
+        )
     ) {
         let media = BootMedia::open_iso(std::path::Path::new(&path))?;
         let dir = std::env::var_os("PRISMA_LAB_EFI_STATE").ok_or_else(|| {
@@ -23,6 +30,8 @@ fn main() -> io::Result<()> {
             media.grub_stub_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-loader")) {
             media.grub_loader_with_store(std::path::Path::new(&dir))?
+        } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-exit")) {
+            media.grub_exit_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-initrd")) {
             media.grub_initrd_with_store(std::path::Path::new(&dir))?
         } else if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-kernel")) {

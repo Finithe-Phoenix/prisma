@@ -251,6 +251,7 @@ pub struct Startup {
     pub stub_entry: u64,
     pub stub_steps: usize,
     pub stub_handle: u64,
+    pub exit_map_key: Option<u64>,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -260,6 +261,7 @@ enum Checkpoint {
     Menu,
     KernelRead,
     InitrdRead,
+    ExitBootServices,
     Loader,
     Stub,
 }
@@ -360,6 +362,18 @@ impl BootMedia {
         self.run_until(Checkpoint::InitrdRead, firmware::Services::with_store(dir)?)
     }
 
+    /// Follow Linux through its successful return from ExitBootServices.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_exit_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(
+            Checkpoint::ExitBootServices,
+            firmware::Services::with_store(dir)?,
+        )
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -378,6 +392,7 @@ impl BootMedia {
             | Checkpoint::Menu
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
+            | Checkpoint::ExitBootServices
             | Checkpoint::Loader
             | Checkpoint::Stub => RETURN,
         };
@@ -388,8 +403,9 @@ impl BootMedia {
         let mut load_return = 0;
         let mut size_ptr = 0;
         let mut buffer = 0;
-        let live = matches!(target, Checkpoint::InitrdRead);
-        let initrd = stub_only || matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
+        let exit = matches!(target, Checkpoint::ExitBootServices);
+        let live = exit || matches!(target, Checkpoint::InitrdRead);
+        let initrd = stub_only || live || loader;
         let boot = initrd || matches!(target, Checkpoint::KernelRead);
         let limit = if live {
             6_000_000_000u64
@@ -517,10 +533,12 @@ impl BootMedia {
                         )));
                     }
                     report.verified_initrd = Some(buffer);
-                    report.console_output = fw.screen.text();
-                    stop = pc;
-                    delivered = true;
-                    break;
+                    if !exit {
+                        report.console_output = fw.screen.text();
+                        stop = pc;
+                        delivered = true;
+                        break;
+                    }
                 }
             }
             if in_module && pc == stub_return && report.stub_steps > 0 {
@@ -605,6 +623,23 @@ impl BootMedia {
                     firmware::ALLOCATE_PAGES | firmware::FREE_PAGES | firmware::INSTALL_TABLE
                 ) {
                     (report.pages, report.tables) = fw.usage();
+                }
+                if pc == firmware::EXIT_BOOT_SERVICES && m.frame.gpr[RAX] == 0 {
+                    let ret = m.ram.word(m.frame.gpr[RSP]).unwrap_or(0);
+                    if !exit
+                        || report.verified_initrd.is_none()
+                        || !kernel_code.contains(&ret)
+                        || m.frame.gpr[RCX] != report.stub_handle
+                    {
+                        return Err(std::io::Error::other(format!(
+                            "unexpected EFI exit {ret:#x} {report:?}"
+                        )));
+                    }
+                    report.exit_map_key = Some(m.frame.gpr[RDX]);
+                    report.console_output = fw.screen.text();
+                    // Execute the firmware RET through the guest CPU before declaring success.
+                    stop = ret;
+                    delivered = true;
                 }
                 if initrd && submitted && pc == firmware::ADD_PROTOCOLS {
                     report.verified_kernel = grub::kernel_in_ram(&m);
@@ -729,6 +764,7 @@ impl BootMedia {
         if boot
             && (!loaded_modules
                 || !delivered
+                || exit && report.exit_map_key.is_none()
                 || report.cfg_sectors != 3
                 || initrd && report.verified_kernel.is_none())
         {
@@ -741,6 +777,7 @@ impl BootMedia {
             | Checkpoint::Menu
             | Checkpoint::KernelRead
             | Checkpoint::InitrdRead
+            | Checkpoint::ExitBootServices
             | Checkpoint::Loader
             | Checkpoint::Stub => Checkpoint::GrubRva(0x9007),
             other => other,
@@ -760,6 +797,7 @@ impl BootMedia {
                     | Checkpoint::Menu
                     | Checkpoint::KernelRead
                     | Checkpoint::InitrdRead
+                    | Checkpoint::ExitBootServices
                     | Checkpoint::Loader
                     | Checkpoint::Stub
             ) {

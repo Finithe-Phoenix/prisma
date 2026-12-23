@@ -550,3 +550,66 @@ fn efi_stall_advances_the_guest_clock_seen_by_rdtsc() {
     crate::cpu::system(&mut m, &[15, 0x31]).unwrap();
     assert_eq!(m.frame.gpr[RAX], 100_000);
 }
+
+#[test]
+fn efi_exit_requires_current_map_then_retires_boot_services() {
+    use super::super::{crc32, BOOT, RUNTIME, TABLE};
+    let mut m = Machine::try_new(10 << 20).unwrap();
+    m.identity64().unwrap();
+    super::super::install(&mut m, 0x200000, 0xde000).unwrap();
+    let mut fw = Services::new();
+    let exit = m.ram.word(BOOT + 232).unwrap();
+    let before = m.ram.read::<120>(TABLE).unwrap();
+    let map = |fw: &mut Services, m: &mut Machine| {
+        m.ram.write(SIZE, &4096u64.to_le_bytes()).unwrap();
+        m.rip = GET_MAP;
+        m.frame.gpr[RCX] = SIZE;
+        m.frame.gpr[RDX] = 0x40000;
+        m.frame.gpr[R8] = ATTR;
+        m.frame.gpr[R9] = GUID;
+        m.frame.gpr[RSP] = SP;
+        m.ram.write(SP + 40, &DEST.to_le_bytes()).unwrap();
+        assert_eq!(call(fw, m), 0);
+        m.ram.word(ATTR).unwrap()
+    };
+    m.rip = exit;
+    m.frame.gpr[RCX] = HANDLE;
+    m.frame.gpr[RDX] = 0;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    let stale = map(&mut fw, &mut m);
+    m.rip = ALLOCATE_PAGES;
+    m.frame.gpr[RCX] = 0;
+    m.frame.gpr[RDX] = 2;
+    m.frame.gpr[R8] = 1;
+    m.frame.gpr[R9] = NAME;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    m.rip = exit;
+    m.frame.gpr[RCX] = HANDLE;
+    m.frame.gpr[RDX] = stale;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    let latest = map(&mut fw, &mut m);
+    m.rip = exit;
+    m.frame.gpr[RCX] = DEVICE;
+    m.frame.gpr[RDX] = latest;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    assert_eq!(m.ram.read::<120>(TABLE).unwrap(), before);
+    assert!(fw.expired(u64::MAX));
+    m.frame.gpr[RCX] = HANDLE;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert!(!fw.expired(u64::MAX));
+    let mut table = m.ram.read::<120>(TABLE).unwrap();
+    assert_eq!(&table[40..88], &[0; 48]);
+    assert_eq!(m.ram.word(TABLE + 88), Ok(RUNTIME));
+    assert_eq!(m.ram.word(TABLE + 96), Ok(0));
+    assert_eq!(&table[104..], &before[104..]);
+    let sum = u32::from_le_bytes(table[16..20].try_into().unwrap());
+    table[16..20].fill(0);
+    assert_eq!(crc32(&table), sum);
+    for pc in [exit, GET_MAP, ALLOCATE_PAGES, WATCHDOG, input::READ_KEY] {
+        m.rip = pc;
+        assert!(matches!(fw.dispatch(&mut m), Err(Error::Unsupported)));
+    }
+    m.rip = GET_VARIABLE;
+    m.frame.gpr[RCX] = 0;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+}

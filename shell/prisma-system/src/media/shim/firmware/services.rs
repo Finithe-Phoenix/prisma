@@ -27,6 +27,7 @@ mod fs;
 mod optical;
 mod pages;
 pub(crate) const GET_MAP: u64 = 0x16330;
+pub(crate) const EXIT_BOOT_SERVICES: u64 = 0x164b0;
 mod protocols;
 pub(crate) const WATCHDOG: u64 = 0x16450;
 pub(crate) const STALL: u64 = 0x16460;
@@ -67,6 +68,7 @@ pub(crate) struct Services<'a> {
     memory: pages::Memory,
     protocols: protocols::Protocols,
     deadline: Option<u64>,
+    exited: bool,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
@@ -372,7 +374,24 @@ impl<'a> Services<'a> {
         0
     }
 
+    fn exit_boot_services(&mut self, m: &mut Machine) -> Result<u64> {
+        if m.frame.gpr[RCX] != HANDLE || !self.memory.accepts(m.frame.gpr[RDX]) {
+            return Ok(INVALID);
+        }
+        let system = m.ram.region_mut(super::TABLE, 120)?;
+        // Clear the three console handle/interface pairs and BootServices.
+        system[40..88].fill(0);
+        system[96..104].fill(0);
+        super::seal(system, b"IBI SYST");
+        self.deadline = None;
+        self.exited = true;
+        Ok(0)
+    }
+
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
+        if self.exited && !matches!(m.rip, GET_VARIABLE | SET_VARIABLE | QUERY_INFO) {
+            return Err(Error::Unsupported);
+        }
         if m.control.cpl != 0
             || !console::owns(m.rip)
                 && !fs::owns(m.rip)
@@ -395,6 +414,7 @@ impl<'a> Services<'a> {
                         | REMOVE_PROTOCOLS
                         | ALLOCATE_PAGES
                         | GET_MAP
+                        | EXIT_BOOT_SERVICES
                         | FREE_PAGES
                         | INSTALL_TABLE
                         | ALLOCATE_POOL
@@ -418,6 +438,7 @@ impl<'a> Services<'a> {
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
             ALLOCATE_PAGES => self.memory.allocate(m)?,
+            EXIT_BOOT_SERVICES => self.exit_boot_services(m)?,
             GET_MAP => self.memory.get_map(m)?,
             FREE_PAGES => self.memory.free(m)?,
             INSTALL_TABLE => self.memory.configure(m)?,

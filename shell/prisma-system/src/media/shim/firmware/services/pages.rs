@@ -14,10 +14,15 @@ const MAX_TABLES: usize = 64;
 pub(super) struct Memory {
     pages: Vec<Option<u32>>,
     key: u64,
+    published: Option<u64>,
     tables: Vec<([u8; 16], u64)>,
 }
 
 impl Memory {
+    pub(super) fn accepts(&self, key: u64) -> bool {
+        self.published == Some(key) && self.key == key
+    }
+
     pub(super) fn usage(&self) -> (usize, usize) {
         (self.pages.iter().flatten().count(), self.tables.len())
     }

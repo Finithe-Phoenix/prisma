@@ -57,7 +57,7 @@ impl Memory {
         map
     }
 
-    pub(in super::super) fn get_map(&self, m: &mut Machine) -> Result<u64> {
+    pub(in super::super) fn get_map(&mut self, m: &mut Machine) -> Result<u64> {
         let size = m.frame.gpr[RCX];
         let dest = m.frame.gpr[RDX];
         let key = m.frame.gpr[R8];
@@ -92,6 +92,7 @@ impl Memory {
             m.store(dest + i as u64 * PAGE, chunk, 0)?;
         }
         m.store(key, &self.key.to_le_bytes(), 0)?;
+        self.published = Some(self.key);
         Ok(0)
     }
 }
