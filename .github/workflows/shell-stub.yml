@@ -15,7 +15,7 @@ concurrency:
 jobs:
   shell-check:
     name: shell-check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Pinned: a floating `stable` turned unchanged code red when newer clippy
     # lints shipped, and Rust 1.98 breaks the ARM64EC provider link (LNK1413).
     env:

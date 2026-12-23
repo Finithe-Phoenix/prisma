@@ -12,8 +12,9 @@
 | `ffi-bridge.yml` | any PR / push to `main` | C++/Rust cross-language gate (Linux x86_64, Linux ARM64, Windows/MSVC smoke + Rust workspace). |
 | `benchmarks.yml` | any PR / push | Dhrystone smoke-run via `tools/benchmarks`. |
 
-Linux Rust jobs pin Rust 1.97.1. Raise the pin on purpose, together with any
-lint fixes the new clippy asks for, instead of tracking `stable`.
+Linux jobs pin Ubuntu 24.04 and Rust 1.97.1. Raise either pin on purpose instead
+of tracking `ubuntu-latest` or `stable`. Ubuntu 26.04 ships `clang-17` without
+`clang-scan-deps`, which CMake needs here, and newer clippy releases add lints.
 
 ## Future workflows (not yet created)
 
