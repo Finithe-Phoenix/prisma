@@ -20,10 +20,15 @@ fn main() -> io::Result<()> {
         return Ok(());
     };
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if mode == "--grub" {
+    if mode == "--grub" || mode == "--grub-heap" {
         let dir = std::env::var_os("PRISMA_LAB_EFI_STATE").ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "expected PRISMA_LAB_EFI_STATE")
         })?;
+        if mode == "--grub-heap" {
+            let report = media.grub_heap_with_store(std::path::Path::new(&dir))?;
+            println!("GRUB heap={:#x} {report:?}", report.rip);
+            return Ok(());
+        }
         let report = media.start_grub_with_store(std::path::Path::new(&dir))?;
         println!(
             "GRUB entry={:#x} main={:#x} {report:?}",

@@ -484,3 +484,25 @@ fn efi_memory_map_tracks_runtime_pages_and_rejects_invalid_outputs() {
     assert_eq!(m.ram.word(SIZE), Ok(len));
     assert_eq!(m.ram.word(last + 24), Ok(512));
 }
+
+#[test]
+fn efi_watchdog_can_be_rearmed_and_disabled_by_the_guest() {
+    let (mut m, mut fw) = fixture();
+    assert!(!fw.expired(300 * HZ - 1));
+    assert!(fw.expired(300 * HZ));
+    m.rip = m.ram.word(super::super::BOOT + 256).unwrap();
+    m.cycles = 42;
+    m.frame.gpr[RCX] = 2;
+    m.frame.gpr[RDX] = 0x10000;
+    m.frame.gpr[R8] = 0;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert!(!fw.expired(41 + 2 * HZ));
+    assert!(fw.expired(42 + 2 * HZ));
+    m.frame.gpr[RCX] = u64::MAX;
+    assert_eq!(call(&mut fw, &mut m), INVALID);
+    assert!(fw.expired(42 + 2 * HZ));
+    m.frame.gpr[RCX] = 0;
+    m.frame.gpr[RDX] = 0;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert!(!fw.expired(u64::MAX));
+}

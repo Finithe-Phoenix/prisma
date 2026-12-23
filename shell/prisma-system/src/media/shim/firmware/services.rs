@@ -26,6 +26,8 @@ mod fs;
 mod pages;
 pub(crate) const GET_MAP: u64 = 0x16330;
 mod protocols;
+pub(crate) const WATCHDOG: u64 = 0x16450;
+const HZ: u64 = 100_000_000;
 pub(crate) const OPEN_PROTOCOL: u64 = 0x16430;
 pub(crate) const CLOSE_PROTOCOL: u64 = 0x16440;
 pub(crate) const LOCATE_PROTOCOL: u64 = 0x16400;
@@ -58,6 +60,7 @@ pub(crate) struct Services<'a> {
     pub(crate) screen: console::Console,
     memory: pages::Memory,
     protocols: protocols::Protocols,
+    deadline: Option<u64>,
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
@@ -110,7 +113,10 @@ impl<'a> Services<'a> {
         Ok(())
     }
     pub(crate) fn new() -> Self {
-        let mut s = Self::default();
+        let mut s = Self {
+            deadline: Some(300 * HZ),
+            ..Self::default()
+        };
         // This diagnostic profile owns a volatile language setting. No host NVRAM.
         s.variables.push(Variable {
             vendor: GLOBAL,
@@ -310,6 +316,33 @@ impl<'a> Services<'a> {
         Ok(0)
     }
 
+    pub(crate) fn expired(&self, cycles: u64) -> bool {
+        self.deadline.is_some_and(|end| cycles >= end)
+    }
+
+    fn watchdog(&mut self, m: &Machine) -> u64 {
+        let seconds = m.frame.gpr[RCX];
+        if seconds == 0 {
+            self.deadline = None;
+            return 0;
+        }
+        if m.frame.gpr[RDX] <= 0xffff {
+            return INVALID;
+        }
+        // No persistent firmware event log is exposed to this guest.
+        if m.frame.gpr[R8] != 0 {
+            return UNSUPPORTED;
+        }
+        let Some(end) = seconds
+            .checked_mul(HZ)
+            .and_then(|ticks| m.cycles.checked_add(ticks))
+        else {
+            return INVALID;
+        };
+        self.deadline = Some(end);
+        0
+    }
+
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
         if m.control.cpl != 0
             || !console::owns(m.rip)
@@ -320,6 +353,7 @@ impl<'a> Services<'a> {
                         | GET_VARIABLE
                         | QUERY_INFO
                         | SET_VARIABLE
+                        | WATCHDOG
                         | OPEN_PROTOCOL
                         | CLOSE_PROTOCOL
                         | LOCATE_PROTOCOL
@@ -350,6 +384,7 @@ impl<'a> Services<'a> {
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,
+            WATCHDOG => self.watchdog(m),
             OPEN_PROTOCOL | CLOSE_PROTOCOL => self.access(m)?,
             HANDLE_PROTOCOL | LOCATE_PROTOCOL => self.lookup(m)?,
             ADD_PROTOCOLS | REMOVE_PROTOCOLS => self.change_protocols(m)?,

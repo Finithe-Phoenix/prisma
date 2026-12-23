@@ -41,7 +41,8 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     {
         return Err(Error::Image);
     }
-    let mut m = Machine::try_new(32 << 20)?;
+    // GRUB requests 32 MiB for its first heap in addition to the firmware and images.
+    let mut m = Machine::try_new(64 << 20)?;
     m.identity64()?;
     // EFI x64 callers preserve XMM6..15. Enable FXSAVE and SSE exceptions
     // before entering the image, without changing Linux's direct entry state.
@@ -219,6 +220,8 @@ pub struct Startup {
     pub grub_entry: u64,
     pub grub_steps: usize,
     pub maps: usize,
+    pub map_accepted: bool,
+    pub grub_heap_pages: u64,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -254,6 +257,15 @@ impl BootMedia {
         )
     }
 
+    /// Check the first memory map and GRUB's return from heap initialization.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_heap_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_until(
+            Checkpoint::GrubRva(0x640e),
+            firmware::Services::with_store(dir)?,
+        )
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -279,6 +291,12 @@ impl BootMedia {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
+            if fw.expired(m.cycles) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("EFI watchdog {report:?}"),
+                ));
+            }
             if report.steps >= 900_000_000 {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
@@ -294,6 +312,9 @@ impl BootMedia {
                 }
             }
             let in_grub = code.contains(&pc);
+            if in_grub && pc == code.start + (0x6d54 - 0x1000) {
+                report.map_accepted = report.maps > 0 && m.frame.gpr[RAX] as u32 == 1;
+            }
             if !in_grub && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 fw.dispatch(&mut m).map_err(|e| {
                     std::io::Error::other(format!(
@@ -320,6 +341,15 @@ impl BootMedia {
                         report.allocations += usize::from(m.frame.gpr[RAX] == 0)
                     }
                     firmware::FREE_POOL => report.releases += usize::from(m.frame.gpr[RAX] == 0),
+                    // The pinned GRUB heap uses AllocateAddress and EfiLoaderCode.
+                    firmware::ALLOCATE_PAGES
+                        if report.map_accepted
+                            && m.frame.gpr[RAX] == 0
+                            && m.frame.gpr[RCX] as u32 == 2
+                            && m.frame.gpr[RDX] as u32 == 1 =>
+                    {
+                        report.grub_heap_pages += m.frame.gpr[prisma_runtime::executor::gpr::R8];
+                    }
                     firmware::GET_MAP => report.maps += usize::from(m.frame.gpr[RAX] == 0),
                     firmware::LOCATE_HANDLE => report.lookups += 1,
                     _ => {}
@@ -344,9 +374,10 @@ impl BootMedia {
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
                 || rva == 0x8e92 && m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
-                || rva == 0x6d54
-                    && (report.maps == 0
-                        || m.frame.gpr[RAX] as u32 != 1
+                || rva == 0x640e
+                    && (!report.map_accepted
+                        || report.grub_heap_pages < 8192
+                        || report.pages < 8192
                         || m.ram.word(base + 0x1d1e8) != Ok(base + 0x1f000))
             {
                 return Err(std::io::Error::other(format!("GRUB handoff {report:?}")));
