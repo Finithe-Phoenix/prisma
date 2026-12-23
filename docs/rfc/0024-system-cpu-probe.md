@@ -1888,3 +1888,18 @@ DIVSD se limita al perfil escalar finito del intérprete. El cálculo
 usa enteros de 128 bits, el redondeo predeterminado y la marca de
 precisión en MXCSR. Se mantiene el rechazo de excepciones sin soporte,
 incluida la división por cero. Esta prueba no mide el JIT de DIVSD.
+
+### Catálogo de arranque de Parrot Security amd64 · paso 3.10
+
+Prisma identifica la sección final EFI del catálogo El Torito y mantiene
+la partición FAT12 en un único búfer inmutable. Usa bloques de 2048 bytes
+para los LBA del CD y sectores de 512 para la longitud. Solo acepta la
+disposición y las huellas de esta edición. La huella de la partición se
+comprueba antes de usar los dos directorios y los rangos contiguos de
+los ejecutables. No montar la ISO en el anfitrión ni crear memoria
+ejecutable para el firmware. Consultar la [prueba de lectura](../HANDOFF/CPU-SM-X910.md).
+
+Este control local cubre el catálogo, la partición y ambos ejecutables.
+La verificación de la firma del medio completo es independiente. Al
+añadir servicios UEFI seguir la [especificación de acceso al medio](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html).
+Mantener el arranque directo de 3.9 como prueba separada.

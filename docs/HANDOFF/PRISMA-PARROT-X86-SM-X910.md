@@ -14,8 +14,9 @@ Se recuperó y verificó en WSL el archivo creado por el invitado.
 En 3.9 la shell del initramfs original de Parrot respondió por COM1
 en la SM-X910 y confirmó x86_64, 7.2.11+parrot7.1-amd64 e init como
 PID 1. La prueba en Rust tardó 872,30 s fuera del APK. Se detuvo
-antes de montar el medio Live. Continuar en 3.10 con UEFI y el cargador
-de la ISO de Parrot en solo lectura.
+antes de montar el medio Live. En 3.10 Prisma ya lee el catálogo El Torito y
+verifica BOOTX64.EFI y GRUBX64.EFI desde la ISO en WSL. Sigue la
+ejecución del cargador con firmware UEFI en el invitado.
 Conservar la [interfaz de bloques](../rfc/0024-system-cpu-probe.md),
 el perfil de diagnóstico con el bus vacío y la traza verificada.
 

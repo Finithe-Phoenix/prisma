@@ -4,6 +4,47 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 en curso · lectura de la ISO en Rust
+
+El [lector](../../shell/prisma-system/src/media.rs) de `f48f6c95`
+abre el medio original en solo lectura y conserva 4 325 376 bytes.
+Solo admite esta edición amd64. En Ubuntu 22.04 con la ISO original
+en la ruta indicada por PRISMA_LAB_ISO se puede repetir la comprobación.
+
+```bash
+cargo +stable run --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_media -- "$PRISMA_LAB_ISO"
+cargo +stable test --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib efi_
+```
+
+La ISO mide 7 772 276 736 bytes. El descriptor del bloque 17 apunta al
+catálogo El Torito del bloque 478. Su sección EFI indica el bloque 479
+y 8448 sectores de 512 bytes. Corresponde a boot/grub/efi.img. La otra
+imagen efi.img mide 688 128 bytes y queda fuera de esta ruta.
+Se compararon los archivos del volumen FAT12 con los de EFI/boot
+extraídos por separado de la ISO. Coinciden byte por byte según SHA-256.
+
+| Archivo | Bytes | SHA-256 | Entrada RVA |
+| --- | --- | --- | --- |
+| BOOTX64.EFI | 1 036 152 | `e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b` | 0x25000 |
+| GRUBX64.EFI | 2 371 584 | `0c98c584e29a38d3c8a8d0e7b7fdf4e116a00f5786e53e2249ade017a8a6f72b` | 0x1000 |
+
+El grub.cfg de la imagen EFI busca /.disk/info y encadena el de
+/boot/grub/grub.cfg. El menú Live de la ISO referencia el kernel
+y el initramfs de 3.9. Quedan por ejecutar el cargador y el firmware
+de la misma máquina invitada y comprobar el acceso al medio desde Linux.
+
+En WSL, sys003ctCLI1 terminó en 0 y sys003ctNegative en 1 al pasar
+vmlinuz como medio. Los ensayos alteraron el puntero, el catálogo y
+una copia de la partición en RAM. El primer Clippy falló por chunks_exact
+y al cambiar a as_chunks se corrigió el tipo de retorno. Unit3 y Lint3
+pasaron. Los registros sys003ct* están en ~/prisma-logs/F3-WN-019-20261221.
+Formato, Clippy local y cruzado para Android, 857 pruebas de Rust,
+850 con ASan y detección de fugas y 1181 de C++ con 7674 aserciones
+y filtro `~signal_handler*` terminaron en 0. Esta fase de lectura se
+validó en WSL. No cambió el APK.
+
 ## Parrot Security 7.5 amd64 · paso 3.9 verificado
 
 La consola del initramfs original respondió en la SM-X910 en 872,30 s.
