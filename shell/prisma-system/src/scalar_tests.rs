@@ -94,6 +94,69 @@ fn rep_fault_resumes_first_uncommitted_element() {
 }
 
 #[test]
+fn efi_repe_cmpsb_compares_source_minus_destination_and_stops_at_mismatch() {
+    let mut m = raw(&[0xf3, 0xa6, 0x0f, 0x95, 0xc0]);
+    m.frame.gpr[1] = 3;
+    m.frame.gpr[6] = 0xc000;
+    m.frame.gpr[7] = 0xd000;
+    m.frame.rflags = 0x202;
+    m.ram.write(0xc000, &[7, 0x7f, 1]).unwrap();
+    m.ram.write(0xd000, &[7, 0xff, 1]).unwrap();
+    let mut t = Translator::for_dispatch();
+    m.step(&mut t).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.gpr[6], m.frame.gpr[7]),
+        (ENTRY + 2, 1, 0xc002, 0xd002)
+    );
+    assert_eq!((m.frame.rflags, m.frame.cf), (0xa83, 1));
+    m.step(&mut t).unwrap();
+    assert_eq!(m.frame.gpr[0] & 255, 1);
+    m.rip = ENTRY;
+    m.frame.rflags |= 1024;
+    crate::scalar::repeat(&mut m).unwrap();
+    assert_eq!(
+        (m.frame.gpr[1], m.frame.gpr[6], m.frame.gpr[7]),
+        (0, 0xc001, 0xd001)
+    );
+    assert_eq!((m.frame.rflags, m.frame.cf), (0x646, 0));
+    m.rip = ENTRY;
+    m.frame.gpr[6] = 1 << 47;
+    crate::scalar::repeat(&mut m).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[6], m.frame.rflags),
+        (ENTRY + 2, 1 << 47, 0x646)
+    );
+}
+
+#[test]
+fn efi_repe_cmpsb_page_fault_preserves_prior_flags_and_resumes() {
+    let mut m = raw(&[0xf3, 0xa6]);
+    m.frame.gpr[1] = 2;
+    m.frame.gpr[6] = 0xc000;
+    m.frame.gpr[7] = 0xdfff;
+    m.frame.rflags = 0x203;
+    m.frame.cf = 1;
+    m.ram.write(0xc000, &[42, 0]).unwrap();
+    m.ram.write(0xdfff, &[42]).unwrap();
+    assert_eq!(crate::scalar::repeat(&mut m), Err(Error::PageFault(0)));
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.gpr[6], m.frame.gpr[7]),
+        (ENTRY, 1, 0xc001, 0xe000)
+    );
+    assert_eq!(
+        (m.control.cr2, m.frame.rflags, m.frame.cf),
+        (0xe000, 0x203, 1)
+    );
+    m.ram.write(0xb070, &0xa003u64.to_le_bytes()).unwrap();
+    m.ram.write(0xa000, &[1]).unwrap();
+    crate::scalar::repeat(&mut m).unwrap();
+    assert_eq!(
+        (m.rip, m.frame.gpr[1], m.frame.rflags, m.frame.cf),
+        (ENTRY + 2, 0, 0x297, 1)
+    );
+}
+
+#[test]
 fn backward_copy_respects_overlap_and_rep_zero_does_not_touch_ram() {
     let mut m = raw(&[0xf3, 0xa4]);
     m.frame.gpr[1] = 3;

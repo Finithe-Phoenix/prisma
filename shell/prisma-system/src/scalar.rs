@@ -955,6 +955,28 @@ fn string_element(m: &mut Machine, op: u8, size: Size) -> Result<()> {
     Ok(())
 }
 
+fn compare_bytes(m: &mut Machine) -> Result<()> {
+    use prisma_runtime::executor::gpr::{RCX, RDI, RSI};
+    let delta = if m.frame.rflags & 1024 != 0 { -1 } else { 1 };
+    // On a fault REPE CMPS restores the original flags but retains index progress.
+    while m.frame.gpr[RCX] != 0 {
+        let src = m.frame.gpr[RSI];
+        let dst = m.frame.gpr[RDI];
+        let lhs = read(m, src, Size::I8)?;
+        let rhs = read(m, dst, Size::I8)?;
+        m.frame.gpr[RSI] = src.wrapping_add_signed(delta);
+        m.frame.gpr[RDI] = dst.wrapping_add_signed(delta);
+        m.frame.gpr[RCX] -= 1;
+        if lhs != rhs || m.frame.gpr[RCX] == 0 {
+            let status = flags(B::Sub, lhs, rhs, Size::I8, m.frame.rflags)?;
+            m.frame.rflags = (m.frame.rflags & !FLAGS) | status;
+            m.frame.cf = status & CF;
+            break;
+        }
+    }
+    Ok(())
+}
+
 // Retire a string instruction element by element. A fault leaves RSI, RDI
 // and RCX pointing at the first uncommitted element for the retry.
 pub(super) fn repeat(m: &mut Machine) -> Result<()> {
@@ -1002,7 +1024,7 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
         return Ok(());
     }
     let (op, len, size) = match second {
-        0xa4 | 0xaa => (second, 2, Size::I8),
+        0xa4 | 0xa6 | 0xaa => (second, 2, Size::I8),
         0xa5 | 0xab => (second, 2, Size::I32),
         0x48 | 0x66 => {
             let op = m.fetch::<1>(m.rip.wrapping_add(2))?[0];
@@ -1022,9 +1044,13 @@ pub(super) fn repeat(m: &mut Machine) -> Result<()> {
     if m.frame.gpr[RCX] > 8_388_608 {
         return Err(Error::Limit);
     }
-    while m.frame.gpr[RCX] != 0 {
-        string_element(m, op, size)?;
-        m.frame.gpr[RCX] -= 1;
+    if op == 0xa6 {
+        compare_bytes(m)?;
+    } else {
+        while m.frame.gpr[RCX] != 0 {
+            string_element(m, op, size)?;
+            m.frame.gpr[RCX] -= 1;
+        }
     }
     m.rip = m.rip.wrapping_add(len);
     m.control.after_ordinary();
