@@ -2,7 +2,7 @@
 
 | Workflow | Activates when | Purpose |
 |---|---|---|
-| `core-stub.yml` | any change in `core/` | C++20 DBT engine build + test (x86_64 + ARM64). |
+| `core-stub.yml` | any PR / push to `main` touching `core/` | C++20 DBT engine build + test (x86_64 + ARM64). |
 | `core-sanitizers.yml` | any PR / push to `main` | ASan+UBSan + TSan builds. |
 | `clang-format.yml` | any PR / push to `main` | Verifies all C/C++ code matches `.clang-format`. |
 | `codeql.yml` | any PR / push to `main`, weekly | CodeQL security analysis. |
@@ -11,6 +11,9 @@
 | `shell-stub.yml` | any change in `shell/` | Scaffolding check until `shell/Cargo.toml` exists (Fase 3). |
 | `ffi-bridge.yml` | any PR / push to `main` | C++/Rust cross-language gate (Linux x86_64, Linux ARM64, Windows/MSVC smoke + Rust workspace). |
 | `benchmarks.yml` | any PR / push | Dhrystone smoke-run via `tools/benchmarks`. |
+
+Linux Rust jobs pin Rust 1.97.1. Raise the pin on purpose, together with any
+lint fixes the new clippy asks for, instead of tracking `stable`.
 
 ## Future workflows (not yet created)
 

@@ -22,6 +22,10 @@ jobs:
     name: ffi-link
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # Pinned: a floating `stable` turned unchanged code red when newer clippy
+    # lints shipped, and Rust 1.98 breaks the ARM64EC provider link (LNK1413).
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
     steps:
       - uses: actions/checkout@v7
 
@@ -47,7 +51,7 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup component add clippy
           rustup component add rustfmt
 
@@ -88,6 +92,8 @@ jobs:
     name: ffi-link-arm64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.1"
     steps:
       - uses: actions/checkout@v7
 
@@ -113,7 +119,7 @@ jobs:
 
       - name: Install Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustup component add clippy
 
       - name: Cross-language JIT tests
