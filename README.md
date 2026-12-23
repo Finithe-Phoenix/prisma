@@ -16,12 +16,12 @@
 
 ## Current engineering priority
 
-Boot ParrotOS amd64 on a Galaxy Tab S9 Ultra using Prisma Core for guest
-CPU execution. The [interactive shell test](docs/HANDOFF/CPU-SM-X910.md)
-ran an amd64 Parrot kernel with a temporary BusyBox initramfs on the tablet.
-Persistent storage and the original ISO boot path are still pending.
-The existing ARM64 desktop and a separate QEMU experiment are
-reference results. Full system boot through Prisma remains unverified.
+The [next deliverable](docs/MVP-PARROT-X86.md) is a tablet-only APK
+that opens the amd64 ISO and shows the real GRUB menu and Linux console.
+On the Galaxy Tab S9 Ultra, the Rust diagnostic already reached the
+main kernel from the Parrot ISO and detected the VirtIO PCI device.
+The 0.80 APK still uses a separate diagnostic initramfs. The Live root,
+desktop and installation remain unverified in this boot path.
 
 [System plan](docs/PLAN-PRISMA-PARROT-X86.md) · [Resume work](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Backlog](docs/BACKLOG.md#sistema-x86-64-en-android)
 

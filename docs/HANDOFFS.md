@@ -1,5 +1,13 @@
 # Continuidad de tareas parciales
 
+## Checkpoint del 23 de diciembre de 2026
+
+**Siguiente entrega [E1 del MVP](MVP-PARROT-X86.md).** Integrar en el APK la
+selección de la ISO, GRUB y COM1. En `bf27943f` el diagnóstico con
+Prisma Core en la SM-X910 ya ejecuta el kernel desde el GRUB de
+Parrot y enumera el dispositivo VirtIO. Sigue pendiente comprobar
+la raíz Live. El APK 0.80 mantiene su consola de diagnóstico anterior.
+
 ## F3-SYS-002 y F3-SYS-003 · Procesos, almacenamiento y servicios · 22 de diciembre de 2026
 
 La [prueba física](HANDOFF/CPU-SM-X910.md) confirmó `PID=1` en el

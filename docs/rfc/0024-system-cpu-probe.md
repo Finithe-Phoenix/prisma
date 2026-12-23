@@ -1998,7 +1998,7 @@ firmware, cargador y pila y agrupa las páginas dinámicas contiguas por tipo.
 La clave cambia al reservar o liberar páginas. La reserva fija del pool
 evita modificar el mapa al asignar bloques dentro de esa zona.
 El descriptor de 48 bytes incluye el tipo, la dirección física, el número
-de páginas y los atributos. El mapa virtual de ejecución sigue pendiente.
+de páginas y los atributos. La transición virtual se detalla más adelante.
 
 GRUB solicita 32 MiB de memoria para su asignador inicial. El perfil EFI
 utiliza 64 MiB de RAM total tras comprobar que con 32 MiB faltaban 2637
@@ -2239,8 +2239,8 @@ y se vuelve a calcular el CRC. La CPU invitada ejecuta el retorno.
 La solicitud de tipo 9 para el mapa final recibe páginas completas de
 EfiACPIReclaimMemory. Se impide su liberación parcial por FreePages.
 FreePool limpia la reserva completa y cambia la clave del mapa.
-El perfil sigue sin implementar los grupos de eventos de salida ni
-SetVirtualAddressMap. No se presume compatibilidad con otras imágenes.
+El perfil sigue sin implementar los grupos de eventos de salida.
+No se presume compatibilidad con otras imágenes.
 
 El modo `--grub-exit` se detiene en el retorno al cargador de Linux.
 `--grub-handoff` sigue la rama indirecta de RVA 0xd9c060 hasta la
@@ -2273,3 +2273,25 @@ En el [i8254](https://www.cs.umb.edu/cs341/Intel8254/I8254PIT.pdf),
 las lecturas del contador 2 en modo cero alternan bytes bajo y alto.
 El latch conserva una muestra para el par de lecturas. El contador
 continúa tras llegar a cero y la señal OUT permanece activa.
+
+### Servicios EFI después de la salida
+
+El perfil de consola Live de `faf30715` conserva las variables del
+invitado, el almacén privado y los intervalos de ejecución publicados.
+Descarta los protocolos de arranque y los identificadores de archivos.
+La máquina conserva el propietario del almacén hasta el final de la sesión.
+
+En [SetVirtualAddressMap](https://uefi.org/specs/UEFI/2.10/08_Services_Runtime_Services.html#efi-runtime-services-setvirtualaddressmap)
+el perfil admite una transición con descriptores de 48 bytes de versión
+1. Cada región de ejecución debe coincidir en tipo, tamaño y dirección
+física. Se rechazan duplicados, solapamientos, punteros no canónicos y
+direcciones sin alinear. El firmware prepara ambas tablas antes de
+publicar los punteros virtuales y sus CRC. Los dos servicios de transición
+conservan las direcciones físicas.
+
+Las llamadas del kernel solo se atienden en modo largo a nivel cero
+cuando la traducción de la instrucción llega a la página del firmware
+y coincide el RET. Se conserva la lectura de variables con atributo
+de ejecución, las consultas de capacidad y la política de escritura
+limitada al espacio de shim. Los demás servicios no implementados
+devuelven EFI_UNSUPPORTED. No se afirma cobertura general de UEFI.

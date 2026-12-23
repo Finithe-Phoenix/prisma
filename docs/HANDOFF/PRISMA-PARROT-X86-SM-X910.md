@@ -1,5 +1,13 @@
 # Reanudar Prisma Core y ParrotOS x86-64 en la SM-X910
 
+## Checkpoint del 23 de diciembre de 2026
+
+**Siguiente entrega [E1 del MVP](../MVP-PARROT-X86.md).** Integrar en el APK la
+selección de la ISO, GRUB y COM1. En `bf27943f` el diagnóstico con
+Prisma Core en la SM-X910 ya ejecuta el kernel desde el GRUB de
+Parrot y enumera el dispositivo VirtIO. Sigue pendiente comprobar
+la raíz Live. El APK 0.80 mantiene su consola de diagnóstico anterior.
+
 ## Almacenamiento y servicios · F3-SYS-003 en curso
 
 El kernel de Parrot montó /dev/vda por VirtIO, escribió y desmontó ext4.
@@ -55,7 +63,7 @@ por SYSRETQ. La entrada de la PLT en 0x401284 tomó el destino de
 Prisma superó PCMPEQD y RDSSPQ. Android mostró `PID=1` por COM1.
 La consola respondió a órdenes desde Android.
 El invitado usa el kernel amd64 de Parrot y BusyBox estático de Ubuntu.
-Faltan el disco persistente y el arranque mediante el cargador de la ISO.
+El disco y GRUB se ensayaron por separado fuera del APK.
 En el paso 3.5 se verificaron procesos, SIGTERM, SIGKILL, wait4,
 memoria compartida y copia en escritura con Prisma Core en la SM-X910.
 Antes del montaje revisar el inventario de módulos de la ISO en la
@@ -163,7 +171,11 @@ Comprobar si los archivos están presentes antes de recuperar un parche.
 Usar un directorio nuevo para cualquier restauración. Nunca aplicar el mismo
 parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
 
-## Procedimiento del primer ciclo y de regresión
+## Procedimiento histórico del primer ciclo y de regresión
+
+Para el próximo ciclo aplicar los controles de estado y recursos. Los
+pasos de auditoría ARM64 y cobertura general se repiten solo si el cambio
+los afecta. Continuar directamente con [E1](../MVP-PARROT-X86.md).
 
 1. Comparar el SHA de GitHub, Windows y WSL, inspeccionar `git status -sb`
    y `git diff --stat` en ambas copias y revisar los archivos sin seguimiento.
@@ -203,5 +215,4 @@ parche dos veces ni limpiar el árbol con un restablecimiento destructivo.
 | Cierre | Datos intactos, recursos liberados, comprobación tras reinicio y siguiente paso |
 
 Se verificó el primer resultado interactivo con BusyBox x86-64 y el
-kernel de Parrot ejecutados por Prisma en la tableta. El arranque
-desde la ISO oficial y la fluidez del escritorio son hitos posteriores.
+kernel de Parrot ejecutados por Prisma en la tableta. Las pruebas del escritorio y su rendimiento siguen pendientes.

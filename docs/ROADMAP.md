@@ -1,14 +1,21 @@
 # Prisma — Roadmap completo
 
+## Checkpoint del 23 de diciembre de 2026
+
+**Siguiente entrega [E1 del MVP](MVP-PARROT-X86.md).** Integrar en el APK la
+selección de la ISO, GRUB y COM1. En `bf27943f` el diagnóstico con
+Prisma Core en la SM-X910 ya ejecuta el kernel desde el GRUB de
+Parrot y enumera el dispositivo VirtIO. Sigue pendiente comprobar
+la raíz Live. El APK 0.80 mantiene su consola de diagnóstico anterior.
+
 ## Línea prioritaria de sistema completo
 
 [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
 
 La [primera consola interactiva](HANDOFF/CPU-SM-X910.md) ejecutó órdenes de
 BusyBox x86-64 sobre el kernel de Parrot con Prisma Core en la SM-X910.
-Faltan las pruebas prolongadas, el disco y la gestión de procesos antes del
-arranque desde la ISO oficial, la instalación persistente y la medición del
-rendimiento del escritorio con Firefox ESR dentro de Linux.
+Se verificaron procesos y disco en pruebas aisladas. Siguen pendientes
+la instalación persistente y las mediciones del escritorio con Firefox ESR.
 Las marcas de las fases antiguas no certifican estos resultados.
 
 ## Plan histórico de fases

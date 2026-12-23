@@ -1,6 +1,7 @@
 # Proyecto **Prisma** — Plan de Ejecución (v2, modo épico)
 
-> **Prioridad del 21 de diciembre de 2026.** Arrancar la ISO amd64 de ParrotOS
+> **Prioridad del 23 de diciembre de 2026.** [Entregas del MVP](docs/MVP-PARROT-X86.md).
+> Primero, un APK para arrancar la ISO amd64 de ParrotOS
 > en la SM-X910 con Prisma Core. Consultar el backlog de sistema.
 > Windows, Wine y DeX en pausa. Las prioridades anteriores quedan como historial.
 >

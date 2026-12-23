@@ -1,6 +1,17 @@
 # Prisma Core en la Galaxy Tab S9 Ultra · ParrotOS x86-64
 
-**En ejecución desde el 21 de diciembre de 2026.**
+## Objetivo vigente · 23 de diciembre de 2026
+
+Seguir las [entregas del MVP](MVP-PARROT-X86.md). La próxima entrega E1
+lleva al APK la selección de la ISO, el menú y la consola del kernel ya
+comprobados fuera de la aplicación. E2 exige la terminal de la raíz Live.
+E3 exige un escritorio utilizable y un archivo recuperado al volver a
+abrir la sesión. E4 y E5 conservan instalación autónoma, Firefox y
+rendimiento. Este orden de entrega prevalece sobre el orden histórico
+de investigación. Todas las pruebas finales siguen vigentes.
+
+## Evidencia acumulada desde el 21 de diciembre de 2026
+
 La fase 0 se verificó en la [tableta](HANDOFF/PRISMA-PARROT-X86-SM-X910.md).
 La [prueba extensa del APK 0.80](HANDOFF/CPU-SM-X910.md) ejecutó en la
 SM-X910 el descompresor amd64 de Parrot. Coincidieron los 64 253 108 bytes
@@ -29,7 +40,7 @@ Otro proceso de Prisma arrancó el invitado y recuperó el archivo en la
 SM-X910. Esta prueba de 3.6 se ejecutó fuera del APK 0.80.
 En 3.7 [systemd amd64](HANDOFF/CPU-SM-X910.md) completó dos ciclos
 de servicios y detención ordenada fuera del APK.
-Falta arrancar mediante el cargador de la ISO.
+El cargador original ya inició Linux en el diagnóstico. El paso 3.10 sigue abierto.
 
 [Estado y reanudación](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) ·
 [Cola canónica](BACKLOG.md#sistema-x86-64-en-android) ·
@@ -440,7 +451,11 @@ contrastarse con pruebas independientes.
 | Persistencia | Contenido y permisos tras apagar, reiniciar y restaurar |
 | Autonomía del dispositivo | Arranque en frío con USB desconectado y sin host remoto |
 
-## Estimación inicial y decisiones pendientes
+## Estimación histórica del proyecto completo
+
+La siguiente estimación precede a las pruebas de la SM-X910. No es una
+fecha de entrega del MVP. Para el corte actual consultar las
+[pruebas de aceptación](MVP-PARROT-X86.md).
 
 | Paquete de trabajo | Semanas orientativas |
 | --- | --- |

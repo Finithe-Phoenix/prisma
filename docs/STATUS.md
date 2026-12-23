@@ -1,12 +1,20 @@
 # Prisma — Estado del proyecto (verificado en fuente)
 
+## Checkpoint del 23 de diciembre de 2026
+
+**Siguiente entrega [E1 del MVP](MVP-PARROT-X86.md).** Integrar en el APK la
+selección de la ISO, GRUB y COM1. En `bf27943f` el diagnóstico con
+Prisma Core en la SM-X910 ya ejecuta el kernel desde el GRUB de
+Parrot y enumera el dispositivo VirtIO. Sigue pendiente comprobar
+la raíz Live. El APK 0.80 mantiene su consola de diagnóstico anterior.
+
 ## Corte de sistema completo del 22 de diciembre de 2026
 
 [Plan maestro](PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](BACKLOG.md#sistema-x86-64-en-android)
 
 Parrot ARM64 comparte el kernel Android. El ensayo de la ISO amd64 en QEMU
 llegó a Live. Prisma Core ejecuta el kernel amd64 de Parrot y una shell
-interactiva de BusyBox con un initramfs de diagnóstico. Falta el disco.
+interactiva de BusyBox con un initramfs de diagnóstico. La instalación persistente sigue pendiente.
 Firefox ESR en Linux ARM64 falló incluso con contenido local y la
 navegación Android queda excluida de su aceptación. Tampoco se ha acreditado
 la aceleración del escritorio x86. El laboratorio se archivó por separado.
@@ -74,8 +82,7 @@ el montaje de la raíz Live. El APK 0.80 no incluye el menú.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
-operaciones de memoria con LOCK para una vCPU. Falta arrancar
-desde el cargador de la ISO.
+operaciones de memoria con LOCK para una vCPU. La entrada por GRUB se probó fuera del APK.
 
 ## Inventario anterior
 

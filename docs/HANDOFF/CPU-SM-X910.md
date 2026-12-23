@@ -4,6 +4,46 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Checkpoint del 23 de diciembre · Arranque desde la ISO antes de E1
+
+Último código del corte, `bf27943f`. El siguiente trabajo de producto
+es [E1 del MVP](../MVP-PARROT-X86.md). Estas pruebas se ejecutaron con
+Rust en la SM-X910 fuera del APK. La versión instalada no se modificó.
+
+Con `faf30715`, Linux superó el fallo de efi_set_virtual_address_map
+del ensayo previo. El perfil de consola llegó a la inicialización
+de la CPU y se detuvo por falta de memoria de modo real. El mapa E820
+reservaba los primeros 2 MiB. sys003dy-arm-cli1 terminó con código 1
+tras 315 884 934 pasos del kernel. Pasaron 413 pruebas en WSL,
+58 de EFI con detección de fugas y 61 en la tableta.
+
+En `bf27943f` el mapa de EFI identifica 123 páginas entre 0x24000
+y 0x9efff como datos de arranque recuperables. sys003dz-arm-cli1
+registró esa región como RAM, una advertencia temprana de falta de
+memoria baja y la posterior liberación de 5256 KiB de servicios EFI.
+Linux superó el punto anterior, enumeró el dispositivo de bloques PCI
+1af4:1001 en 0000:00:01.0 y usó el reloj TSC. La tabla ACPI sigue
+ausente. En el corte se habían registrado 4 294 967 296 pasos del
+kernel y 1 753 042 840 del JIT. El ensayo seguía en curso. No se
+acreditan todavía la lectura del medio por Linux, el montaje del
+sistema Live, la terminal del sistema ni el escritorio.
+
+En WSL, sys003dzFinalTest1 pasó las 414 pruebas de biblioteca y
+sys003dzFinalAsan1 las 59 de EFI con detección de fugas. Ambos
+terminaron con código 0. También terminaron con código 0 sys003czLint60,
+sys003dzArmLint1 y sys003dzFinalFmt1. Se conservan los primeros fallos
+en sys003czUnit56, sys003czUnit57 y sys003czLint58. La última batería
+aislada en la tableta corresponde a sys003dy-arm-tests1. Las pruebas
+de la compilación dz se distinguen de ese perfil.
+
+El comando físico fue `efi_start ./parrot.iso --grub-live` con
+PRISMA_LAB_EFI_STATE en un directorio privado nuevo. El SHA-256 del
+binario fue `7ed1a9351946317054d38c2ebec9eae28dd15b7890c8813057bb499b11356068`.
+La copia de la ISO coincidió con la huella local
+`37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97`.
+Esto comprueba la transferencia. La verificación de procedencia y firma
+se mantiene como condición para admitir el medio en el APK.
+
 ## Paso 3.10 · Consola serie desde la ISO y acceso al medio por VirtIO
 
 En `6fca2273`, `--grub-live` abre la línea de órdenes del GRUB original

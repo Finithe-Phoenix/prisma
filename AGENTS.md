@@ -2,7 +2,17 @@
 
 Guía para futuras sesiones de AI trabajando en este repositorio.
 
-## Prioridad operativa del 21 de diciembre de 2026
+## Prioridad de entrega del 23 de diciembre de 2026
+
+La [secuencia del MVP](docs/MVP-PARROT-X86.md) concreta el orden de
+ejecución del plan maestro. Seguir con F3-SYS-003, entrega E1. La siguiente
+prueba que necesita Danny es un APK que seleccione la ISO y muestre GRUB
+y el kernel en la SM-X910 sin PC. Integrar primero el recorrido existente.
+Atender el laboratorio de CPU o firmware cuando una prueba de la entrega
+lo requiera. Mantener los criterios finales de la ISO, el escritorio y
+Firefox amd64. Informar siempre qué puede probar Danny en el APK.
+
+## Reglas operativas del 21 de diciembre de 2026
 
 [Plan maestro](docs/PLAN-PRISMA-PARROT-X86.md) · [Cómo reanudar](docs/HANDOFF/PRISMA-PARROT-X86-SM-X910.md) · [Tareas](docs/BACKLOG.md#sistema-x86-64-en-android)
 
@@ -14,7 +24,7 @@ Guía para futuras sesiones de AI trabajando en este repositorio.
   [COM1](docs/HANDOFF/CPU-SM-X910.md). Es un initramfs temporal. Conservar
   la prueba de teclado y de reinicio antes de abordar el disco persistente.
 - **Plan iniciado por Danny.** Comprobar el estado de Windows, WSL y GitHub
-  y seguir la primera tarea pendiente del backlog. Leer antes el respaldo
+  y seguir la entrega activa del backlog. Leer antes el respaldo
   descrito en la guía. No desplegar el borrador del laboratorio.
 - Mantener ARM64 como referencia con sus datos intactos. No anidar sistemas
   ni usar QEMU como motor del producto. Solo sirve de comparación en pruebas.
