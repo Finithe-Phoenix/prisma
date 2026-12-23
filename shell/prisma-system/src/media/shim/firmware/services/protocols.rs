@@ -25,6 +25,9 @@ fn arg(m: &mut Machine, i: usize) -> Result<u64> {
 impl Services<'_> {
     fn handles(&self) -> Vec<u64> {
         let mut handles = vec![HANDLE, DEVICE, console::HANDLE, input::HANDLE];
+        if self.optical.is_some() {
+            handles.push(optical::DRIVE);
+        }
         for &(h, _, _) in &self.protocols.entries {
             if !handles.contains(&h) {
                 handles.push(h);
@@ -35,6 +38,9 @@ impl Services<'_> {
 
     fn interface(&self, h: u64, key: Guid) -> Option<u64> {
         match (h, key) {
+            (optical::DRIVE, DEVICE_PATH) if self.optical.is_some() => Some(optical::PATH),
+            (optical::DRIVE, optical::GUID) if self.optical.is_some() => Some(optical::DISC),
+            (DEVICE, optical::GUID) if self.optical.is_some() => Some(optical::PARTITION),
             (input::HANDLE, input::GUID) => Some(input::PROTOCOL),
             (console::HANDLE, console::GUID) => Some(console::PROTOCOL),
             (HANDLE, LOADED_IMAGE) => Some(IMAGE),

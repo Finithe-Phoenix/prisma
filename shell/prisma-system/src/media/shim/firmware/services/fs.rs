@@ -180,15 +180,7 @@ impl<'a> Files<'a> {
         }
         // Preflight all pages before a multi-page read changes guest memory or position.
         m.check_write(size, 8)?;
-        for (i, chunk) in available[..n].chunks(4096).enumerate() {
-            m.check_write(
-                dest.checked_add((i * 4096) as u64).ok_or(Error::Address)?,
-                chunk.len(),
-            )?;
-        }
-        for (i, chunk) in available[..n].chunks(4096).enumerate() {
-            m.store(dest + (i * 4096) as u64, chunk, 0)?;
-        }
+        super::copy_out(m, dest, &available[..n])?;
         m.store(size, &(n as u64).to_le_bytes(), 0)?;
         self.slots[index] = Some(Cursor {
             pos: cur.pos + n as u64,

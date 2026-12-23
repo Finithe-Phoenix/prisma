@@ -12,9 +12,10 @@ const CATALOG_HASH: &str = "cef69bf1ec7d5133043a99233d801a8f46cf4f81727dcf69afda
 const BOOT_HASH: &str = "e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b";
 const GRUB_HASH: &str = "0c98c584e29a38d3c8a8d0e7b7fdf4e116a00f5786e53e2249ade017a8a6f72b";
 
-/// Verified EFI binaries. Only the immutable boot partition is retained.
+/// Verified EFI binaries with optional read-only access to the original disc.
 pub struct BootMedia {
     image: Box<[u8]>,
+    iso: Option<std::sync::Mutex<std::fs::File>>,
     lba: u32,
     boot: std::ops::Range<usize>,
     grub: std::ops::Range<usize>,
@@ -111,6 +112,32 @@ fn file(
 }
 
 impl BootMedia {
+    /// Attach a host-selected ISO. The caller verifies the complete file separately.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn open_iso(path: &std::path::Path) -> io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        let mut medium = Self::read(&mut file)?;
+        medium.iso = Some(std::sync::Mutex::new(file));
+        Ok(medium)
+    }
+
+    fn read_blocks(&self, lba: u32, out: &mut [u8]) -> io::Result<()> {
+        let mut file = self
+            .iso
+            .as_ref()
+            .ok_or_else(invalid)?
+            .lock()
+            .map_err(|_| invalid())?;
+        read_at(&mut *file, lba, out)
+    }
+
     /// Bounded read from the ISO. No writable media or host executable mappings.
     pub fn read(src: &mut (impl Read + Seek)) -> io::Result<Self> {
         if src.seek(SeekFrom::End(0))? != ISO_LEN {
@@ -137,6 +164,7 @@ impl BootMedia {
         let grub = file(&image, dir, b"GRUBX64 EFI", GRUB_HASH)?;
         Ok(Self {
             image,
+            iso: None,
             lba,
             boot,
             grub,

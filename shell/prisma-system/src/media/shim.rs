@@ -228,12 +228,17 @@ pub struct Startup {
     pub modules: usize,
     pub module_steps: usize,
     pub console_output: String,
+    pub disc_reads: usize,
+    pub disc_bytes: usize,
+    pub partition_reads: usize,
+    pub cfg_sectors: u8,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
     Address(u64),
     GrubRva(u64),
     Console,
+    Menu,
 }
 
 const INITIALIZED: u64 = BASE + 0x27560;
@@ -288,6 +293,15 @@ impl BootMedia {
         self.run_until(Checkpoint::Console, firmware::Services::with_store(dir)?)
     }
 
+    /// Require the original medium, both configuration sectors and the guest's menu.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_menu_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::Menu, firmware::Services::with_store(dir)?)
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -301,7 +315,7 @@ impl BootMedia {
         let mut modules = modules::Modules::default();
         let mut stop = match target {
             Checkpoint::Address(addr) => addr,
-            Checkpoint::GrubRva(_) | Checkpoint::Console => RETURN,
+            Checkpoint::GrubRva(_) | Checkpoint::Console | Checkpoint::Menu => RETURN,
         };
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
@@ -361,6 +375,15 @@ impl BootMedia {
             if !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 if pc == firmware::READ_KEY && fw.keyboard.empty() {
                     let screen = fw.screen.text();
+                    if matches!(target, Checkpoint::Menu)
+                        && report.cfg_sectors == 3
+                        && screen.contains("Try / Install")
+                        && screen.contains("Advanced Modes")
+                    {
+                        report.console_output = screen;
+                        stop = pc;
+                        break;
+                    }
                     if screen.ends_with("grub>") {
                         if !matches!(target, Checkpoint::Console) {
                             return Err(std::io::Error::new(
@@ -386,6 +409,12 @@ impl BootMedia {
                 })?;
                 (report.pages, report.tables) = fw.usage();
                 report.protocols = fw.installed();
+                if let Some(d) = &fw.optical {
+                    report.disc_reads = d.reads;
+                    report.cfg_sectors = d.cfg_sectors;
+                    report.disc_bytes = d.bytes;
+                    report.partition_reads = d.partition_reads;
+                }
                 if let Some(f) = &fw.files {
                     report.opens = f.opens;
                     report.missing = f.missing;
@@ -441,8 +470,13 @@ impl BootMedia {
                 return Err(std::io::Error::other(format!("GRUB command {report:?}")));
             }
         }
+        if matches!(target, Checkpoint::Menu)
+            && (!loaded_modules || report.console_output.is_empty())
+        {
+            return Err(std::io::Error::other(format!("GRUB menu {report:?}")));
+        }
         let checks = match target {
-            Checkpoint::Console => Checkpoint::GrubRva(0x9007),
+            Checkpoint::Console | Checkpoint::Menu => Checkpoint::GrubRva(0x9007),
             other => other,
         };
         if let Checkpoint::GrubRva(rva) = checks {
@@ -454,7 +488,7 @@ impl BootMedia {
                         .map_err(|_| std::io::Error::other("GRUB clock"))?,
                 );
             }
-            let module_base = if matches!(target, Checkpoint::Console) {
+            let module_base = if matches!(target, Checkpoint::Console | Checkpoint::Menu) {
                 0
             } else {
                 base + 0x1f000

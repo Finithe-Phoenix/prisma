@@ -10,6 +10,16 @@ fn main() -> io::Result<()> {
             "expected ISO_PATH",
         ));
     };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--grub-iso")) {
+        let media = BootMedia::open_iso(std::path::Path::new(&path))?;
+        let dir = std::env::var_os("PRISMA_LAB_EFI_STATE").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "expected PRISMA_LAB_EFI_STATE")
+        })?;
+        let report = media.grub_menu_with_store(std::path::Path::new(&dir))?;
+        println!("GRUB ISO {report:?}");
+        return Ok(());
+    }
     let media = BootMedia::read(&mut File::open(path)?)?;
     let Some(mode) = mode else {
         let report = media.initialize_shim()?;

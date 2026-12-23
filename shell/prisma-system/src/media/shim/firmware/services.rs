@@ -23,6 +23,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 use super::{console, input};
 mod fs;
+mod optical;
 mod pages;
 pub(crate) const GET_MAP: u64 = 0x16330;
 mod protocols;
@@ -57,6 +58,7 @@ struct Variable {
 
 #[derive(Default)]
 pub(crate) struct Services<'a> {
+    pub(crate) optical: Option<optical::Optical<'a>>,
     pub(crate) files: Option<fs::Files<'a>>,
     pub(crate) screen: console::Console,
     pub(crate) keyboard: input::Keyboard,
@@ -66,6 +68,19 @@ pub(crate) struct Services<'a> {
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
     store: Option<nvram::Store>,
+}
+
+fn copy_out(m: &mut Machine, dest: u64, data: &[u8]) -> Result<()> {
+    for (i, chunk) in data.chunks(4096).enumerate() {
+        m.check_write(
+            dest.checked_add((i * 4096) as u64).ok_or(Error::Address)?,
+            chunk.len(),
+        )?;
+    }
+    for (i, chunk) in data.chunks(4096).enumerate() {
+        m.store(dest + (i * 4096) as u64, chunk, 0)?;
+    }
+    Ok(())
 }
 
 fn fifth(m: &mut Machine) -> Result<u64> {
@@ -112,6 +127,12 @@ impl<'a> Services<'a> {
         media: &'a crate::media::BootMedia,
     ) -> std::io::Result<()> {
         self.files = Some(fs::Files::mount(media, m)?);
+        if media.iso.is_some() {
+            self.optical = Some(
+                optical::Optical::mount(media, m)
+                    .map_err(|_| std::io::Error::other("EFI optical mapping"))?,
+            );
+        }
         Ok(())
     }
     pub(crate) fn new() -> Self {
@@ -349,6 +370,7 @@ impl<'a> Services<'a> {
         if m.control.cpl != 0
             || !console::owns(m.rip)
                 && !fs::owns(m.rip)
+                && !optical::owns(m.rip)
                 && !matches!(
                     m.rip,
                     HANDLE_PROTOCOL
@@ -377,6 +399,11 @@ impl<'a> Services<'a> {
             return Err(Error::Unsupported);
         }
         m.frame.gpr[RAX] = match m.rip {
+            pc if optical::owns(pc) => self
+                .optical
+                .as_mut()
+                .ok_or(Error::Unsupported)?
+                .dispatch(m)?,
             pc if fs::owns(pc) => self.files.as_mut().ok_or(Error::Unsupported)?.dispatch(m)?,
             pc if console::owns(pc) => self.screen.dispatch(m)?,
             QUERY_INFO => self.query_info(m)?,
