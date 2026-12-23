@@ -275,7 +275,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.7 | Verificado en la SM-X910. systemd amd64 inició y detuvo los servicios, desmontó y sincronizó los archivos. Linux detuvo la CPU sin apagado por ACPI. |
 | 3.8 | Verificado en la SM-X910. Debian amd64 mínimo ejecutó programas, creó y renombró archivos. Se recuperaron los datos de ext4 tras el montaje de solo lectura. |
 | 3.9 | Verificado en la SM-X910. El kernel y el initramfs originales de Parrot arrancaron directamente. La shell confirmó x86_64, versión del kernel y proceso inicial por COM1. |
-| 3.10 | En curso. Prisma leyó la ISO completa en la SM-X910 y ejecutó BOOTX64.EFI hasta 0x22794e dos veces con JIT y variables del invitado. Siguen el acceso a archivos EFI, los servicios restantes, GRUB y Linux desde la ISO. |
+| 3.10 | En curso. Prisma ejecutó BOOTX64.EFI y GRUB x86 con el JIT de la SM-X910. GRUB encontró los módulos, reservó 32 MiB y calibró el reloj. Sigue comprobar el código reubicado de los módulos y arrancar el menú y Linux Live. |
 
 **Salida.** Evidencias separadas para arranque directo y desde la ISO. La
 terminal, el kernel y el proceso inicial deben atribuirse al mismo invitado.

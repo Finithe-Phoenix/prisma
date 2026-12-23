@@ -19,8 +19,10 @@ verifica BOOTX64.EFI y GRUBX64.EFI desde la ISO en WSL. El intérprete de
 Prisma ejecutó la entrada de BOOTX64.EFI y su primera consulta
 HandleProtocol. La SM-X910 ya leyó la ISO completa y ejecutó el cargador
 con JIT ARM64 hasta 0x22794e en dos máquinas sucesivas con variables
-compartidas. El APK no cambió. Continuar en 3.10 con el sistema de archivos
-EFI de solo lectura para que shim pueda abrir los archivos de la partición.
+compartidas. El APK no cambió. En 3.10, el propio shim leyó los 2 371 584 bytes
+de GRUB en WSL y en la SM-X910. Se comprobó cada byte en la RAM invitada.
+GRUB obtuvo el mapa EFI, reservó 32 MiB y calibró el reloj en `b8a7816a`.
+Sigue comprobar el código reubicado de los módulos y arrancar el menú y Linux Live.
 Conservar la [interfaz de bloques](../rfc/0024-system-cpu-probe.md),
 el perfil de diagnóstico con el bus vacío y la traza verificada.
 

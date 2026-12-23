@@ -1949,3 +1949,77 @@ La [consola de texto](https://uefi.org/specs/UEFI/2.11/12_Protocols_Console_Supp
 conserva las celdas, atributos y cursor en memoria del proceso. El informe
 muestra texto escapado para que los controles del invitado no lleguen al
 terminal anfitrión. Todavía no hay presentación gráfica en el APK.
+
+### Volumen y servicios EFI para la lectura de GRUB
+
+La implementación de [acceso a medios UEFI](https://uefi.org/specs/UEFI/2.11/13_Protocols_Media_Access.html)
+opera sobre la partición FAT12 ya verificada por BootMedia. El índice acepta
+las cadenas contiguas y los nombres cortos del medio de Parrot 7.5. Las
+rutas se resuelven dentro de la imagen. Hay hasta 32 aperturas simultáneas,
+con posiciones separadas, lectura de directorios, tamaño, fin de archivo
+y cierre. Una escritura devuelve protección contra escritura. La prueba de
+fallo en la segunda página comprueba que ni la posición ni la primera
+página cambian cuando el destino resulta inválido.
+
+Los [servicios de arranque](https://uefi.org/specs/UEFI/2.11/07_Services_Boot_Services.html)
+usan 64 MiB de RAM invitada durante este diagnóstico. Los primeros 8 MiB
+contienen el firmware, el ejecutable, la pila y el área de AllocatePool.
+El resto permite reservar páginas de 4096 bytes en una dirección concreta,
+bajo un máximo o en cualquier zona libre. FreePages comprueba la región
+completa antes de limpiarla. Una tabla de hasta 64 entradas se refleja en
+EFI_SYSTEM_TABLE, con actualización del CRC. Las interfaces del invitado se
+registran por identificador y GUID. Cada lote se valida antes de modificar
+el registro de hasta 64 interfaces. Las direcciones siguen perteneciendo
+al invitado. Su ciclo de vida termina con la instancia de la máquina.
+
+La prueba de lectura de extremo a extremo en release se detiene al volver
+de read_image en la copia fijada de BOOTX64.EFI. Compara la longitud y el
+contenido del búfer del invitado con todos los bytes de GRUBX64.EFI de la
+partición. La transferencia del control a GRUB se debe verificar por separado.
+
+### Validación de la entrada a GRUB
+
+Prisma observa el salto del cargador a la imagen amd64. Para esta ISO se
+admite la sección de código en RVA 0x1000 a 0xdfff. Se exige el retorno
+al punto de llamada en shim, la convención de argumentos EFI y el contenido
+completo de la sección reubicada. Rust construye una referencia temporal
+con las entradas DIR64 de la imagen fijada y la compara con la memoria
+invitada. El invitado carga y reubica su imagen por sus propios medios.
+Al terminar la comprobación se libera la copia temporal. Quedan fuera
+del alcance la verificación de firmas y el soporte de otras versiones.
+
+El primer punto de control en RVA 0x8e92 comprueba que GRUB escribió
+los argumentos en sus variables y dejó el retorno esperado en la pila.
+Para consultar su propio ejecutable admite OpenProtocol y CloseProtocol
+con acceso por identificador, consulta o prueba. Las modalidades de
+controlador y exclusividad quedan pendientes. El registro de consumidores
+pertenece a cada máquina. El mapa de memoria indica las zonas fijas de
+firmware, cargador y pila y agrupa las páginas dinámicas contiguas por tipo.
+La clave cambia al reservar o liberar páginas. La reserva fija del pool
+evita modificar el mapa al asignar bloques dentro de esa zona.
+El descriptor de 48 bytes incluye el tipo, la dirección física, el número
+de páginas y los atributos. ExitBootServices y el mapa virtual de ejecución
+siguen pendientes.
+
+GRUB solicita 32 MiB de memoria para su asignador inicial. El perfil EFI
+utiliza 64 MiB de RAM total tras comprobar que con 32 MiB faltaban 2637
+páginas. El segundo punto de control comprueba que el invitado encontró
+la sección de módulos, obtuvo el mapa y completó la reserva antes de
+volver de la rutina de inicialización. La entrada directa de Linux y el
+presupuesto de memoria del APK permanecen iguales.
+
+El temporizador de vigilancia usa el reloj virtual del invitado. Inicia con
+300 segundos, permite el rearme sin datos de registro y se desactiva al
+recibir un intervalo cero. El vencimiento termina la máquina de diagnóstico
+con un error de tiempo agotado. Los registros persistentes de eventos y el
+reinicio automático del firmware quedan pendientes.
+
+### Reloj del entorno de arranque
+
+El perfil EFI anuncia el TSC de 100 MHz ya implementado por RDTSC y
+añade el canal 2 del i8254 en modo binario 0, con escritura baja y alta.
+La compuerta y la salida están en el puerto 0x61. El avance usa los ciclos
+virtuales y la misma base de 1 193 182 Hz que el canal 0. Stall avanza
+ese reloj con comprobación de desbordamiento. GRUB realiza su calibración
+en la CPU invitada. El arranque directo de Linux conserva su CPUID y los
+puertos que ya utilizaba.

@@ -4,6 +4,227 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · GRUB inicializa su reloj en la SM-X910
+
+En `b8a7816a`, el GRUB x86 de Parrot 7.5 ejecutó su calibración de TSC
+con el [temporizador de Prisma](../../shell/prisma-system/src/pit.rs).
+El diagnóstico Android se detuvo en 0x3dc1eb9, al volver de la inicialización
+de la plataforma. Se comprobaron las variables escritas por el código
+invitado, la sección de módulos, el resultado del mapa EFI, la reserva
+de memoria y el multiplicador calculado para el reloj.
+
+| Medida en la SM-X910 | Resultado |
+| --- | --- |
+| Pasos de la CPU desde BOOTX64.EFI | 468 155 638 |
+| Pasos traducidos por JIT ARM64 | 305 972 898 |
+| Pasos dentro del código de GRUB | 5 496 255 |
+| Área inicial de GRUB | 8192 páginas de 4096 bytes |
+| Escala de milisegundos por ciclo en Q32 | 43 008 |
+
+El binario de pruebas usa la partición EFI completa de 4 325 376 bytes.
+La prueba `verified_lab_image_efi_grub_finds_modules_and_reads_memory_map`
+ahora continúa hasta la calibración. La prueba del catálogo de la ISO se
+ejecuta en WSL, pues requiere el medio completo. El registro de la tableta
+`sys003de-arm-efi1.log` incluye 39 resultados correctos en 44,84 s, con
+salida 0. Se cotejaron los archivos en el dispositivo y se comprobó la
+eliminación del directorio temporal. El APK 0.80 sigue sin cambios.
+
+- SHA-256 del binario sys003de-system-tests
+  `95bfbf2aba4fc2df06351c6f9548a262acec36f9034a1fd566b5aaf8a2f6a1f8`.
+- SHA-256 del registro de Android
+  `2a22a07ccf6f9adedad17e7cda8fc878be993a9ac70f1ffd8617fb3fdabf0474`.
+
+En `~/prisma-logs/F3-WN-019-20261221` se conservan los archivos .log
+y .exit. sys003czLint18 y sys003deArmLint1 validaron Clippy para ambos
+destinos. sys003deFinalFmt1 y sys003deFinalTest1 terminaron con código 0.
+Pasaron las 391 pruebas de la biblioteca y la ejecución de todos los
+destinos de prisma-system.
+sys003deFinalAsan1 completó las 36 pruebas EFI con AddressSanitizer
+y detección de fugas, con salida 0.
+
+Con el perfil EFI de 64 MiB y archivos de variables nuevos, el binario
+de sys003deArmBuild1 ejecutó las pruebas de release con la partición
+verificada. El resultado de la calibración corresponde al valor que
+escribió el invitado. La frecuencia virtual no mide el rendimiento real
+de la S9 Ultra.
+
+La sección mods ocupa 0x221000 bytes en RVA 0x1f000. El encabezado de
+la copia fijada contiene la firma 0x676d696d, inicio 24 y fin 2 229 056.
+Una inspección local encontró 100 objetos ELF64 de tipo ET_REL y máquina
+62. Los dos primeros nombres son video_fb y video. En las secciones
+ejecutables se observaron 14 967 reubicaciones RELA de tipo 1.
+Este inventario estático permite contrastar la carga dinámica posterior.
+
+La traza con variables previas sys003czTrace21 devolvió 1 después de
+468 662 158 pasos, de ellos 5 889 815 dentro de GRUB. La llamada indirecta
+en RVA 0x4954 intentó ejecutar 0x3d8f9e9 con retorno a 0x3dbd956. La
+dirección corresponde a una base candidata 0x3d8f000 más 0x9e9, el
+desplazamiento de grub_mod_init en video_cirrus. El control de ejecución
+solo admitía el código principal y detuvo el salto. Verificar el módulo
+reubicado antes de admitir su ejecución. El contador clock_scale se lee
+solo en el punto de control del reloj. Su cero en la traza extendida
+indica que esa medición estaba desactivada.
+
+
+## Paso 3.10 · Inicialización de la memoria de GRUB
+
+La máquina de diagnóstico EFI dispone de 64 MiB desde `5b62cb69`.
+El área privada inicial de GRUB necesita 32 MiB además del firmware,
+la pila, el cargador y su imagen. Sigue siendo una sola máquina de
+Prisma con traducción x86-64 a ARM64 en la SM-X910. El APK instalado
+conserva su versión y sus recursos. La ruta de Linux con arranque directo
+tiene presupuesto y pruebas independientes.
+
+Para reproducir desde el repositorio de WSL, definir PRISMA_LAB_ISO
+con la ruta de Parrot Security 7.5 amd64 y usar un estado privado nuevo.
+La opción `--grub` se detiene en la primera llamada de GRUB. La opción
+`--grub-heap` exige que encuentre los módulos, acepte el mapa y complete
+la reserva. La opción `--trace` continúa hasta el siguiente límite y
+devuelve 1 si falta una operación.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub-heap
+```
+
+El primer registro `sys003dc-arm-efi1.log` conservó el fallo de la
+prueba del contador con código 101. La máquina ya tenía 8775 páginas
+ocupadas. Se estaban contando las reservas de tipo EfiLoaderData,
+mientras que GRUB usa AllocateAddress con EfiLoaderCode para su área
+inicial. Se corrigió el contador y se mantuvo la comprobación de 8192
+páginas junto con la verificación del número de páginas en uso.
+
+En la SM-X910, `sys003dd-arm-efi1.log` documenta 37 pruebas con código
+0 en 45,31 s. GRUB llegó a 0x3dbf40e con 1426 pasos dentro de GRUB,
+462 660 806 en total y 304 140 847 con JIT. La cuenta de páginas fue
+8775 en total, 8192 solicitadas por el asignador. La entrada pasó a
+0x3dba000 al ampliar la memoria. El cargador eligió la nueva ubicación
+con AllocatePages. Se conservaron sys003ddFinalTest1 con 389 pruebas
+y sys003ddFinalAsan1 con 34 pruebas EFI y detección de fugas en WSL,
+ambas con código 0. La traza sys003czTrace17, con variables persistentes,
+superó la reserva y se detuvo con código 1 tras 10 679 pasos dentro de
+GRUB. La pantalla virtual indicaba `no TSC found`.
+
+## Paso 3.10 · Primeras instrucciones de GRUB x86 en Prisma
+
+El 23 de diciembre de 2026, en `d0f4e8bd`, BOOTX64.EFI transfirió el
+control al GRUB de Parrot Security 7.5 amd64. El [motor Rust](../../shell/prisma-system/src/media/shim.rs)
+ejecutó las cuatro instrucciones iniciales de GRUB, incluidas las dos
+escrituras de argumentos y la llamada a la rutina en RVA 0x8e92.
+El [control de entrada](../../shell/prisma-system/src/media/shim/grub.rs)
+comparó la sección de código completa con la imagen original ajustada
+por sus 1506 reubicaciones DIR64. La prueba negativa rechazó una copia
+sin reubicar y otra con un byte de código alterado.
+
+| Entorno | Pasos totales | Pasos JIT | Entrada y destino |
+| --- | --- | --- | --- |
+| WSL con la ISO | 462 659 375 | 0 | 0x1dba000 y 0x1dc1e92 |
+| SM-X910, ejecución 1 | 462 659 375 | 304 140 246 | 0x1dba000 y 0x1dc1e92 |
+| SM-X910, ejecución 2 | 462 659 375 | 304 140 246 | 0x1dba000 y 0x1dc1e92 |
+
+Con PRISMA_LAB_ISO apuntando a la ISO original, desde Ubuntu 22.04
+en WSL, crear una carpeta de estado nueva para reproducir los contadores.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub
+```
+
+El límite de 320 millones de pasos en sys003czTrace8 fue insuficiente.
+Con el límite de 900 millones, sys003daGrub1 terminó con código 0.
+El proceso de diagnóstico de la SM-X910 usó la partición verificada
+y el binario de sys003daArmBuild1 con SHA-256
+`8168a7786cf031bcf6f9b23f274fb93a5d2fd1f65bc7cff20331892ad1e0c786`.
+Los registros de Windows `sys003da-arm-efi1.log` y `sys003da-arm-efi2.log`
+documentan dos ciclos de 32 pruebas, con salida 0 en 22,61 y 22,47 s.
+Estos tiempos incluyen la batería completa de pruebas EFI.
+La consulta del catálogo de la ISO se omite con solo la partición.
+Se comprobó la retirada de ambos directorios temporales.
+El APK permanece sin cambios. El menú de GRUB y el arranque de Linux
+desde GRUB aún requieren pruebas independientes.
+
+La siguiente traza en WSL, sys003czTrace11, usó `2420bc8a` para abrir
+la interfaz de la imagen. Después de 530 pasos en GRUB se detuvo con
+código 1 en la consulta de memoria EFI con retorno a 0x1dbf967.
+
+En `bd42b902` se añadió el [mapa de memoria](../../shell/prisma-system/src/media/shim/firmware/services/pages/map.rs).
+En la SM-X910, `verified_lab_image_efi_grub_finds_modules_and_reads_memory_map`
+comprobó el puntero a la sección mods en RVA 0x1f000 y la respuesta de
+GRUB al primer GetMemoryMap. Se llegó a **0x1dbfd54** con 545 pasos
+dentro de GRUB, 462 659 921 en toda la ejecución y 304 140 484 con JIT.
+Ese punto corresponde al retorno de la consulta en RVA 0x6d54.
+Todavía falta comprobar la carga y ejecución de los módulos.
+
+El binario sys003dbArmBuild1 pasó 35 pruebas EFI en la tableta en 43,66 s,
+incluida otra transferencia de control a GRUB. El proceso terminó con
+código 0 y se verificó la retirada del directorio de pruebas. Se usó la
+partición EFI verificada. El catálogo completo se comprueba en WSL.
+
+- SHA-256 de sys003db-system-tests
+  `a3e5da530a456ef14241bbb2d5d5414ac165aa08d657e9c2f5202e255f284f5d`.
+- SHA-256 de sys003db-arm-efi1.log
+  `37c58662cc97520b06bc822efc963fbfced6226e8a4c3c16cc677f51f4ba6ba9`.
+
+En WSL, sys003czTrace13 alcanzó 1373 pasos dentro de GRUB. El procesador
+se detuvo en 0x1dc0c74, instrucción A3 con dirección absoluta de 64 bits
+y operando de 32. En `4733dda8` se añadieron las transferencias A0 a A3
+de 8 y 32 bits sin prefijo, con pruebas de anchura, extensión con ceros,
+límites de memoria y conservación del estado ante fallos de página.
+La traza sys003czTrace15 llegó a 24 861 pasos de GRUB. Se agotaron las
+6144 páginas disponibles en el perfil de 32 MiB. El mensaje de la consola
+confirmó que faltaban 2637 páginas para la reserva inicial de GRUB.
+Ambas trazas devolvieron 1 y se conservaron con sus códigos de salida.
+
+## Paso 3.10 · BOOTX64.EFI lee GRUBX64.EFI
+
+El firmware de Prisma expone el [volumen de solo lectura](../../shell/prisma-system/src/media/shim/firmware/services/fs.rs)
+en `dc2cc865`, [páginas y tablas](../../shell/prisma-system/src/media/shim/firmware/services/pages.rs)
+en `eacaef9d` y [protocolos del invitado](../../shell/prisma-system/src/media/shim/firmware/services/protocols.rs)
+en `37e0ebab`. Son implementaciones en Rust sin dependencias nuevas.
+El diagnóstico se ejecutó fuera del APK. Las cifras de pasos cuentan
+operaciones del motor. Un paso traducido puede abarcar varias instrucciones.
+
+La prueba `verified_lab_image_efi_shim_reads_original_grub` inicia una
+máquina con variables privadas nuevas y sigue el código del cargador
+original hasta que read_image vuelve a 0x225c9d. Comprueba RAX igual
+a cero, el tamaño en RSP y los 2 371 584 bytes apuntados por RSP + 40
+contra GRUBX64.EFI. Una segunda prueba independiente lee el archivo
+hasta el final y comprueba el reposicionamiento a través del protocolo.
+
+| Entorno | Pasos | Pasos JIT | Bytes de GRUB |
+| --- | --- | --- | --- |
+| WSL con la ISO | 16 364 944 | 0 | 2 371 584 |
+| SM-X910 con partición verificada | 16 364 944 | 5 428 332 | 2 371 584 |
+
+Para reproducir, usar las variables de laboratorio indicadas más abajo
+y compilar la prueba larga en modo release.
+
+```bash
+cargo +stable test --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib efi_ -- --nocapture
+```
+
+Las trazas con variables persistentes sys003czTrace2 y 3 se detuvieron
+en AllocatePages e InstallMultipleProtocolInterfaces. Tras añadir esos
+servicios, sys003czTrace6 alcanzó el límite de 30 millones de pasos dentro
+de la comprobación de la imagen. Los tres intentos devolvieron 1.
+
+En `~/prisma-logs/F3-WN-019-20261221`, sys003czRel7 pasó 30 pruebas
+con la ISO y sys003czLint7 y sys003czArmLint1 terminaron con código 0.
+Se conservaron los fallos de estilo de sys003czLint1 y 4, corregidos
+en las ejecuciones 2 y 5. El binario ARM64 de sys003czArmBuild1 tiene
+SHA-256 `aefe671ed9e4991c5ef1d2859dd909fffe7c3698c24794254d1b0d48dc068adc`.
+En la tableta, `sys003cz-arm-efi1.log` en la carpeta de diagnóstico de
+Windows registra 30 resultados correctos en 1,56 s. La prueba del catálogo
+completo se omite internamente al recibir solo la partición de 4 325 376
+bytes. Se comprobaron las huellas de los dos archivos antes de ejecutar
+y se retiró el directorio temporal. La huella SHA-256 del registro es
+`f2ee733d0fcc3670b659e89943786cd39445dca54d378b1107050b510846acb4`.
+
 ## Paso 3.10 · dos ejecuciones del cargador original en la SM-X910
 
 El 23 de diciembre se probó la entrada de BOOTX64.EFI en la tableta.
@@ -74,9 +295,8 @@ Los registros originales quedan en ~/prisma-logs/F3-WN-019-20261221.
   recoge texto en 80 × 25 celdas. sys003cyTrace2 registró el mensaje
   del cargador `Failed to find fs: Unsupported` y la consulta de capacidad
   de las variables. Con QueryVariableInfo se alcanzó el límite de
-  3 000 000 pasos en sys003cyTrace3. Sigue EFI_SIMPLE_FILE_SYSTEM_PROTOCOL
-  para atender las aperturas reales bajo EFI/BOOT. Volver a comprobar
-  las rutas de los archivos de confianza y el cargador GRUB.
+  3 000 000 pasos en sys003cyTrace3. El protocolo de archivos
+  quedó implementado en el siguiente ciclo.
 
 ### Evidencia del laboratorio
 
