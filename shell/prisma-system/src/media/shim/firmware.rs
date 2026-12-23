@@ -64,6 +64,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     boot[320..328].copy_from_slice(&LOCATE_PROTOCOL.to_le_bytes());
     boot[328..336].copy_from_slice(&ADD_PROTOCOLS.to_le_bytes());
     boot[336..344].copy_from_slice(&REMOVE_PROTOCOLS.to_le_bytes());
+    boot[56..64].copy_from_slice(&GET_MAP.to_le_bytes());
     boot[64..72].copy_from_slice(&ALLOCATE_POOL.to_le_bytes());
     boot[72..80].copy_from_slice(&FREE_POOL.to_le_bytes());
     boot[176..184].copy_from_slice(&LOCATE_HANDLE.to_le_bytes());
@@ -113,6 +114,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         REMOVE_PROTOCOLS,
         ALLOCATE_PAGES,
         FREE_PAGES,
+        GET_MAP,
         INSTALL_TABLE,
         GET_VARIABLE,
         ALLOCATE_POOL,

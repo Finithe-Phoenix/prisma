@@ -424,3 +424,63 @@ fn efi_open_protocol_for_grub_validates_outputs_and_tracks_the_agent() {
     assert_eq!(call(&mut fw, &mut m), 0);
     assert_eq!(call(&mut fw, &mut m), MISSING);
 }
+
+#[test]
+fn efi_memory_map_tracks_runtime_pages_and_rejects_invalid_outputs() {
+    const MAP: u64 = 0x40ff0;
+    let end = 10u64 << 20;
+    let mut m = Machine::try_new(end as usize).unwrap();
+    m.identity64().unwrap();
+    super::super::install(&mut m, 0x200000, 0xde000).unwrap();
+    let mut fw = Services::new();
+    let query = |fw: &mut Services, m: &mut Machine, dest: u64| {
+        m.rip = m.ram.word(super::super::BOOT + 56).unwrap();
+        m.frame.gpr[RCX] = SIZE;
+        m.frame.gpr[RDX] = dest;
+        m.frame.gpr[R8] = ATTR;
+        m.frame.gpr[R9] = GUID;
+        m.frame.gpr[RSP] = SP;
+        m.ram.write(SP + 40, &DEST.to_le_bytes()).unwrap();
+        fw.dispatch(m).map(|()| m.frame.gpr[RAX])
+    };
+    assert_eq!(query(&mut fw, &mut m, 0), Ok(SMALL));
+    let len = m.ram.word(SIZE).unwrap();
+    let stride = m.ram.word(GUID).unwrap();
+    assert_eq!(stride, 48);
+    assert_eq!(m.ram.read::<4>(DEST), Ok(1u32.to_le_bytes()));
+    assert_eq!(query(&mut fw, &mut m, MAP), Ok(0));
+    let first_key = m.ram.word(ATTR).unwrap();
+    let last = MAP + len - stride;
+    assert_eq!(m.ram.word(last), Ok(7));
+    assert_eq!(m.ram.word(last + 8), Ok(8 << 20));
+    assert_eq!(m.ram.word(last + 24), Ok(512));
+    m.rip = ALLOCATE_PAGES;
+    m.frame.gpr[RCX] = 0;
+    m.frame.gpr[RDX] = 6;
+    m.frame.gpr[R8] = 1;
+    m.frame.gpr[R9] = NAME;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(query(&mut fw, &mut m, MAP), Ok(SMALL));
+    assert_eq!(m.ram.word(SIZE), Ok(len + stride));
+    assert_eq!(query(&mut fw, &mut m, MAP), Ok(0));
+    let key = m.ram.word(ATTR).unwrap();
+    assert_ne!(first_key, key);
+    assert_eq!(m.ram.word(last + 24), Ok(511));
+    assert_eq!(m.ram.word(last + stride), Ok(6));
+    assert_eq!(m.ram.word(last + stride + 8), Ok(end - 4096));
+    assert_eq!(m.ram.word(last + stride + 32), Ok(8 | 1 << 63));
+    m.rip = FREE_PAGES;
+    m.frame.gpr[RCX] = end - 4096;
+    m.frame.gpr[RDX] = 1;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert!(matches!(
+        query(&mut fw, &mut m, end - 16),
+        Err(Error::PageFault(_))
+    ));
+    assert_eq!(m.ram.word(ATTR), Ok(key));
+    assert_eq!(m.ram.word(SIZE), Ok(len + stride));
+    assert_eq!(query(&mut fw, &mut m, MAP), Ok(0));
+    assert_ne!(m.ram.word(ATTR).unwrap(), key);
+    assert_eq!(m.ram.word(SIZE), Ok(len));
+    assert_eq!(m.ram.word(last + 24), Ok(512));
+}

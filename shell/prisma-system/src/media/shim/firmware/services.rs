@@ -24,6 +24,7 @@ type Result<T> = std::result::Result<T, Error>;
 use super::console;
 mod fs;
 mod pages;
+pub(crate) const GET_MAP: u64 = 0x16330;
 mod protocols;
 pub(crate) const OPEN_PROTOCOL: u64 = 0x16430;
 pub(crate) const CLOSE_PROTOCOL: u64 = 0x16440;
@@ -325,6 +326,7 @@ impl<'a> Services<'a> {
                         | ADD_PROTOCOLS
                         | REMOVE_PROTOCOLS
                         | ALLOCATE_PAGES
+                        | GET_MAP
                         | FREE_PAGES
                         | INSTALL_TABLE
                         | ALLOCATE_POOL
@@ -342,6 +344,7 @@ impl<'a> Services<'a> {
             GET_VARIABLE => self.variable(m)?,
             SET_VARIABLE => self.set_variable(m)?,
             ALLOCATE_PAGES => self.memory.allocate(m)?,
+            GET_MAP => self.memory.get_map(m)?,
             FREE_PAGES => self.memory.free(m)?,
             INSTALL_TABLE => self.memory.configure(m)?,
             ALLOCATE_POOL => self.allocate(m)?,

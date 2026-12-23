@@ -96,3 +96,23 @@ fn verified_lab_image_efi_shim_transfers_control_to_grub() {
     #[cfg(target_arch = "aarch64")]
     assert!(report.jit > 0);
 }
+
+#[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "android")))]
+#[test]
+fn verified_lab_image_efi_grub_finds_modules_and_reads_memory_map() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let Some(media) = super::fixture() else {
+        return;
+    };
+    let dir = crate::block::tests::Sandbox::new();
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let fw = super::firmware::Services::with_store(&dir.0).unwrap();
+    let report = media
+        .run_until(super::Checkpoint::GrubRva(0x6d54), fw)
+        .unwrap();
+    println!("GRUB memory={:#x} {report:?}", report.rip);
+    assert_eq!(report.maps, 1);
+    assert!(report.grub_steps > 530);
+    #[cfg(target_arch = "aarch64")]
+    assert!(report.jit > 0);
+}

@@ -4,6 +4,7 @@ use super::{Result, EXHAUSTED, INVALID, MISSING};
 use crate::events::Machine;
 use prisma_runtime::executor::gpr::{R8, R9, RCX, RDX};
 
+mod map;
 const START: u64 = 8 << 20;
 const PAGE: u64 = 4096;
 const CONFIG: u64 = 0x22000;
@@ -12,6 +13,7 @@ const MAX_TABLES: usize = 64;
 #[derive(Default)]
 pub(super) struct Memory {
     pages: Vec<Option<u32>>,
+    key: u64,
     tables: Vec<([u8; 16], u64)>,
 }
 
@@ -72,6 +74,7 @@ impl Memory {
         let base = START + first as u64 * PAGE;
         m.store(out, &base.to_le_bytes(), 0)?;
         self.pages[first..first + n].fill(Some(kind));
+        self.key = self.key.wrapping_add(1);
         Ok(0)
     }
 
@@ -93,6 +96,7 @@ impl Memory {
         }
         m.ram.region_mut(base, (count * PAGE) as usize)?.fill(0);
         range.fill(None);
+        self.key = self.key.wrapping_add(1);
         Ok(0)
     }
 

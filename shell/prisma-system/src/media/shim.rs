@@ -218,7 +218,14 @@ pub struct Startup {
     pub protocols: usize,
     pub grub_entry: u64,
     pub grub_steps: usize,
+    pub maps: usize,
 }
+#[derive(Clone, Copy)]
+enum Checkpoint {
+    Address(u64),
+    GrubRva(u64),
+}
+
 const INITIALIZED: u64 = BASE + 0x27560;
 const RETURN: u64 = 0x1f000;
 impl BootMedia {
@@ -241,20 +248,26 @@ impl BootMedia {
     /// Stop after the original GRUB has saved both EFI arguments and called its main routine.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn start_grub_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
-        self.run_until(None, firmware::Services::with_store(dir)?)
+        self.run_until(
+            Checkpoint::GrubRva(0x8e92),
+            firmware::Services::with_store(dir)?,
+        )
     }
 
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
-        self.run_until(Some(stop), fw)
+        self.run_until(Checkpoint::Address(stop), fw)
     }
 
     fn run_until<'a>(
         &'a self,
-        target: Option<u64>,
+        target: Checkpoint,
         mut fw: firmware::Services<'a>,
     ) -> std::io::Result<Startup> {
         let mut code = 0..0;
-        let mut stop = target.unwrap_or(RETURN);
+        let mut stop = match target {
+            Checkpoint::Address(addr) => addr,
+            Checkpoint::GrubRva(_) => RETURN,
+        };
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
         let mut report = Startup::default();
@@ -276,8 +289,8 @@ impl BootMedia {
                 code = grub::admit(&m, self)
                     .map_err(|e| std::io::Error::other(format!("GRUB entry {e:?} {report:?}")))?;
                 report.grub_entry = pc;
-                if target.is_none() {
-                    stop = pc - 0x1000 + 0x8e92;
+                if let Checkpoint::GrubRva(rva) = target {
+                    stop = pc - 0x1000 + rva;
                 }
             }
             let in_grub = code.contains(&pc);
@@ -307,6 +320,7 @@ impl BootMedia {
                         report.allocations += usize::from(m.frame.gpr[RAX] == 0)
                     }
                     firmware::FREE_POOL => report.releases += usize::from(m.frame.gpr[RAX] == 0),
+                    firmware::GET_MAP => report.maps += usize::from(m.frame.gpr[RAX] == 0),
                     firmware::LOCATE_HANDLE => report.lookups += 1,
                     _ => {}
                 }
@@ -324,12 +338,16 @@ impl BootMedia {
             report.steps += 1;
             report.grub_steps += usize::from(in_grub);
         }
-        if target.is_none() {
+        if let Checkpoint::GrubRva(rva) = target {
             let base = report.grub_entry.saturating_sub(0x1000);
             if report.grub_steps == 0
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
-                || m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
+                || rva == 0x8e92 && m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
+                || rva == 0x6d54
+                    && (report.maps == 0
+                        || m.frame.gpr[RAX] as u32 != 1
+                        || m.ram.word(base + 0x1d1e8) != Ok(base + 0x1f000))
             {
                 return Err(std::io::Error::other(format!("GRUB handoff {report:?}")));
             }
