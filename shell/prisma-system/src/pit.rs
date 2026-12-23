@@ -132,12 +132,71 @@ impl Pit {
     }
 }
 
+// Mode 3 alternates halves of a divisor. An odd extra tick belongs to OUT high.
+#[derive(Default)]
+struct Square {
+    period: u64,
+    origin: u64,
+    starts_low: bool,
+    pending: Option<(u64, u64, bool)>,
+}
+
+impl Square {
+    fn update(&mut self, now: u64) {
+        if let Some((edge, period, high)) = self.pending {
+            if now >= edge {
+                self.period = period;
+                self.origin = edge;
+                self.pending = None;
+                self.starts_low = !high;
+            }
+        }
+    }
+
+    fn phase(&self, now: u64) -> (bool, u64) {
+        if self.period == 0 || now < self.origin {
+            return (true, 0);
+        }
+        let high = self.period.div_ceil(2);
+        let offset = if self.starts_low { high } else { 0 };
+        let tick = (now - self.origin + offset) % self.period;
+        if tick < high {
+            (true, high - tick)
+        } else {
+            (false, self.period - tick)
+        }
+    }
+
+    fn load(&mut self, now: u64, period: u64, gate: bool) {
+        let (high, left) = self.phase(now);
+        if gate && left > 0 {
+            // A new divisor takes effect at the end of the current half-cycle.
+            self.pending = Some((now + left, period, !high));
+        } else {
+            *self = Self {
+                period,
+                origin: now + 1,
+                ..Self::default()
+            };
+        }
+    }
+
+    fn restart(&mut self, now: u64) {
+        if let Some((_, period, _)) = self.pending.take() {
+            self.period = period;
+        }
+        self.starts_low = false;
+        self.origin = now + 1;
+    }
+}
+
 // Counter 2 is wired to the PC speaker gate on the EFI board. Binary mode
 // zero counts only while GATE is high. OUT stays high after terminal count.
 #[derive(Default)]
 pub(super) struct Counter2 {
     port: u8,
     programmed: bool,
+    square: Option<Square>,
     low: Option<u8>,
     remaining: Option<u64>,
     last: u64,
@@ -157,8 +216,12 @@ impl Counter2 {
             }
         }
         self.last = now;
+        if let Some(s) = &mut self.square {
+            s.update(now);
+        }
         match (port, value) {
-            (COMMAND, Some(0xb0)) => {
+            (COMMAND, Some(cmd @ (0xb0 | 0xb6))) => {
+                self.square = (cmd == 0xb6).then(Square::default);
                 self.programmed = true;
                 self.low = None;
                 self.remaining = None;
@@ -166,18 +229,66 @@ impl Counter2 {
             (0x42, Some(v)) if self.programmed => {
                 if let Some(low) = self.low.take() {
                     let n = u16::from_le_bytes([low, v]);
-                    self.remaining = Some(if n == 0 { 65536 } else { u64::from(n) });
+                    let period = if n == 0 { 65536 } else { u64::from(n) };
+                    if let Some(s) = &mut self.square {
+                        if period == 1 {
+                            return Err(Error::Port(port));
+                        }
+                        s.load(now, period, self.port & 1 != 0);
+                    } else {
+                        self.remaining = Some(period);
+                    }
                 } else {
                     self.remaining = None;
                     self.low = Some(v);
                 }
             }
-            (0x61, Some(v)) => self.port = v & 3,
-            (0x61, None) => return Ok(self.port | (u8::from(self.remaining == Some(0)) << 5)),
+            (0x61, Some(v)) => {
+                if (v ^ self.port) & 1 != 0 {
+                    if let Some(s) = &mut self.square {
+                        s.restart(now);
+                    }
+                }
+                self.port = v & 3;
+            }
+            (0x61, None) => {
+                let high = match &self.square {
+                    Some(s) => self.port & 1 == 0 || s.phase(now).0,
+                    None => self.remaining == Some(0),
+                };
+                return Ok(self.port | (u8::from(high) << 5));
+            }
             _ => return Err(Error::Port(port)),
         }
         Ok(0)
     }
+}
+
+#[test]
+fn efi_grub_speaker_square_wave_gate_reload_and_mode_switch() {
+    let mut c = Counter2::default();
+    let mut access = |port, value, tick| c.access(port, value, cycles_at(tick));
+    access(COMMAND, Some(0xb6), 0).unwrap();
+    access(0x42, Some(5), 0).unwrap();
+    access(0x42, Some(0), 0).unwrap();
+    assert_eq!(access(0x61, None, 8), Ok(32));
+    access(0x61, Some(3), 10).unwrap();
+    for (tick, out) in [(11, 35), (13, 35), (14, 3), (15, 3), (16, 35)] {
+        assert_eq!(access(0x61, None, tick), Ok(out));
+    }
+    access(0x42, Some(4), 17).unwrap();
+    access(0x42, Some(0), 17).unwrap();
+    for (tick, out) in [(18, 35), (19, 3), (20, 3), (21, 35), (23, 3)] {
+        assert_eq!(access(0x61, None, tick), Ok(out));
+    }
+    access(0x61, Some(2), 23).unwrap();
+    assert_eq!(access(0x61, None, 23), Ok(34));
+    access(0x61, Some(1), 25).unwrap();
+    assert_eq!(access(0x61, None, 27), Ok(33));
+    assert_eq!(access(0x61, None, 28), Ok(1));
+    access(COMMAND, Some(0xb0), 29).unwrap();
+    assert_eq!(access(0x61, None, 29), Ok(1));
+    assert_eq!(access(COMMAND, Some(0xb4), 30), Err(Error::Port(COMMAND)));
 }
 
 #[test]
