@@ -1903,3 +1903,20 @@ Este control local cubre el catálogo, la partición y ambos ejecutables.
 La verificación de la firma del medio completo es independiente. Al
 añadir servicios UEFI seguir la [especificación de acceso al medio](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html).
 Mantener el arranque directo de 3.9 como prueba separada.
+
+### Primera llamada del cargador a servicios de arranque
+
+El laboratorio usa el intérprete de Prisma en x86-64 y habilita el JIT
+en AArch64. En ambos casos utiliza Machine y las mismas tablas de páginas
+del arranque directo. Solo acepta BOOTX64.EFI del medio verificado. Su
+entrada PE tiene una reubicación ABSOLUTE sin efecto. El propio cargador
+ejecuta el bucle de reubicación dinámica.
+
+El [formato de las tablas UEFI](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html)
+define las cabeceras, los punteros del invitado y el CRC. El ensayo
+expone únicamente [HandleProtocol](https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html)
+para la [imagen cargada](https://uefi.org/specs/UEFI/2.10/09_Protocols_EFI_Loaded_Image.html).
+Las entradas restantes quedan nulas. La CPU ejecuta la llamada indirecta
+y el retorno x86. El servicio en Rust comprueba el privilegio y los
+argumentos mediante la MMU. Todos los datos viven en la máquina de esa
+prueba. Aún no hay firmware completo ni ejecución de GRUB.

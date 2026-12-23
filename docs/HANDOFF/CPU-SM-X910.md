@@ -4,6 +4,67 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · primera consulta de BOOTX64.EFI en WSL
+
+Prisma ejecutó la entrada amd64 original y una consulta a los servicios
+de arranque en pruebas Rust de laboratorio. Falta arrancar por UEFI
+hasta GRUB, Linux y el medio Live. La prueba está fuera del APK y solo
+se compila con las pruebas de prisma-system.
+
+El [ensayo](../../shell/prisma-system/src/media/shim.rs) carga las diez
+secciones de la imagen verificada en 8 MiB de RAM del invitado. El cambio
+`8ccbe97f` comparte con Linux las tablas de páginas y la GDT. Se comprobó
+el rechazo de páginas parciales y el límite de la última página.
+
+- En WSL el intérprete de Prisma ejecutó 47 921 pasos desde 0x225000
+  hasta 0x2274a3, la entrada de efi_main. Verificó los argumentos, la
+  pila, el retorno, RAX y las 4778 reubicaciones de la sección .rela
+  frente a los sumandos del archivo inalterado.
+- En `cf19792f`, el [servicio en Rust](../../shell/prisma-system/src/media/shim/firmware.rs)
+  resolvió una consulta de la imagen cargada desde InitializeLib.
+  En el paso 47 992 la CPU llegó a 0x28600b. El valor de PoolAllocationType
+  en la RAM pasó de 4 a 2 al leer ImageDataType. Se verificaron también
+  CRC, identificador desconocido, protocolo ausente, acceso sin privilegio
+  y salida fuera del mapeo. Ambos ensayos en WSL registraron jit=0.
+- Continuar por el acceso de EFIDebugVariable a GetVariable en 0x285f72.
+  Preparar un almacén del invitado y probar consulta, ausencia y tamaño
+  insuficiente sin alterar el binario. Faltan los demás servicios y el
+  acceso al sistema de archivos del medio desde el firmware.
+
+Con la variable PRISMA_LAB_ISO exportada y apuntando al archivo original,
+ejecutar la prueba de lectura de la sección siguiente con `-- --nocapture`.
+Verificar que aparezcan tanto `shim steps=47921` como
+`shim HandleProtocol calls=1 steps=47992`. Sin imagen, las pruebas
+condicionales no proporcionan evidencia del cargador.
+
+Para repetir en Android con el NDK configurado en WSL se usa el comando
+
+```bash
+cargo +stable test --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --lib --no-run --release --target aarch64-linux-android
+```
+
+El binario de prueba sys003cv-system-tests tiene SHA-256
+`934decacc4f6a6782cbd72dd39b50aa80fc90b8c91805b9b475c52adad7cacba`. Copiar el binario y la partición del
+bloque 479, SHA-256 `9b056904780d8c71d8399c00b1dc48266eb51941694a6f5d0571b3ff22c637db`,
+a una carpeta temporal propia en la SM-X910. Verificar ambas huellas,
+modo 0700 para carpeta y ejecutable y 0400 para efi.img. En esa carpeta
+
+```sh
+PRISMA_LAB_ESP=./efi.img ./sys003cv-system-tests efi_ --nocapture --test-threads=1
+```
+
+Exigir las dos trazas y jit positivo en ARM64. Retirar solo los archivos
+propios y la carpeta vacía tras guardar registro y código de salida.
+La partición permite comprobar el cargador por separado del lector de ISO.
+ADB dejó de detectar la SM-X910 antes de la prueba física de 3.10.
+
+Registros en ~/prisma-logs/F3-WN-019-20261221. En sys003cuFinalTest y
+sys003cuFinalAsan pasaron 360 pruebas de prisma-system, incluida la
+ruta compartida con Linux. En sys003cvFinalTest pasaron 363 y en
+sys003cvFinalAsan las ocho de media con detección de fugas. Formato,
+Clippy local y cruzado, pruebas y compilación ARM64 terminaron en 0.
+
 ## Paso 3.10 en curso · lectura de la ISO en Rust
 
 El [lector](../../shell/prisma-system/src/media.rs) de `f48f6c95`

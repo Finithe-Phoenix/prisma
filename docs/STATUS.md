@@ -58,8 +58,9 @@ En 3.9 la shell del initramfs original de Parrot respondió por COM1
 en la SM-X910 y confirmó x86_64, 7.2.11+parrot7.1-amd64 e init como
 PID 1. La prueba en Rust tardó 872,30 s fuera del APK. Se detuvo
 antes de montar el medio Live. En 3.10 Prisma ya lee el catálogo El Torito y
-verifica BOOTX64.EFI y GRUBX64.EFI desde la ISO en WSL. Sigue la
-ejecución del cargador con firmware UEFI en el invitado.
+verifica BOOTX64.EFI y GRUBX64.EFI desde la ISO en WSL. El intérprete de
+Prisma ejecutó la entrada de BOOTX64.EFI y su primera consulta
+HandleProtocol. Continuar con GetVariable y validar el JIT en ARM64.
 Superó la modificación de código de una llamada y la consulta PCI temprana
 sobre un bus vacío. Ese perfil sigue sin dispositivos PCI en el APK.
 Se comprobaron cambios de CR3, accesos por GS, carga de la IDT y
