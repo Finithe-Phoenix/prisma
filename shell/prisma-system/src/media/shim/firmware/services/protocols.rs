@@ -6,7 +6,10 @@ const LIMIT: usize = 64;
 const BATCH: usize = 16;
 
 #[derive(Default)]
-pub(super) struct Protocols(Vec<(u64, Guid, u64)>);
+pub(super) struct Protocols {
+    entries: Vec<(u64, Guid, u64)>,
+    opens: Vec<Open>,
+}
 
 fn arg(m: &mut Machine, i: usize) -> Result<u64> {
     if let Some(&reg) = [RCX, RDX, R8, R9].get(i) {
@@ -22,7 +25,7 @@ fn arg(m: &mut Machine, i: usize) -> Result<u64> {
 impl Services<'_> {
     fn handles(&self) -> Vec<u64> {
         let mut handles = vec![HANDLE, DEVICE, console::HANDLE];
-        for &(h, _, _) in &self.protocols.0 {
+        for &(h, _, _) in &self.protocols.entries {
             if !handles.contains(&h) {
                 handles.push(h);
             }
@@ -38,7 +41,7 @@ impl Services<'_> {
             (DEVICE, DEVICE_PATH) => Some(CD_PATH),
             _ => self
                 .protocols
-                .0
+                .entries
                 .iter()
                 .find(|&&(handle, g, _)| h == handle && g == key)
                 .map(|x| x.2),
@@ -91,6 +94,7 @@ impl Services<'_> {
                 .into_iter()
                 .find_map(|h| self.interface(h, key))
             else {
+                m.store(out, &0u64.to_le_bytes(), 0)?;
                 return Ok(MISSING);
             };
             ptr
@@ -148,7 +152,7 @@ impl Services<'_> {
                 if key == DEVICE_PATH {
                     return Ok(UNSUPPORTED);
                 }
-            } else if !self.protocols.0.contains(&entry) {
+            } else if !self.protocols.entries.contains(&entry) {
                 return Ok(INVALID);
             }
             batch.push(entry);
@@ -157,18 +161,100 @@ impl Services<'_> {
             return Ok(INVALID);
         }
         if install {
-            if batch.len() + self.protocols.0.len() > LIMIT {
+            if batch.len() + self.protocols.entries.len() > LIMIT {
                 return Ok(EXHAUSTED);
             }
             m.store(first, &h.to_le_bytes(), 0)?;
-            self.protocols.0.extend(batch);
+            self.protocols.entries.extend(batch);
         } else {
-            self.protocols.0.retain(|item| !batch.contains(item));
+            self.protocols.entries.retain(|item| !batch.contains(item));
+            self.protocols
+                .opens
+                .retain(|o| !batch.iter().any(|&(h, g, _)| h == o.handle && g == o.guid));
         }
         Ok(0)
     }
 
     pub(crate) fn installed(&self) -> usize {
-        self.protocols.0.len()
+        self.protocols.entries.len()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Open {
+    handle: u64,
+    guid: Guid,
+    agent: u64,
+    controller: u64,
+    attributes: u32,
+}
+
+impl Services<'_> {
+    pub(super) fn access(&mut self, m: &mut Machine) -> Result<u64> {
+        let handle = m.frame.gpr[RCX];
+        let key = m.frame.gpr[RDX];
+        let handles = self.handles();
+        if key == 0 || !handles.contains(&handle) {
+            return Ok(INVALID);
+        }
+        let guid = m.load::<16>(key, 0)?;
+        if m.rip == CLOSE_PROTOCOL {
+            let agent = m.frame.gpr[R8];
+            let controller = m.frame.gpr[R9];
+            if !handles.contains(&agent) || controller != 0 && !handles.contains(&controller) {
+                return Ok(INVALID);
+            }
+            let n = self.protocols.opens.len();
+            self.protocols.opens.retain(|o| {
+                (o.handle, o.guid, o.agent, o.controller) != (handle, guid, agent, controller)
+            });
+            return Ok(if self.protocols.opens.len() == n {
+                MISSING
+            } else {
+                0
+            });
+        }
+        let out = m.frame.gpr[R8];
+        let agent = m.frame.gpr[R9];
+        let controller = arg(m, 4)?;
+        let attributes = arg(m, 5)? as u32;
+        if !matches!(attributes, 1 | 2 | 4) {
+            return Ok(if matches!(attributes, 8 | 16 | 32 | 48) {
+                UNSUPPORTED
+            } else {
+                INVALID
+            });
+        }
+        let test = attributes == 4;
+        if !test && out == 0
+            || agent != 0 && !handles.contains(&agent)
+            || controller != 0 && !handles.contains(&controller)
+        {
+            return Ok(INVALID);
+        }
+        let Some(ptr) = self.interface(handle, guid) else {
+            if !test {
+                m.store(out, &0u64.to_le_bytes(), 0)?;
+            }
+            return Ok(UNSUPPORTED);
+        };
+        let open = Open {
+            handle,
+            guid,
+            agent,
+            controller,
+            attributes,
+        };
+        let record = agent != 0 && !self.protocols.opens.contains(&open);
+        if record && self.protocols.opens.len() == LIMIT {
+            return Ok(EXHAUSTED);
+        }
+        if !test {
+            m.store(out, &ptr.to_le_bytes(), 0)?;
+        }
+        if record {
+            self.protocols.opens.push(open);
+        }
+        Ok(0)
     }
 }

@@ -59,6 +59,8 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     boot[40..48].copy_from_slice(&ALLOCATE_PAGES.to_le_bytes());
     boot[48..56].copy_from_slice(&FREE_PAGES.to_le_bytes());
     boot[192..200].copy_from_slice(&INSTALL_TABLE.to_le_bytes());
+    boot[280..288].copy_from_slice(&OPEN_PROTOCOL.to_le_bytes());
+    boot[288..296].copy_from_slice(&CLOSE_PROTOCOL.to_le_bytes());
     boot[320..328].copy_from_slice(&LOCATE_PROTOCOL.to_le_bytes());
     boot[328..336].copy_from_slice(&ADD_PROTOCOLS.to_le_bytes());
     boot[336..344].copy_from_slice(&REMOVE_PROTOCOLS.to_le_bytes());
@@ -104,6 +106,8 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     // The CPU executes RET itself, including its stack and paging checks.
     for addr in [
         HANDLE_PROTOCOL,
+        OPEN_PROTOCOL,
+        CLOSE_PROTOCOL,
         LOCATE_PROTOCOL,
         ADD_PROTOCOLS,
         REMOVE_PROTOCOLS,

@@ -25,6 +25,8 @@ use super::console;
 mod fs;
 mod pages;
 mod protocols;
+pub(crate) const OPEN_PROTOCOL: u64 = 0x16430;
+pub(crate) const CLOSE_PROTOCOL: u64 = 0x16440;
 pub(crate) const LOCATE_PROTOCOL: u64 = 0x16400;
 pub(crate) const ADD_PROTOCOLS: u64 = 0x16410;
 pub(crate) const REMOVE_PROTOCOLS: u64 = 0x16420;
@@ -317,6 +319,8 @@ impl<'a> Services<'a> {
                         | GET_VARIABLE
                         | QUERY_INFO
                         | SET_VARIABLE
+                        | OPEN_PROTOCOL
+                        | CLOSE_PROTOCOL
                         | LOCATE_PROTOCOL
                         | ADD_PROTOCOLS
                         | REMOVE_PROTOCOLS
@@ -343,6 +347,7 @@ impl<'a> Services<'a> {
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => self.locate(m)?,
+            OPEN_PROTOCOL | CLOSE_PROTOCOL => self.access(m)?,
             HANDLE_PROTOCOL | LOCATE_PROTOCOL => self.lookup(m)?,
             ADD_PROTOCOLS | REMOVE_PROTOCOLS => self.change_protocols(m)?,
             _ => return Err(Error::Unsupported),

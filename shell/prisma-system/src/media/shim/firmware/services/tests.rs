@@ -393,3 +393,34 @@ fn efi_protocol_batch_round_trips_guest_pointers_and_rolls_back() {
     m.rip = HANDLE_PROTOCOL;
     assert_eq!(call(&mut fw, &mut m), INVALID);
 }
+
+#[test]
+fn efi_open_protocol_for_grub_validates_outputs_and_tracks_the_agent() {
+    let (mut m, mut fw) = fixture();
+    m.rip = m.ram.word(super::super::BOOT + 280).unwrap();
+    m.frame.gpr[RCX] = HANDLE;
+    m.frame.gpr[RDX] = GUID;
+    m.frame.gpr[R8] = DEST;
+    m.frame.gpr[R9] = HANDLE;
+    m.ram.write(SP + 40, &0u64.to_le_bytes()).unwrap();
+    m.ram.write(SP + 48, &2u64.to_le_bytes()).unwrap();
+    m.ram.write(DEST, &u64::MAX.to_le_bytes()).unwrap();
+    assert_eq!(call(&mut fw, &mut m), UNSUPPORTED);
+    assert_eq!(m.ram.word(DEST), Ok(0));
+    m.ram.write(GUID, &LOADED_IMAGE).unwrap();
+    m.frame.gpr[R8] = (8 << 20) - 1;
+    assert!(matches!(fw.dispatch(&mut m), Err(Error::PageFault(_))));
+    m.frame.gpr[R8] = DEST;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(m.ram.word(DEST), Ok(IMAGE));
+    m.ram.write(SP + 48, &4u64.to_le_bytes()).unwrap();
+    m.frame.gpr[R8] = 0;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    m.rip = m.ram.word(super::super::BOOT + 288).unwrap();
+    m.frame.gpr[R8] = DEVICE;
+    m.frame.gpr[R9] = 0;
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+    m.frame.gpr[R8] = HANDLE;
+    assert_eq!(call(&mut fw, &mut m), 0);
+    assert_eq!(call(&mut fw, &mut m), MISSING);
+}
