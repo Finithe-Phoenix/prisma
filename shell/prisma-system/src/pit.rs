@@ -199,6 +199,9 @@ pub(super) struct Counter2 {
     square: Option<Square>,
     low: Option<u8>,
     remaining: Option<u64>,
+    terminal: bool,
+    high_next: bool,
+    latched: Option<u16>,
     last: u64,
 }
 
@@ -212,7 +215,14 @@ impl Counter2 {
         let now = ticks_at(cycles);
         if self.port & 1 != 0 {
             if let Some(left) = &mut self.remaining {
-                *left = left.saturating_sub(now.saturating_sub(self.last));
+                let ticks = now.saturating_sub(self.last);
+                // Mode 0 keeps counting modulo 65536 after OUT rises.
+                if ticks >= *left {
+                    self.terminal = true;
+                    *left = left.wrapping_sub(ticks) & 0xffff;
+                } else {
+                    *left -= ticks;
+                }
             }
         }
         self.last = now;
@@ -223,10 +233,33 @@ impl Counter2 {
             (COMMAND, Some(cmd @ (0xb0 | 0xb6))) => {
                 self.square = (cmd == 0xb6).then(Square::default);
                 self.programmed = true;
+                self.high_next = false;
+                self.latched = None;
+                self.terminal = false;
                 self.low = None;
                 self.remaining = None;
             }
+            (COMMAND, Some(0x80..=0x8f)) if self.remaining.is_some() => {
+                self.latched
+                    .get_or_insert(self.remaining.ok_or(Error::Port(port))? as u16);
+            }
+            (0x42, None) if self.square.is_none() => {
+                let count = self
+                    .latched
+                    .or(self.remaining.map(|n| n as u16))
+                    .ok_or(Error::Port(port))?;
+                // Without a latch, the two bytes sample separate clock instants.
+                let byte = if self.high_next {
+                    self.latched = None;
+                    (count >> 8) as u8
+                } else {
+                    count as u8
+                };
+                self.high_next = !self.high_next;
+                return Ok(byte);
+            }
             (0x42, Some(v)) if self.programmed => {
+                self.terminal = false;
                 if let Some(low) = self.low.take() {
                     let n = u16::from_le_bytes([low, v]);
                     let period = if n == 0 { 65536 } else { u64::from(n) };
@@ -254,7 +287,7 @@ impl Counter2 {
             (0x61, None) => {
                 let high = match &self.square {
                     Some(s) => self.port & 1 == 0 || s.phase(now).0,
-                    None => self.remaining == Some(0),
+                    None => self.terminal,
                 };
                 return Ok(self.port | (u8::from(high) << 5));
             }
@@ -402,4 +435,30 @@ mod tests {
             assert_eq!(m.frame.gpr[0], 0xabcd00 | u64::from(b));
         }
     }
+}
+
+#[test]
+fn efi_linux_pit_channel_two_reads_live_or_latched_low_and_high_bytes() {
+    let mut c = Counter2::default();
+    let mut access = |port, value, tick| c.access(port, value, cycles_at(tick));
+    assert_eq!(access(0x42, None, 0), Err(Error::Port(0x42)));
+    for (p, v) in [(0x61, 1), (COMMAND, 0xb0), (0x42, 0xff), (0x42, 0xff)] {
+        access(p, Some(v), 0).unwrap();
+    }
+    assert_eq!(access(0x42, None, 0), Ok(0xff));
+    assert_eq!(access(0x42, None, 256), Ok(0xfe));
+    access(COMMAND, Some(0x80), 257).unwrap();
+    access(COMMAND, Some(0x80), 513).unwrap();
+    assert_eq!(access(0x42, None, 514), Ok(0xfe));
+    assert_eq!(access(0x42, None, 515), Ok(0xfe));
+    access(0x61, Some(0), 516).unwrap();
+    assert_eq!(access(0x42, None, 800), Ok(0xfb));
+    assert_eq!(access(0x42, None, 900), Ok(0xfd));
+    access(0x61, Some(1), 1000).unwrap();
+    assert_eq!(access(0x61, None, 66019), Ok(0x21));
+    assert_eq!(access(0x42, None, 66020), Ok(0xff));
+    assert_eq!(access(0x42, None, 66020), Ok(0xff));
+    assert_eq!(access(0x61, None, 66020), Ok(0x21));
+    access(COMMAND, Some(0xb0), 66021).unwrap();
+    assert_eq!(access(0x61, None, 66021), Ok(1));
 }
