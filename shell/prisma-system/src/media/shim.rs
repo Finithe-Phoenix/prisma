@@ -17,6 +17,7 @@ const MAIN: u64 = BASE + 0x274a3;
 const SP: u64 = 0x7f_ffd8;
 mod firmware;
 mod grub;
+mod modules;
 use firmware::{HANDLE, TABLE};
 
 fn load(media: &BootMedia) -> Result<Machine, Error> {
@@ -224,6 +225,8 @@ pub struct Startup {
     pub map_accepted: bool,
     pub grub_heap_pages: u64,
     pub clock_scale: u32,
+    pub modules: usize,
+    pub module_steps: usize,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -278,6 +281,7 @@ impl BootMedia {
         mut fw: firmware::Services<'a>,
     ) -> std::io::Result<Startup> {
         let mut code = 0..0;
+        let mut modules = modules::Modules::default();
         let mut stop = match target {
             Checkpoint::Address(addr) => addr,
             Checkpoint::GrubRva(_) => RETURN,
@@ -289,7 +293,12 @@ impl BootMedia {
         m.ram
             .write(SP, &RETURN.to_le_bytes())
             .map_err(|_| std::io::Error::other("EFI stack"))?;
-        while m.rip != stop {
+        // GRUB visits this loop tail for every object, even those with no init.
+        while m.rip != stop
+            || (matches!(target, Checkpoint::GrubRva(0x8ff7))
+                && m.rip != RETURN
+                && report.modules < 40)
+        {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
@@ -308,6 +317,8 @@ impl BootMedia {
             if code.is_empty() && pc >= 8 << 20 && report.grub_bytes == self.grubx64().len() {
                 code = grub::admit(&m, self)
                     .map_err(|e| std::io::Error::other(format!("GRUB entry {e:?} {report:?}")))?;
+                modules = modules::Modules::index(self)
+                    .map_err(|e| std::io::Error::other(format!("GRUB modules {e:?}")))?;
                 report.grub_entry = pc;
                 if let Checkpoint::GrubRva(rva) = target {
                     stop = pc - 0x1000 + rva;
@@ -317,7 +328,16 @@ impl BootMedia {
             if in_grub && pc == code.start + (0x6d54 - 0x1000) {
                 report.map_accepted = report.maps > 0 && m.frame.gpr[RAX] as u32 == 1;
             }
-            if !in_grub && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
+            // At this return point the guest has resolved the ELF and has
+            // yet to load the module's init pointer into RAX.
+            if in_grub && pc == code.start + (0x4940 - 0x1000) && m.frame.gpr[RAX] != 0 {
+                modules
+                    .register(&m, code.start - 0x1000, m.frame.gpr[RAX])
+                    .map_err(|e| std::io::Error::other(format!("GRUB link {e:?} {report:?}")))?;
+                report.modules += 1;
+            }
+            let in_module = !in_grub && pc >= 8 << 20 && modules.contains(pc);
+            if !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 fw.dispatch(&mut m).map_err(|e| {
                     std::io::Error::other(format!(
                         "EFI dispatch {e:?} {report:?} screen={:?} return={:#x}",
@@ -369,10 +389,11 @@ impl BootMedia {
             }
             report.steps += 1;
             report.grub_steps += usize::from(in_grub);
+            report.module_steps += usize::from(in_module);
         }
         if let Checkpoint::GrubRva(rva) = target {
             let base = report.grub_entry.saturating_sub(0x1000);
-            if rva == 0x8eb9 {
+            if matches!(rva, 0x8eb9 | 0x8ff7) {
                 report.clock_scale = u32::from_le_bytes(
                     m.ram
                         .read(base + 0x1dea0)
@@ -383,8 +404,9 @@ impl BootMedia {
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
                 || rva == 0x8e92 && m.ram.word(m.frame.gpr[RSP]) != Ok(base + 0x1017)
-                || rva == 0x8eb9 && report.clock_scale == 0
-                || matches!(rva, 0x640e | 0x8eb9)
+                || matches!(rva, 0x8eb9 | 0x8ff7) && report.clock_scale == 0
+                || rva == 0x8ff7 && report.module_steps == 0
+                || matches!(rva, 0x640e | 0x8eb9 | 0x8ff7)
                     && (!report.map_accepted
                         || report.grub_heap_pages < 8192
                         || report.pages < 8192
