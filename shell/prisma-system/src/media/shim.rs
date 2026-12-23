@@ -201,6 +201,7 @@ pub struct Startup {
     pub steps: usize,
     pub jit: usize,
     pub variables: usize,
+    pub updates: usize,
     pub found: usize,
     pub allocations: usize,
     pub releases: usize,
@@ -213,17 +214,22 @@ const RETURN: u64 = 0x1f000;
 impl BootMedia {
     /// Run only the hash-checked shim in the same isolated CPU as direct Linux.
     pub fn initialize_shim(&self) -> std::io::Result<Startup> {
-        self.run_to(INITIALIZED)
+        self.run_to(INITIALIZED, firmware::Services::new())
     }
 
     /// Continue until the pinned shim returns or a missing operation stops execution.
     pub fn trace_shim(&self) -> std::io::Result<Startup> {
-        self.run_to(RETURN)
+        self.run_to(RETURN, firmware::Services::new())
     }
 
-    fn run_to(&self, stop: u64) -> std::io::Result<Startup> {
+    /// Keep nonvolatile shim variables in a trusted, dedicated 0700 guest directory.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn trace_shim_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_to(RETURN, firmware::Services::with_store(dir)?)
+    }
+
+    fn run_to(&self, stop: u64, mut fw: firmware::Services) -> std::io::Result<Startup> {
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
-        let mut fw = firmware::Services::new();
         let mut report = Startup::default();
         let mut t = Translator::for_dispatch();
         m.ram
@@ -233,7 +239,7 @@ impl BootMedia {
             report.rip = m.rip;
             report.outstanding = fw.outstanding();
             let pc = m.rip;
-            if report.steps >= 250_000 {
+            if report.steps >= 3_000_000 {
                 return Err(std::io::Error::other(format!("EFI limit {report:?}")));
             }
             if !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
@@ -244,6 +250,7 @@ impl BootMedia {
                     ))
                 })?;
                 match pc {
+                    firmware::SET_VARIABLE => report.updates += usize::from(m.frame.gpr[RAX] == 0),
                     firmware::GET_VARIABLE => {
                         report.variables += 1;
                         report.found += usize::from(m.frame.gpr[RAX] == 0);
@@ -302,9 +309,42 @@ fn verified_lab_image_efi_shim_initializes_library() {
 fn verified_lab_image_efi_shim_formats_boot_diagnostics() {
     let Some(media) = fixture() else { return };
     // Enter the first policy update only after the shim has formatted its own log.
-    let report = media.run_to(BASE + 0x27644).unwrap();
+    let report = media
+        .run_to(BASE + 0x27644, firmware::Services::new())
+        .unwrap();
     assert_eq!(report.rip, BASE + 0x27644);
     assert!(report.steps > 48_317);
     assert_eq!(report.allocations - report.releases, report.outstanding);
     println!("shim before variable update {report:?}");
+}
+
+#[test]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn verified_lab_image_efi_shim_reopens_its_private_variables() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let Some(media) = fixture() else { return };
+    let dir = crate::block::tests::Sandbox::new();
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let boot = || {
+        media
+            .run_to(
+                BASE + 0x2794e,
+                firmware::Services::with_store(&dir.0).unwrap(),
+            )
+            .unwrap()
+    };
+    let first = boot();
+    let file = dir.0.join("prisma-efi.vars");
+    let saved = fs::read(&file).unwrap();
+    assert!(saved.len() > 40);
+    let second = boot();
+    println!("shim boot1 {first:?} boot2 {second:?}");
+    assert_eq!(first.rip, second.rip);
+    assert!(first.updates > 0 && second.found > first.found);
+    assert_eq!(fs::read(file).unwrap(), saved);
+    #[cfg(target_arch = "aarch64")]
+    assert!(first.jit > 0 && second.jit > 0);
 }

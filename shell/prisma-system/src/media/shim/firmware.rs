@@ -11,6 +11,13 @@ pub(super) const TABLE: u64 = 0x12000;
 const BOOT: u64 = 0x13000;
 const RUNTIME: u64 = 0x14000;
 const IMAGE: u64 = 0x15000;
+const DEVICE: u64 = 0x11000;
+const CD_PATH: u64 = 0x15100;
+const BOOT_PATH: u64 = 0x15200;
+const DEVICE_PATH: [u8; 16] = [
+    0x91, 0x6e, 0x57, 0x09, 0x3f, 0x6d, 0xd2, 0x11, 0x8e, 0x39, 0, 0xa0, 0xc9, 0x69, 0x72, 0x3b,
+];
+const END_NODE: [u8; 4] = [0x7f, 0xff, 4, 0];
 pub(super) const HANDLE_PROTOCOL: u64 = 0x16000;
 const LOADED_IMAGE: [u8; 16] = [
     0xa1, 0x31, 0x1b, 0x5b, 0x62, 0x95, 0xd2, 0x11, 0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b,
@@ -53,10 +60,30 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     seal(&mut boot, b"BOOTSERV");
     let mut rt = [0u8; 136];
     rt[72..80].copy_from_slice(&GET_VARIABLE.to_le_bytes());
+    rt[88..96].copy_from_slice(&SET_VARIABLE.to_le_bytes());
     seal(&mut rt, b"RUNTSERV");
     let mut image = [0u8; 96];
     image[..4].copy_from_slice(&0x1000u32.to_le_bytes());
     image[16..24].copy_from_slice(&TABLE.to_le_bytes());
+    image[24..32].copy_from_slice(&DEVICE.to_le_bytes());
+    image[32..40].copy_from_slice(&BOOT_PATH.to_le_bytes());
+    // The initial catalog entry is BIOS. The next one names the EFI partition.
+    let mut cd = [0u8; 28];
+    cd[..4].copy_from_slice(&[4, 2, 24, 0]);
+    cd[4..8].copy_from_slice(&1u32.to_le_bytes());
+    cd[8..16].copy_from_slice(&479u64.to_le_bytes());
+    let blocks = crate::media::IMAGE_SIZE / crate::media::BLOCK;
+    cd[16..24].copy_from_slice(&(blocks as u64).to_le_bytes());
+    cd[24..].copy_from_slice(&END_NODE);
+    m.ram.write(CD_PATH, &cd)?;
+    let mut path = vec![4, 4, 0, 0];
+    for c in r"\EFI\BOOT\BOOTX64.EFI".encode_utf16().chain([0]) {
+        path.extend_from_slice(&c.to_le_bytes());
+    }
+    let len = path.len() as u16;
+    path[2..4].copy_from_slice(&len.to_le_bytes());
+    path.extend_from_slice(&END_NODE);
+    m.ram.write(BOOT_PATH, &path)?;
     image[64..72].copy_from_slice(&base.to_le_bytes());
     image[72..80].copy_from_slice(&u64::from(size).to_le_bytes());
     image[80..84].copy_from_slice(&1u32.to_le_bytes()); // EfiLoaderCode
@@ -72,6 +99,7 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
         ALLOCATE_POOL,
         FREE_POOL,
         LOCATE_HANDLE,
+        SET_VARIABLE,
     ] {
         m.ram.write(addr, &[0xc3])?;
     }
@@ -119,4 +147,30 @@ fn efi_handle_protocol_requires_a_valid_call_and_mapped_output() {
     ));
     m.control.cpl = 3;
     assert_eq!(Services::new().dispatch(&mut m), Err(Error::Unsupported));
+}
+
+#[test]
+fn efi_device_path_identifies_the_catalog_partition_and_file() {
+    let mut m = Machine::try_new(8 << 20).unwrap();
+    install(&mut m, 0x200000, 0xde000).unwrap();
+    assert_eq!(m.ram.word(IMAGE + 24), Ok(DEVICE));
+    assert_eq!(m.ram.word(IMAGE + 32), Ok(BOOT_PATH));
+    assert_eq!(m.ram.word(CD_PATH + 8), Ok(479));
+    assert_eq!(m.ram.word(CD_PATH + 16), Ok(2112));
+    assert_eq!(m.ram.read::<4>(CD_PATH + 24), Ok(END_NODE));
+    let len = u16::from_le_bytes(m.ram.read(BOOT_PATH + 2).unwrap()) as usize;
+    let units = m
+        .ram
+        .region(BOOT_PATH + 4, len - 4)
+        .unwrap()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        String::from_utf16(&units).unwrap(),
+        "\\EFI\\BOOT\\BOOTX64.EFI\0"
+    );
+    assert_eq!(m.ram.read::<4>(BOOT_PATH + len as u64), Ok(END_NODE));
 }

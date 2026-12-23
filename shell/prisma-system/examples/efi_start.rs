@@ -25,6 +25,13 @@ fn main() -> io::Result<()> {
             "expected --trace",
         ));
     }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let report = if let Some(dir) = std::env::var_os("PRISMA_LAB_EFI_STATE") {
+        media.trace_shim_with_store(std::path::Path::new(&dir))?
+    } else {
+        media.trace_shim()?
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let report = media.trace_shim()?;
     println!("BOOTX64.EFI returned at {:#x} {report:?}", report.rip);
     Ok(())

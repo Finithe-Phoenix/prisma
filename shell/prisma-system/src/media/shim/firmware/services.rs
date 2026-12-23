@@ -1,5 +1,8 @@
 //! Services owned by one verified EFI image invocation.
-use super::{HANDLE, HANDLE_PROTOCOL, IMAGE, INVALID, LOADED_IMAGE, UNSUPPORTED};
+use super::{
+    CD_PATH, DEVICE, DEVICE_PATH, HANDLE, HANDLE_PROTOCOL, IMAGE, INVALID, LOADED_IMAGE,
+    UNSUPPORTED,
+};
 use crate::events::{Error, Machine};
 use prisma_runtime::executor::gpr::{R8, R9, RAX, RCX, RDX, RSP};
 use std::collections::BTreeMap;
@@ -18,6 +21,16 @@ const START: u64 = 0x300000;
 const END: u64 = 0x700000;
 type Result<T> = std::result::Result<T, Error>;
 
+mod nvram;
+pub(crate) const SET_VARIABLE: u64 = HANDLE_PROTOCOL + 80;
+const WRITE_PROTECTED: u64 = (1 << 63) | 8;
+const SHIM: [u8; 16] = [
+    0x50, 0xab, 0x5d, 0x60, 0x46, 0xe0, 0, 0x43, 0xab, 0xb6, 0x3d, 0xd8, 0x10, 0xdd, 0x8b, 0x23,
+];
+const MAX_DATA: usize = 4096;
+const MAX_NAME: usize = 255;
+const MAX_VARS: usize = 64;
+#[derive(Clone)]
 struct Variable {
     vendor: [u8; 16],
     name: Vec<u16>,
@@ -29,6 +42,7 @@ struct Variable {
 pub(crate) struct Services {
     pool: BTreeMap<u64, u64>,
     variables: Vec<Variable>,
+    store: Option<nvram::Store>,
 }
 
 fn fifth(m: &mut Machine) -> Result<u64> {
@@ -85,40 +99,120 @@ impl Services {
         self.pool.len()
     }
 
-    fn variable(&self, m: &mut Machine) -> Result<u64> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn with_store(dir: &std::path::Path) -> std::io::Result<Self> {
+        let (store, vars) = nvram::Store::open(dir)?;
+        let mut s = Self::new();
+        s.variables.extend(vars);
+        s.store = Some(store);
+        Ok(s)
+    }
+
+    fn key(m: &mut Machine) -> Result<Option<([u8; 16], Vec<u16>)>> {
         let name = m.frame.gpr[RCX];
         let guid = m.frame.gpr[RDX];
-        let attr = m.frame.gpr[R8];
-        let size = m.frame.gpr[R9];
-        if name == 0 || guid == 0 || size == 0 {
-            return Ok(INVALID);
+        if name == 0 || guid == 0 {
+            return Ok(None);
         }
         let vendor = m.load::<16>(guid, 0)?;
-        // Keep firmware work per call bounded, even for unterminated guest strings.
-        let mut key = [0u16; 256];
-        for i in 0..key.len() {
+        let mut key = Vec::new();
+        for i in 0..=MAX_NAME {
             let addr = name.checked_add(2 * i as u64).ok_or(Error::Address)?;
-            key[i] = u16::from_le_bytes(m.load(addr, 0)?);
-            if key[i] != 0 {
-                continue;
+            let word = u16::from_le_bytes(m.load(addr, 0)?);
+            if word == 0 {
+                return Ok(Some((vendor, key)));
             }
-            let Some(v) = self
-                .variables
-                .iter()
-                .find(|v| v.vendor == vendor && v.name == key[..i])
-            else {
+            key.push(word);
+        }
+        Ok(None)
+    }
+
+    fn variable(&self, m: &mut Machine) -> Result<u64> {
+        let size = m.frame.gpr[R9];
+        let attr = m.frame.gpr[R8];
+        if size == 0 {
+            return Ok(INVALID);
+        }
+        let Some((vendor, name)) = Self::key(m)? else {
+            return Ok(INVALID);
+        };
+        let Some(v) = self
+            .variables
+            .iter()
+            .find(|v| v.vendor == vendor && v.name == name)
+        else {
+            return Ok(MISSING);
+        };
+        let dest = fifth(m)?;
+        output(
+            m,
+            size,
+            dest,
+            &v.data,
+            (attr != 0).then_some((attr, v.attributes)),
+        )
+    }
+
+    fn set_variable(&mut self, m: &mut Machine) -> Result<u64> {
+        let Some((vendor, name)) = Self::key(m)? else {
+            return Ok(INVALID);
+        };
+        if name.is_empty() {
+            return Ok(INVALID);
+        }
+        // Only ordinary shim-owned records are writable in this profile.
+        if vendor != SHIM {
+            return Ok(WRITE_PROTECTED);
+        }
+        let attributes = m.frame.gpr[R8] as u32;
+        let size = m.frame.gpr[R9];
+        if !matches!(attributes, 0 | 2 | 3 | 6 | 7) {
+            return Ok(INVALID);
+        }
+        if size > MAX_DATA as u64 {
+            return Ok(EXHAUSTED);
+        }
+        let mut pending = self.variables.clone();
+        let current = pending
+            .iter()
+            .position(|v| v.vendor == vendor && v.name == name);
+        let persist = if size == 0 || attributes == 0 {
+            let Some(i) = current else {
                 return Ok(MISSING);
             };
-            let dest = fifth(m)?;
-            return output(
-                m,
-                size,
-                dest,
-                &v.data,
-                (attr != 0).then_some((attr, v.attributes)),
-            );
+            pending.remove(i).attributes & 1 != 0
+        } else {
+            if let Some(i) = current {
+                if pending[i].attributes != attributes {
+                    return Ok(INVALID);
+                }
+                pending.remove(i);
+            }
+            if pending.len() > MAX_VARS {
+                return Ok(EXHAUSTED);
+            }
+            let ptr = fifth(m)?;
+            if ptr == 0 {
+                return Ok(INVALID);
+            }
+            let mut data = Vec::with_capacity(size as usize);
+            for i in 0..size {
+                data.push(m.load::<1>(ptr.checked_add(i).ok_or(Error::Address)?, 0)?[0]);
+            }
+            pending.push(Variable {
+                vendor,
+                name,
+                attributes,
+                data,
+            });
+            attributes & 1 != 0
+        };
+        if persist {
+            let store = self.store.as_ref().ok_or(Error::Unsupported)?;
+            store.save(&pending).map_err(|_| Error::Execution)?;
         }
-        Ok(INVALID)
+        self.variables = pending;
+        Ok(0)
     }
 
     fn allocate(&mut self, m: &mut Machine) -> Result<u64> {
@@ -161,24 +255,38 @@ impl Services {
         let query = m.frame.gpr[RCX] as u32;
         let guid = m.frame.gpr[RDX];
         let size = m.frame.gpr[R9];
-        match query {
-            0 => {}
+        let mut list = [0u8; 16];
+        let n = match query {
+            0 => {
+                list[..8].copy_from_slice(&HANDLE.to_le_bytes());
+                list[8..].copy_from_slice(&DEVICE.to_le_bytes());
+                16
+            }
             2 if guid != 0 => {
-                if m.load::<16>(guid, 0)? != LOADED_IMAGE {
-                    return Ok(MISSING);
-                }
+                let handle = match m.load::<16>(guid, 0)? {
+                    LOADED_IMAGE => HANDLE,
+                    DEVICE_PATH => DEVICE,
+                    _ => return Ok(MISSING),
+                };
+                list[..8].copy_from_slice(&handle.to_le_bytes());
+                8
             }
             _ => return Ok(INVALID),
-        }
+        };
         let dest = fifth(m)?;
-        output(m, size, dest, &HANDLE.to_le_bytes(), None)
+        output(m, size, dest, &list[..n], None)
     }
 
     pub(crate) fn dispatch(&mut self, m: &mut Machine) -> Result<()> {
         if m.control.cpl != 0
             || !matches!(
                 m.rip,
-                HANDLE_PROTOCOL | GET_VARIABLE | ALLOCATE_POOL | FREE_POOL | LOCATE_HANDLE
+                HANDLE_PROTOCOL
+                    | GET_VARIABLE
+                    | SET_VARIABLE
+                    | ALLOCATE_POOL
+                    | FREE_POOL
+                    | LOCATE_HANDLE
             )
             || m.fetch::<1>(m.rip)? != [0xc3]
         {
@@ -186,6 +294,7 @@ impl Services {
         }
         m.frame.gpr[RAX] = match m.rip {
             GET_VARIABLE => self.variable(m)?,
+            SET_VARIABLE => self.set_variable(m)?,
             ALLOCATE_POOL => self.allocate(m)?,
             FREE_POOL => self.free(m)?,
             LOCATE_HANDLE => Self::locate(m)?,
@@ -193,13 +302,20 @@ impl Services {
                 let handle = m.frame.gpr[RCX];
                 let guid = m.frame.gpr[RDX];
                 let out = m.frame.gpr[R8];
-                if handle != HANDLE || guid == 0 || out == 0 {
+                if !matches!(handle, HANDLE | DEVICE) || guid == 0 || out == 0 {
                     INVALID
-                } else if m.load::<16>(guid, 0)? != LOADED_IMAGE {
-                    UNSUPPORTED
                 } else {
-                    m.store(out, &IMAGE.to_le_bytes(), 0)?;
-                    0
+                    match (handle, m.load::<16>(guid, 0)?) {
+                        (HANDLE, LOADED_IMAGE) => {
+                            m.store(out, &IMAGE.to_le_bytes(), 0)?;
+                            0
+                        }
+                        (DEVICE, DEVICE_PATH) => {
+                            m.store(out, &CD_PATH.to_le_bytes(), 0)?;
+                            0
+                        }
+                        _ => UNSUPPORTED,
+                    }
                 }
             }
             _ => return Err(Error::Unsupported),

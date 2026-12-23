@@ -115,3 +115,129 @@ fn efi_handle_discovery_matches_loaded_image_only() {
     m.ram.write(LOCATE_HANDLE, &[0]).unwrap();
     assert_eq!(fw.dispatch(&mut m), Err(Error::Unsupported));
 }
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod persistent {
+    use super::*;
+    use crate::block::tests::Sandbox;
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+    };
+
+    fn directory() -> Sandbox {
+        let dir = Sandbox::new();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    fn setter() -> Machine {
+        let (mut m, _) = fixture();
+        m.rip = SET_VARIABLE;
+        m.ram.write(GUID, &SHIM).unwrap();
+        m.frame.gpr[R8] = 3;
+        m.frame.gpr[R9] = 4;
+        m.ram.write(DEST, b"xyz\0").unwrap();
+        m
+    }
+
+    #[test]
+    fn efi_nvram_reopen_update_delete_and_exclusive_owner() {
+        let dir = directory();
+        let mut m = setter();
+        let mut fw = Services::with_store(&dir.0).unwrap();
+        assert!(Services::with_store(&dir.0).is_err());
+        assert_eq!(call(&mut fw, &mut m), 0);
+        drop(fw);
+        let mut fw = Services::with_store(&dir.0).unwrap();
+        m.rip = GET_VARIABLE;
+        m.frame.gpr[R8] = ATTR;
+        m.frame.gpr[R9] = SIZE;
+        m.ram.write(DEST, &[0; 4]).unwrap();
+        assert_eq!(call(&mut fw, &mut m), 0);
+        assert_eq!(m.ram.read::<4>(DEST), Ok(*b"xyz\0"));
+        assert_eq!(m.ram.word(ATTR), Ok(3));
+        m.rip = SET_VARIABLE;
+        m.frame.gpr[R8] = 3;
+        m.frame.gpr[R9] = 4;
+        m.ram.write(DEST, b"new\0").unwrap();
+        assert_eq!(call(&mut fw, &mut m), 0);
+        drop(fw);
+        let mut fw = Services::with_store(&dir.0).unwrap();
+        assert_eq!(fw.variables[1].data, b"new\0");
+        m.frame.gpr[R8] = 0;
+        m.frame.gpr[R9] = 0;
+        assert_eq!(call(&mut fw, &mut m), 0);
+        assert_eq!(call(&mut fw, &mut m), MISSING);
+        drop(fw);
+        assert_eq!(Services::with_store(&dir.0).unwrap().variables.len(), 1);
+    }
+
+    #[test]
+    fn efi_nvram_uncommitted_data_is_never_published() {
+        let dir = directory();
+        let mut fw = Services::with_store(&dir.0).unwrap();
+        let mut m = setter();
+        assert_eq!(call(&mut fw, &mut m), 0);
+        let tmp = dir
+            .0
+            .join(format!(".prisma-efi.{}.new", std::process::id()));
+        fs::write(&tmp, b"busy").unwrap();
+        m.ram.write(DEST, b"new\0").unwrap();
+        assert_eq!(fw.dispatch(&mut m), Err(Error::Execution));
+        assert_eq!(fw.variables[1].data, b"xyz\0");
+        assert_eq!(fs::read(tmp).unwrap(), b"busy");
+        drop(fw);
+        assert_eq!(
+            Services::with_store(&dir.0).unwrap().variables[1].data,
+            b"xyz\0"
+        );
+        let file = dir.0.join("prisma-efi.vars");
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[8] ^= 4;
+        fs::write(file, bytes).unwrap();
+        assert!(Services::with_store(&dir.0).is_err());
+    }
+
+    #[test]
+    fn efi_nvram_rejects_foreign_paths_and_shared_directories() {
+        let dir = directory();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(Services::with_store(&dir.0).is_err());
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink("absent", dir.0.join("prisma-efi.vars")).unwrap();
+        assert!(Services::with_store(&dir.0).is_err());
+    }
+
+    #[test]
+    fn efi_nvram_validates_attributes_vendor_guest_memory_and_size() {
+        let dir = directory();
+        let mut fw = Services::with_store(&dir.0).unwrap();
+        let mut m = setter();
+        m.ram.write(GUID, &GLOBAL).unwrap();
+        assert_eq!(call(&mut fw, &mut m), WRITE_PROTECTED);
+        m.ram.write(GUID, &SHIM).unwrap();
+        for attr in [1, 4, 5, 0x27, 0x47] {
+            m.frame.gpr[R8] = attr;
+            assert_eq!(call(&mut fw, &mut m), INVALID);
+        }
+        m.frame.gpr[R8] = 3;
+        m.frame.gpr[R9] = u64::MAX;
+        assert_eq!(call(&mut fw, &mut m), EXHAUSTED);
+        m.frame.gpr[R9] = 4;
+        m.ram
+            .write(SP + 40, &((8u64 << 20) - 1).to_le_bytes())
+            .unwrap();
+        assert!(matches!(fw.dispatch(&mut m), Err(Error::PageFault(_))));
+        assert_eq!(fw.variables.len(), 1);
+        assert!(!dir.0.join("prisma-efi.vars").exists());
+        let mut m = setter();
+        m.frame.gpr[R8] = 6;
+        assert_eq!(call(&mut fw, &mut m), 0);
+        drop(fw);
+        assert_eq!(Services::with_store(&dir.0).unwrap().variables.len(), 1);
+    }
+}
