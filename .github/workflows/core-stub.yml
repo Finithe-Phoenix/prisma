@@ -11,10 +11,8 @@ on:
     paths:
       - "core/**"
       - ".github/workflows/core-stub.yml"
+  # Branch protection requires core-build on every PR, including docs and CI changes.
   pull_request:
-    paths:
-      - "core/**"
-      - ".github/workflows/core-stub.yml"
 
 concurrency:
   group: core-${{ github.ref }}
@@ -26,7 +24,7 @@ env:
 jobs:
   core-build:
     name: core-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
