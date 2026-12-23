@@ -34,6 +34,9 @@ impl Memory {
             (0x16000, 6),
             (0x17000, 5),
             (0x24000, 6),
+            // Preserve EFI tables and the PC video hole. Linux needs a
+            // reclaimable low range for its real-mode trampoline after exit.
+            (0x9f000, 4),
             (0x200000, 0),
             (0x2de000, 1),
             (START, 4),
@@ -95,4 +98,25 @@ impl Memory {
         self.published = Some(self.key);
         Ok(0)
     }
+}
+
+#[test]
+fn efi_exit_returns_low_ram_between_runtime_tables_and_the_pc_hole() {
+    let map = Memory::default().descriptors(64 << 20);
+    let entries = map.as_chunks::<STRIDE>().0;
+    let find = |start: u64| {
+        let d = entries
+            .iter()
+            .find(|d| d[8..16] == start.to_le_bytes())
+            .unwrap();
+        (
+            u32::from_le_bytes(d[..4].try_into().unwrap()),
+            u64::from_le_bytes(d[24..32].try_into().unwrap()),
+            d[39] & 0x80 != 0,
+        )
+    };
+    assert_eq!(find(0x17000), (6, 13, true));
+    assert_eq!(find(0x24000), (4, 123, false));
+    assert_eq!(find(0x9f000), (0, 353, false));
+    assert_eq!(find(0x200000), (1, 222, false));
 }
