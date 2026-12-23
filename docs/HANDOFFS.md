@@ -26,8 +26,11 @@ con JIT ARM64 hasta 0x22794e en dos máquinas sucesivas con variables
 compartidas. El APK no cambió. En 3.10, el propio shim leyó los 2 371 584 bytes
 de GRUB en WSL y en la SM-X910. Se comprobó cada byte en la RAM invitada.
 GRUB obtuvo el mapa EFI, reservó 32 MiB y calibró el reloj en `b8a7816a`.
-Sigue comprobar el código reubicado de los módulos y arrancar el menú y Linux Live.
-Falta arrancar mediante el cargador de la ISO.
+GRUB procesó los 100 módulos en `90e8eb91` y respondió `x86_64 efi` en
+la consola de la SM-X910 en `7e6c2fcd`.
+El lector EFI de `d3842e61` y el temporizador de `faf00555` permitieron
+mostrar el menú de Parrot desde la ISO completa en la consola del diagnóstico.
+Sigue arrancar Linux Live por esa ruta. El APK 0.80 no incluye el menú.
 
 ## F3-SYS-002 · Comparación de cadenas y vista de COM1 · 22 de diciembre de 2026
 

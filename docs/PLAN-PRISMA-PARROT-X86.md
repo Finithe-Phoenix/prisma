@@ -275,7 +275,7 @@ Superar los diez pasos en orden y guardar el último mensaje del primer fallo.
 | 3.7 | Verificado en la SM-X910. systemd amd64 inició y detuvo los servicios, desmontó y sincronizó los archivos. Linux detuvo la CPU sin apagado por ACPI. |
 | 3.8 | Verificado en la SM-X910. Debian amd64 mínimo ejecutó programas, creó y renombró archivos. Se recuperaron los datos de ext4 tras el montaje de solo lectura. |
 | 3.9 | Verificado en la SM-X910. El kernel y el initramfs originales de Parrot arrancaron directamente. La shell confirmó x86_64, versión del kernel y proceso inicial por COM1. |
-| 3.10 | En curso. Prisma ejecutó BOOTX64.EFI y GRUB x86 con el JIT de la SM-X910. GRUB encontró los módulos, reservó 32 MiB y calibró el reloj. Sigue comprobar el código reubicado de los módulos y arrancar el menú y Linux Live. |
+| 3.10 | En curso. Prisma ejecutó BOOTX64.EFI y GRUB x86 con el JIT de la SM-X910. GRUB encontró los módulos, reservó 32 MiB y calibró el reloj. GRUB procesó los 100 módulos en `90e8eb91` y respondió `x86_64 efi` en la consola de la SM-X910 en `7e6c2fcd`. El lector EFI de `d3842e61` y el temporizador de `faf00555` permitieron mostrar el menú de Parrot desde la ISO completa en la consola del diagnóstico. Sigue arrancar Linux Live por esa ruta. El APK 0.80 no incluye el menú. |
 
 **Salida.** Evidencias separadas para arranque directo y desde la ISO. La
 terminal, el kernel y el proceso inicial deben atribuirse al mismo invitado.

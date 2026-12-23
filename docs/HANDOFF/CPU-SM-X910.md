@@ -4,6 +4,245 @@
 [RFC 0024](../rfc/0024-system-cpu-probe.md) ·
 [Plan](../PLAN-PRISMA-PARROT-X86.md)
 
+## Paso 3.10 · Menú original de la ISO en la consola EFI de la SM-X910
+
+Con `faf00555`, el canal 2 del temporizador reproduce el modo 3 que
+programa el módulo play. Se verificaron los divisores pares e impares,
+el cambio de frecuencia al terminar el semiciclo, el reinicio por la
+entrada de habilitación y el regreso al modo 0. La señal es virtual.
+No se reproduce audio en Android.
+
+El diagnóstico ARM64 sys003dk-arm-cli1 ejecutó BOOTX64.EFI y GRUB
+de la ISO completa en una sola máquina de Prisma. Se detuvo al pedir
+una tecla con el menú en la consola EFI de 80 por 25. La captura
+sys003dk-arm-menu.txt proviene del campo console_output del registro.
+Se conserva el texto del invitado. El APK 0.80 sigue sin esta interfaz
+y el diagnóstico no ofrece salida gráfica EFI.
+
+```text
+GNU GRUB  version 2.14-2parrot3
+*Try / Install
+ Advanced Modes
+ Failsafe Modes
+ Power Off
+```
+
+| Medida en la SM-X910 | Resultado |
+| --- | --- |
+| Pasos desde BOOTX64.EFI | 687 856 706 |
+| Pasos del JIT ARM64 | 384 968 997 |
+| Pasos en el código de GRUB | 197 661 368 |
+| Pasos en los módulos | 27 185 008 |
+| Operaciones sobre la ISO | 51 |
+| Bytes de la ISO leídos por EFI Block I/O | 2 523 136 |
+| Sectores de grub.cfg | 2811 y 2812 |
+| Salida del diagnóstico | 0 |
+
+- SHA-256 de sys003dkArmCli1
+  `cd33ce8e70a9b73684c3bd0c91ba28772640c54e4f58659c4438807ca700d150`.
+- SHA-256 de sys003dk-arm-cli1.log
+  `055b75a25a03eb62e9518d44959bea40db509280b1650f0fbfc6b1ba3719842a`.
+- SHA-256 de sys003dkArmBuild1
+  `dc054dceb4d9bc53ee094aa7990fc031e59bd0a289d3cfbccafa68b2e880493b`.
+- SHA-256 de sys003dk-arm-tests1.log
+  `bd9021a982d18a68e0bb9c68e16d0764910c1e49707bb4e46c4f22e0fddbf2fb`.
+
+sys003dk-arm-tests1 registró 46 pruebas correctas en 48,01 s y salida 0.
+En WSL, sys003czLint41, sys003dkArmLint1 y sys003dkFinalFmt1 terminaron
+con código 0. sys003dkFinalTest1 pasó 398 pruebas de biblioteca y
+sys003dkFinalAsan1 pasó las 43 pruebas EFI con detección de fugas.
+
+Para reproducir en WSL con PRISMA_LAB_ISO apuntando al archivo verificado,
+utilizar una carpeta privada para las variables EFI.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub-iso
+```
+
+## Paso 3.10 · GRUB accede a la ISO completa desde la SM-X910
+
+En `d3842e61` el [lector de bloques EFI](../../shell/prisma-system/src/media/shim/firmware/services/optical.rs)
+mantiene abierto el archivo original y ofrece dos rutas al invitado.
+La unidad óptica tiene bloques de 2048 bytes. La partición de arranque
+tiene sectores de 512 bytes. Solo se permite leer, con un máximo de
+1 MiB por solicitud. La prueba comprueba el último sector de la ISO,
+la partición y los bytes del archivo de configuración, el rechazo de
+escrituras, la falta de página sin cambios parciales y el cierre del archivo.
+
+Se transfirieron los 7 772 276 736 bytes de Parrot-security-7.5_amd64.iso
+al almacenamiento temporal de la SM-X910. El SHA-256 calculado en el
+equipo y de nuevo en Android fue
+`37336807e077fa709fb4d8db75ada9dce0316b64e0badb046d21e0e99c369f97`.
+La igualdad de las copias no certifica la firma de la distribución.
+Los registros de transferencia son sys003dj-media1.log y .sha256.
+
+La primera prueba completa sys003dj-arm-cli1.log terminó con código 1.
+GRUB leyó 2 523 136 bytes en 51 operaciones, incluidos los sectores
+2811 y 2812 de /boot/grub/grub.cfg. La consola indicó
+`error: no suitable video mode found.` y después el módulo play
+se detuvo en 0x3a0e0a5 al enviar 0xb6 al puerto 0x43. La secuencia
+de la ISO usa el canal 2 del i8254 para dos tonos de 440 Hz.
+
+- SHA-256 del ejecutable de sys003djArmCli1
+  `9001a16aa79f9c12a4145a25da3df6e90a1a0c08136ac5c30d20c7e2569b9927`.
+- SHA-256 de sys003dj-arm-cli1.log
+  `fc86ca4a92e222be18b71b0b4ad5d2cb388f8833cc45d5a67fae2a9492bb7011`.
+
+sys003czUnit40 pasó 42 pruebas en WSL. sys003czLint40, sys003djArmLint1
+y sys003djArmBuild1 terminaron con código 0. El binario de pruebas pasó
+45 comprobaciones en la tableta en 48,52 s. Esta vez PRISMA_LAB_ISO
+señalaba al archivo completo. El fallo de play se obtuvo en una prueba
+independiente del ejemplo de arranque.
+
+- SHA-256 del binario de pruebas sys003djArmBuild1
+  `2145cc22e86b57d813dde3245c7816623ecfc4234c0cdf3e97318fc7b14e2ed7`.
+- SHA-256 de sys003dj-arm-tests1.log
+  `f91fe13f2baad645c76f25fcde6158414dc3ef5ae46fd71b3c4ab1cd4e336d94`.
+
+## Paso 3.10 · La consola de GRUB respondió en la SM-X910
+
+La prueba de diagnóstico en Rust envía una orden fija al detectar el primer
+indicador de GRUB. El cargador obtiene cada tecla en formato EFI_INPUT_KEY
+y escribe la respuesta por la consola EFI de la misma máquina. La ejecución
+se detiene cuando GRUB vuelve a pedir una tecla.
+
+```text
+GNU GRUB  version 2.14-2parrot3
+grub> echo $grub_cpu $grub_platform
+x86_64 efi
+grub>
+```
+
+Con la partición de arranque verificada, el JIT ARM64 de Prisma ejecutó
+321 114 159 de los 509 011 984 pasos. GRUB procesó los 100 objetos y
+ejecutó 3 669 124 pasos de módulos. El indicador identifica el cargador
+EFI de x86-64. El intérprete de órdenes que responde aquí pertenece a
+GRUB. El arranque de Linux por la ISO se evalúa aparte.
+
+La primera ejecución de sys003di-arm-efi1 dio 101 en la tableta y
+sys003czTrace37 dio 1 en WSL. Ambas recibieron la respuesta esperada.
+La comprobación de Prisma exigía que el puntero a los módulos permaneciera
+activo al llegar a la consola. El código de GRUB en RVA 0x941d pone ese
+puntero a cero. Se comprueba el valor inicial en 0x9007 y su limpieza
+antes de aceptar la respuesta.
+
+En Windows, `%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`
+contiene sys003di-arm-efi2.log y el código 0 en el archivo .exit.
+La segunda ejecución registró 43 pruebas correctas en 52,54 s. La prueba
+de catálogo completo requiere la ISO y se ejecutó en WSL. Se confirmó
+que el directorio temporal de la prueba de teclado se eliminó.
+
+- SHA-256 del binario de sys003diArmBuild2
+  `5d2f050cadfba0fffdf782764d4b304e9d654aa306b33bcb023d437bb7f169ae`.
+- SHA-256 de sys003di-arm-efi2.log
+  `8b3df057adc5b2e9e8213b6fb9889e356799c24fffff81c0971ed3e5664c2b3f`.
+
+Los registros de WSL se encuentran en `~/prisma-logs/F3-WN-019-20261221`.
+sys003czTrace39, sys003czLint38, sys003diArmLint2 y sys003diFinalFmt2
+terminaron con código 0. sys003diFinalTest2 pasó las 395 pruebas de la
+biblioteca y sys003diFinalAsan2 las 40 de EFI con detección de fugas.
+Para reproducir, usar el comando de la sección de módulos con la opción
+`--grub-console` y un directorio privado para las variables EFI.
+
+## Paso 3.10 · GRUB termina el bucle de los 100 módulos en la tableta
+
+El diagnóstico de `90e8eb91` llegó al final del bucle de objetos
+integrados en 0x3dc2007. El cargador de Parrot 7.5 y el propio GRUB
+ejecutaron el trabajo en la CPU x86-64 de Prisma. El binario de la
+SM-X910 usó la partición EFI de la ISO y un estado privado nuevo.
+Continuar hasta el menú requiere que GRUB encuentre la unidad de arranque.
+
+| Medida en la SM-X910 | Resultado |
+| --- | --- |
+| Objetos enlazados | 100 |
+| Pasos dentro del código de módulos | 8544 |
+| Pasos en el código principal de GRUB | 19 706 658 |
+| Pasos totales desde BOOTX64.EFI | 482 375 104 |
+| Pasos traducidos por el JIT ARM64 | 311 303 352 |
+
+El programa de pruebas registró 42 resultados correctos y terminó en
+46,29 s con código 0. La prueba del catálogo completo solo se activa en
+WSL con la ISO. Se comprobaron la partición y el binario en la tableta
+y se retiró el directorio de diagnóstico. Se mantuvo el APK 0.80.
+
+- SHA-256 del binario sys003dhArmBuild1
+  `b898cddb8a9ba961fe9217102dddba7d959198a2b9d739bdf434678fd1b666e8`.
+- SHA-256 de sys003dh-arm-efi1.log
+  `5a6a5e910a53ed876ef8374096a579549736842c33bb7c2b31fef3a91ae9cacf`.
+
+Para reproducir con la ISO original en WSL, definir PRISMA_LAB_ISO.
+La opción `--grub-modules` verifica el mapa, la reserva inicial, la
+calibración del reloj y el final del recorrido del catálogo. El orden de
+las pruebas históricas que siguen refleja los puntos anteriores de avance.
+
+```bash
+export PRISMA_LAB_EFI_STATE="$(mktemp -d)"
+export CARGO_INCREMENTAL=0
+cargo +stable run --release --locked --offline --manifest-path shell/Cargo.toml \
+  -p prisma-system --example efi_start -- "$PRISMA_LAB_ISO" --grub-modules
+```
+
+En WSL, sys003dhFinalTest1 completó 394 pruebas y sys003dhFinalAsan1
+completó 39 con detección de fugas. Ambas salidas fueron 0.
+
+## Paso 3.10 · Ejecución de los módulos integrados de GRUB
+
+El [índice ELF de Prisma](../../shell/prisma-system/src/media/shim/modules.rs)
+lee las 100 entradas de la imagen de Parrot y compara el código reubicado
+antes de admitir cada módulo. La prueba del catálogo examina 98 objetos con
+código y dos sin código, y cuenta 14 967 reubicaciones de instrucciones.
+El registro de módulos cuenta objetos enlazados. No todos poseen una
+rutina de inicio. Los pasos en código de módulos se cuentan por separado.
+
+Se conservaron las primeras ejecuciones en el directorio habitual del
+laboratorio. sys003czUnit22 detectó que all_video carece de tabla de
+símbolos. Es un objeto de dependencias sin código. sys003czLint23
+detectó una importación sobrante. Ambas comprobaciones pasaron en el
+ciclo 24. En Android, sys003df-arm-efi1 terminó con código 101 porque
+el primer objeto alcanzó la dirección de retorno sin ejecutar un
+inicializador. El punto de control ahora exige que se hayan procesado
+40 objetos y ejecutado instrucciones en los módulos.
+
+sys003czTrace32 en WSL llegó al objeto 40, font, y completó 4762 pasos
+en código de módulos. Se detuvo con salida 1 en 0x3c67ec2, instrucción
+66 A3 con dirección absoluta de 64 bits y operando de 16. La CPU Rust
+en `18515ddd` ya admite esas lecturas y escrituras y comprueba
+conservación de los bits altos, cruce de página y bytes vecinos.
+
+En `aacffa47` la SM-X910 llegó al final de la iteración de font en
+0x3dc1ff7. El invitado ejecutó 472 596 044 pasos desde BOOTX64.EFI.
+Hubo 307 692 079 pasos de JIT ARM64, 9 931 638 en el código principal
+de GRUB y 4792 dentro de módulos. El contador de objetos alcanzó 40.
+La prueba de release `verified_lab_image_efi_grub_finds_modules_and_reads_memory_map`
+ahora exige ese punto además de la calibración y los controles de memoria.
+
+En Windows, `%LOCALAPPDATA%\Prisma\diagnostics\SM-X910-20261221\desktop`
+contiene sys003dg-arm-efi1.log. Se registraron 41 pruebas correctas en
+45,98 s y salida 0. El programa de diagnóstico recibió la partición EFI
+verificada, comprobó sus bytes y se retiró del dispositivo. La prueba
+del catálogo completo queda condicionada a la ISO en WSL.
+
+- SHA-256 del binario de sys003dgArmBuild1
+  `37fa49be394c84bd2f2a41ca00b86848017538e2b0fb3a360a6c5fac5cb00e72`.
+- SHA-256 de sys003dg-arm-efi1.log
+  `e856ee797b5a813812c3e0bbf5f286fcf528704d3b8c9eec9034204ea021460b`.
+
+Los registros de WSL se conservan en `~/prisma-logs/F3-WN-019-20261221`.
+sys003czLint25, sys003dgArmLint1 y sys003dgFinalFmt1 terminaron con código 0.
+sys003dgFinalTest1 validó todos los destinos de prisma-system, con 393
+pruebas de biblioteca correctas.
+sys003dgFinalAsan1 pasó las 38 pruebas EFI con AddressSanitizer y detección
+de fugas. Ambos códigos de salida fueron 0.
+
+Con estado previo, sys003czTrace33 alcanzó el módulo 85, serial. Se
+detuvo con código 1 en el puerto 0x2ff. `577e2a4a` implementó la
+consulta del registro de prueba de las tres UART ausentes, que leen
+0xff sin retener escrituras ni modificar COM1. Se conservaron los
+controles de anchura, privilegios y puertos vecinos.
+
 ## Paso 3.10 · GRUB inicializa su reloj en la SM-X910
 
 En `b8a7816a`, el GRUB x86 de Parrot 7.5 ejecutó su calibración de TSC

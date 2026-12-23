@@ -2023,3 +2023,67 @@ virtuales y la misma base de 1 193 182 Hz que el canal 0. Stall avanza
 ese reloj con comprobación de desbordamiento. GRUB realiza su calibración
 en la CPU invitada. El arranque directo de Linux conserva su CPUID y los
 puertos que ya utilizaba.
+
+### Código de los módulos ELF de GRUB
+
+El catálogo de la ISO fijada contiene 100 objetos ELF64 para x86-64,
+incluidos dos con la sección de código vacía. La escritura de las
+reubicaciones la efectúa GRUB. Al volver de su enlazador, Prisma busca
+la entrada original por la posición relativa de la tabla de símbolos
+en la imagen. Se coteja la sección de código con los datos originales
+y con los valores resueltos por el enlazador invitado para las entradas
+R_X86_64_64. Se comprueba la base de las referencias internas a código.
+Las importaciones externas usan la resolución del invitado. Este control
+comprueba concordancia en el punto de carga y carece de valor como
+autenticación independiente de esas importaciones.
+
+La máquina registra intervalos de código separados de los datos.
+Rechaza solapamientos, repeticiones y código modificado al enlazar.
+Un módulo de dependencias sin símbolos y sin código no añade un
+intervalo ejecutable. Las estructuras del índice toman prestada la
+imagen de BootMedia y se liberan al finalizar cada ejecución.
+
+### Entrada de texto por EFI
+
+El protocolo de entrada simple de Prisma ofrece Reset y ReadKeyStroke.
+La cola admite una línea de diagnóstico ASCII de hasta 255 bytes y añade
+un retorno de carro. Una lectura sin teclas devuelve EFI_NOT_READY.
+Si una escritura de EFI_INPUT_KEY provoca una falta de página, se conserva
+la tecla. Cada sesión dispone de una cola nueva y de una pantalla propia.
+El campo WaitForKey no ofrece todavía un evento de espera.
+
+La prueba de consola usa el indicador de GRUB como punto de sincronización.
+La línea de respuesta debe aparecer en la pantalla del invitado, seguida
+de otra solicitud de entrada. El diagnóstico no expone comandos libres
+al host. El intérprete y la edición de línea los ejecuta el cargador.
+
+### Unidad óptica de solo lectura
+
+La opción de disco completo conserva el descriptor del archivo seleccionado
+por el host durante la vida de BootMedia. Los lectores se sincronizan sobre
+el mismo archivo y cada lectura fija la posición. El constructor rechaza
+archivos no ordinarios y enlaces simbólicos finales. El host debe comprobar
+el SHA-256 completo antes de abrir la imagen. El lector interno solo coteja
+el catálogo y los componentes fijados de arranque.
+
+La interfaz implementa la [revisión 1 de EFI Block I/O](https://uefi.org/specs/UEFI/2.10/13_Protocols_Media_Access.html#block-i-o-protocol).
+La unidad física presenta bloques de 2048 bytes y su partición lógica
+expone sectores de 512 bytes sobre la copia FAT12 verificada. Ambas
+comparten un nodo de hardware en la [ruta de dispositivo](https://uefi.org/specs/UEFI/2.10/10_Protocols_Device_Path_Protocol.html).
+La ruta de la partición añade el nodo CD-ROM. Las operaciones de escritura
+devuelven EFI_WRITE_PROTECTED y las transferencias se limitan a 1 MiB.
+Se comprueban todas las páginas de destino antes de copiar el primer byte.
+
+La máscara cfg_sectors marca la lectura de los bloques 2811 y 2812 del
+medio fijado. Puede incluir una lectura anticipada. La prueba del menú
+también exige que la consola del invitado muestre las opciones de Parrot
+cuando GRUB solicite una tecla.
+
+### Temporizador del menú
+
+El canal 2 admite el modo 3 binario con acceso bajo y alto además del
+modo 0 de la calibración. En el [i8254 de Intel](https://www.scs.stanford.edu/25sp-cs212/pintos/specs/8254.pdf#page=13)
+un periodo impar mantiene la salida alta un pulso más que la fase baja.
+Prisma usa los ciclos del invitado. La señal del altavoz se limita al
+estado del puerto 0x61. El menú de texto y la señal observada no
+demuestran salida gráfica ni audio audible.
