@@ -21,7 +21,7 @@ const START: u64 = 0x300000;
 const END: u64 = 0x700000;
 type Result<T> = std::result::Result<T, Error>;
 
-use super::console;
+use super::{console, input};
 mod fs;
 mod pages;
 pub(crate) const GET_MAP: u64 = 0x16330;
@@ -59,6 +59,7 @@ struct Variable {
 pub(crate) struct Services<'a> {
     pub(crate) files: Option<fs::Files<'a>>,
     pub(crate) screen: console::Console,
+    pub(crate) keyboard: input::Keyboard,
     memory: pages::Memory,
     protocols: protocols::Protocols,
     deadline: Option<u64>,
@@ -355,6 +356,8 @@ impl<'a> Services<'a> {
                         | QUERY_INFO
                         | SET_VARIABLE
                         | STALL
+                        | input::RESET
+                        | input::READ_KEY
                         | WATCHDOG
                         | OPEN_PROTOCOL
                         | CLOSE_PROTOCOL
@@ -396,6 +399,7 @@ impl<'a> Services<'a> {
                 }
                 None => INVALID,
             },
+            input::RESET | input::READ_KEY => self.keyboard.dispatch(m)?,
             WATCHDOG => self.watchdog(m),
             OPEN_PROTOCOL | CLOSE_PROTOCOL => self.access(m)?,
             HANDLE_PROTOCOL | LOCATE_PROTOCOL => self.lookup(m)?,

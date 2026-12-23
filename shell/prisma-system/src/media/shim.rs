@@ -227,11 +227,13 @@ pub struct Startup {
     pub clock_scale: u32,
     pub modules: usize,
     pub module_steps: usize,
+    pub console_output: String,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
     Address(u64),
     GrubRva(u64),
+    Console,
 }
 
 const INITIALIZED: u64 = BASE + 0x27560;
@@ -280,6 +282,12 @@ impl BootMedia {
         )
     }
 
+    /// Run a fixed read-only query through the guest's own GRUB command interpreter.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_console_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        self.run_until(Checkpoint::Console, firmware::Services::with_store(dir)?)
+    }
+
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -293,11 +301,13 @@ impl BootMedia {
         let mut modules = modules::Modules::default();
         let mut stop = match target {
             Checkpoint::Address(addr) => addr,
-            Checkpoint::GrubRva(_) => RETURN,
+            Checkpoint::GrubRva(_) | Checkpoint::Console => RETURN,
         };
         let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
         let mut report = Startup::default();
+        let mut submitted = false;
+        let mut loaded_modules = false;
         let mut t = Translator::for_dispatch();
         m.ram
             .write(SP, &RETURN.to_le_bytes())
@@ -332,6 +342,13 @@ impl BootMedia {
             if in_grub && pc == code.start + (0x6d54 - 0x1000) {
                 report.map_accepted = report.maps > 0 && m.frame.gpr[RAX] as u32 == 1;
             }
+            // GRUB clears the module base at RVA 0x941d before entering its shell.
+            if in_grub && pc == code.start + (0x9007 - 0x1000) {
+                let base = code.start - 0x1000;
+                loaded_modules = report.modules == 100
+                    && report.module_steps > 0
+                    && m.ram.word(base + 0x1d1e8) == Ok(base + 0x1f000);
+            }
             // At this return point the guest has resolved the ELF and has
             // yet to load the module's init pointer into RAX.
             if in_grub && pc == code.start + (0x4940 - 0x1000) && m.frame.gpr[RAX] != 0 {
@@ -342,6 +359,24 @@ impl BootMedia {
             }
             let in_module = !in_grub && pc >= 8 << 20 && modules.contains(pc);
             if !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
+                if pc == firmware::READ_KEY && fw.keyboard.empty() {
+                    let screen = fw.screen.text();
+                    if screen.ends_with("grub>") {
+                        if !matches!(target, Checkpoint::Console) {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::WouldBlock,
+                                format!("EFI awaiting input {report:?} screen={screen:?}"),
+                            ));
+                        }
+                        if submitted {
+                            report.console_output = screen;
+                            stop = pc;
+                            break;
+                        }
+                        fw.keyboard.submit("echo $grub_cpu $grub_platform")?;
+                        submitted = true;
+                    }
+                }
                 fw.dispatch(&mut m).map_err(|e| {
                     std::io::Error::other(format!(
                         "EFI dispatch {e:?} {report:?} screen={:?} return={:#x}",
@@ -395,7 +430,22 @@ impl BootMedia {
             report.grub_steps += usize::from(in_grub);
             report.module_steps += usize::from(in_module);
         }
-        if let Checkpoint::GrubRva(rva) = target {
+        if matches!(target, Checkpoint::Console) {
+            let output = &report.console_output;
+            if !loaded_modules
+                || report.modules != 100
+                || !submitted
+                || !output.lines().any(|l| l.trim() == "x86_64 efi")
+                || !output.ends_with("grub>")
+            {
+                return Err(std::io::Error::other(format!("GRUB command {report:?}")));
+            }
+        }
+        let checks = match target {
+            Checkpoint::Console => Checkpoint::GrubRva(0x9007),
+            other => other,
+        };
+        if let Checkpoint::GrubRva(rva) = checks {
             let base = report.grub_entry.saturating_sub(0x1000);
             if matches!(rva, 0x8eb9 | 0x9007) {
                 report.clock_scale = u32::from_le_bytes(
@@ -404,6 +454,11 @@ impl BootMedia {
                         .map_err(|_| std::io::Error::other("GRUB clock"))?,
                 );
             }
+            let module_base = if matches!(target, Checkpoint::Console) {
+                0
+            } else {
+                base + 0x1f000
+            };
             if report.grub_steps == 0
                 || m.ram.word(base + 0x1d1d0) != Ok(HANDLE)
                 || m.ram.word(base + 0x1d1c8) != Ok(TABLE)
@@ -414,7 +469,7 @@ impl BootMedia {
                     && (!report.map_accepted
                         || report.grub_heap_pages < 8192
                         || report.pages < 8192
-                        || m.ram.word(base + 0x1d1e8) != Ok(base + 0x1f000))
+                        || m.ram.word(base + 0x1d1e8) != Ok(module_base))
             {
                 return Err(std::io::Error::other(format!("GRUB handoff {report:?}")));
             }
