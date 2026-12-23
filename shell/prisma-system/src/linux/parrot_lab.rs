@@ -47,6 +47,13 @@ fn prepare(kernel: &[u8], path: &Path) -> io::Result<(Machine, u64)> {
     Ok((m, base))
 }
 
+// BusyBox ash may append a terminal cursor-position query to PS1.
+fn at_prompt(tx: &[u8]) -> bool {
+    let line = tx.strip_suffix(b"\x1b[6n").unwrap_or(tx);
+    line.strip_suffix(PROMPT)
+        .is_some_and(|before| before.is_empty() || before.ends_with(b"\n"))
+}
+
 #[derive(Default)]
 struct Probe {
     sent: usize,
@@ -55,11 +62,12 @@ struct Probe {
 
 impl Probe {
     fn poll(&mut self, tx: &[u8], buf: &mut [u8]) -> Option<usize> {
-        if self.sent == 0 && !tx.ends_with(PROMPT) {
+        if self.sent == 0 && !at_prompt(tx) {
             return Some(0);
         }
         if self.sent == PROBE.len() {
-            return (!(tx.len() > self.after && tx.ends_with(PROMPT))).then_some(0);
+            // A delayed response query for the first PS1 is not a second prompt.
+            return (!tx.get(self.after..).is_some_and(at_prompt)).then_some(0);
         }
         let n = buf.len().min(PROBE.len() - self.sent);
         buf[..n].copy_from_slice(&PROBE[self.sent..self.sent + n]);
@@ -82,7 +90,7 @@ fn passed(serial: &str, reason: Error, dropped: usize) -> bool {
     };
     prefix.contains("Run /init as init process")
         && output.lines().any(|l| l == PROOF)
-        && output.ends_with("(initramfs) ")
+        && at_prompt(output.as_bytes())
 }
 
 /// Stop at the official initramfs shell. No host directory is mounted in the guest.
@@ -115,7 +123,39 @@ mod tests {
         }
         assert_eq!(got, PROBE);
         assert_eq!(p.poll(PROMPT, &mut buf), Some(0));
-        assert_eq!(p.poll(b"reply\n(initramfs) ", &mut buf), None);
+        assert_eq!(p.poll(b"(initramfs) reply\n(initramfs) ", &mut buf), None);
+    }
+
+    #[test]
+    fn parrot_probe_accepts_cursor_query_once_per_prompt() {
+        let mut p = Probe::default();
+        let mut buf = [0; PROBE.len()];
+        let prompt = b"BusyBox\r\n(initramfs) \x1b[6n";
+        for tx in [&b"PS1=(initramfs) "[..], &b"(initramfs) \x1b[6"[..]] {
+            assert_eq!(p.poll(tx, &mut buf), Some(0));
+        }
+        assert_eq!(p.poll(prompt, &mut buf), Some(PROBE.len()));
+        assert_eq!(&buf, PROBE);
+        assert_eq!(p.poll(prompt, &mut buf), Some(0));
+        let serial = format!(
+            "Run /init as init process\r\n(initramfs) \x1b[6ncmd\r\n{PROOF}\r\n(initramfs) \x1b[6n"
+        );
+        assert!(passed(&serial, Error::Cancelled, 0));
+        assert_eq!(
+            p.poll(
+                b"BusyBox\r\n(initramfs) \x1b[6ncmd\r\n(initramfs) \x1b[6n",
+                &mut buf
+            ),
+            None
+        );
+
+        let mut delayed = Probe::default();
+        assert_eq!(delayed.poll(PROMPT, &mut buf), Some(PROBE.len()));
+        assert_eq!(delayed.poll(b"(initramfs) \x1b[6n", &mut buf), Some(0));
+        assert_eq!(
+            delayed.poll(b"(initramfs) \x1b[6ncmd\r\n(initramfs) ", &mut buf),
+            None
+        );
     }
 
     #[test]
