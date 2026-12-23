@@ -28,6 +28,13 @@ impl Keyboard {
     pub(crate) fn empty(&self) -> bool {
         self.0.is_empty()
     }
+    pub(crate) fn enter(&mut self) -> std::io::Result<()> {
+        if !self.empty() {
+            return Err(std::io::Error::other("EFI keyboard busy"));
+        }
+        self.0.push_back(13);
+        Ok(())
+    }
     pub(crate) fn submit(&mut self, line: &str) -> std::io::Result<()> {
         if !self.empty()
             || line.is_empty()
@@ -87,4 +94,9 @@ fn efi_keyboard_preserves_a_key_on_fault_and_resets_pending_input() {
     m.rip = RESET;
     fw.dispatch(&mut m).unwrap();
     assert!(fw.keyboard.empty());
+    fw.keyboard.enter().unwrap();
+    assert!(fw.keyboard.enter().is_err());
+    m.rip = READ_KEY;
+    fw.dispatch(&mut m).unwrap();
+    assert_eq!(m.ram.read::<4>(0x1afff), Ok([0, 0, 13, 0]));
 }

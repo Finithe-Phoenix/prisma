@@ -28,7 +28,50 @@ pub(super) fn owns(pc: u64) -> bool {
     matches!(pc, RESET | READ | WRITE | FLUSH)
 }
 
+// The two extents are from /live on the pinned ISO. Count each sector once,
+// even when the ISO filesystem prefetches or retries an overlapping range.
+struct Extent {
+    first: u64,
+    seen: Box<[bool]>,
+    covered: usize,
+}
+impl Extent {
+    fn new(first: u64, bytes: usize) -> Self {
+        Self {
+            first,
+            seen: vec![false; bytes.div_ceil(BLOCK)].into_boxed_slice(),
+            covered: 0,
+        }
+    }
+    fn record(&mut self, first: u64, end: u64) {
+        let lo = first.max(self.first);
+        let hi = end.min(self.first + self.seen.len() as u64);
+        for block in lo..hi {
+            let seen = &mut self.seen[(block - self.first) as usize];
+            self.covered += usize::from(!*seen);
+            *seen = true;
+        }
+    }
+}
+
+#[test]
+fn efi_extent_counts_partial_tail_once_and_clips_readahead() {
+    let mut area = Extent::new(11, 4097);
+    for (lo, hi, n) in [
+        (0, 11, 0),
+        (13, 20, 1),
+        (12, 15, 2),
+        (10, 13, 3),
+        (11, 14, 3),
+    ] {
+        area.record(lo, hi);
+        assert_eq!(area.covered, n);
+    }
+}
+
 pub(crate) struct Optical<'a> {
+    kernel: Extent,
+    initrd: Extent,
     source: &'a BootMedia,
     pub(crate) reads: usize,
     pub(crate) cfg_sectors: u8,
@@ -66,11 +109,20 @@ impl<'a> Optical<'a> {
         }
         Ok(Self {
             source,
+            kernel: Extent::new(3_769_931, 14_328_320),
+            initrd: Extent::new(3_653_317, 238_509_386),
             cfg_sectors: 0,
             reads: 0,
             bytes: 0,
             partition_reads: 0,
         })
+    }
+
+    pub(crate) fn coverage(&self) -> (usize, usize) {
+        (self.kernel.covered, self.initrd.covered)
+    }
+    pub(crate) fn kernel_read(&self) -> bool {
+        self.kernel.covered == self.kernel.seen.len()
     }
 
     pub(super) fn dispatch(&mut self, m: &mut Machine) -> Result<u64> {
@@ -132,6 +184,9 @@ impl<'a> Optical<'a> {
                     self.cfg_sectors |= 1 << i;
                 }
             }
+            let end = lba + count / BLOCK as u64;
+            self.kernel.record(lba, end);
+            self.initrd.record(lba, end);
             self.reads += 1;
             self.bytes += len;
         }

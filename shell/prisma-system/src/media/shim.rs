@@ -20,7 +20,12 @@ mod grub;
 mod modules;
 use firmware::{HANDLE, TABLE};
 
+#[cfg(test)]
 fn load(media: &BootMedia) -> Result<Machine, Error> {
+    load_with_ram(media, 64 << 20)
+}
+
+fn load_with_ram(media: &BootMedia, ram: usize) -> Result<Machine, Error> {
     // Only BootMedia can supply these bytes. This shim uses a single ABSOLUTE
     // PE relocation and performs its own dynamic relocation in _start.
     let raw = media.bootx64();
@@ -43,7 +48,7 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
         return Err(Error::Image);
     }
     // GRUB requests 32 MiB for its first heap in addition to the firmware and images.
-    let mut m = Machine::try_new(64 << 20)?;
+    let mut m = Machine::try_new(ram)?;
     m.identity64()?;
     m.efi_timer = Some(Default::default());
     // EFI x64 callers preserve XMM6..15. Enable FXSAVE and SSE exceptions
@@ -232,6 +237,8 @@ pub struct Startup {
     pub disc_bytes: usize,
     pub partition_reads: usize,
     pub cfg_sectors: u8,
+    pub kernel_sectors: usize,
+    pub initrd_sectors: usize,
 }
 #[derive(Clone, Copy)]
 enum Checkpoint {
@@ -239,6 +246,7 @@ enum Checkpoint {
     GrubRva(u64),
     Console,
     Menu,
+    KernelRead,
 }
 
 const INITIALIZED: u64 = BASE + 0x27560;
@@ -302,6 +310,14 @@ impl BootMedia {
         self.run_until(Checkpoint::Menu, firmware::Services::with_store(dir)?)
     }
 
+    /// Select the live entry and stop after delivery of all vmlinuz sectors.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn grub_kernel_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
+        if self.iso.is_none() {
+            return Err(std::io::Error::other("EFI requires full ISO"));
+        }
+        self.run_until(Checkpoint::KernelRead, firmware::Services::with_store(dir)?)
+    }
     fn run_to<'a>(&'a self, stop: u64, fw: firmware::Services<'a>) -> std::io::Result<Startup> {
         self.run_until(Checkpoint::Address(stop), fw)
     }
@@ -315,12 +331,19 @@ impl BootMedia {
         let mut modules = modules::Modules::default();
         let mut stop = match target {
             Checkpoint::Address(addr) => addr,
-            Checkpoint::GrubRva(_) | Checkpoint::Console | Checkpoint::Menu => RETURN,
+            Checkpoint::GrubRva(_)
+            | Checkpoint::Console
+            | Checkpoint::Menu
+            | Checkpoint::KernelRead => RETURN,
         };
-        let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
+        let boot = matches!(target, Checkpoint::KernelRead);
+        let ram = if boot { 512 << 20 } else { 64 << 20 };
+        let mut m = load_with_ram(self, ram)
+            .map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
         let mut report = Startup::default();
         let mut submitted = false;
+        let mut kernel_read = false;
         let mut loaded_modules = false;
         let mut t = Translator::for_dispatch();
         m.ram
@@ -375,14 +398,24 @@ impl BootMedia {
             if !in_grub && !in_module && !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
                 if pc == firmware::READ_KEY && fw.keyboard.empty() {
                     let screen = fw.screen.text();
-                    if matches!(target, Checkpoint::Menu)
+                    if (matches!(target, Checkpoint::Menu) || boot && !submitted)
                         && report.cfg_sectors == 3
-                        && screen.contains("Try / Install")
+                        && screen.contains("*Try / Install")
                         && screen.contains("Advanced Modes")
                     {
-                        report.console_output = screen;
-                        stop = pc;
-                        break;
+                        if boot {
+                            if report.kernel_sectors != 0 {
+                                return Err(std::io::Error::other(
+                                    "unexpected kernel read before menu",
+                                ));
+                            }
+                            fw.keyboard.enter()?;
+                            submitted = true;
+                        } else {
+                            report.console_output = screen;
+                            stop = pc;
+                            break;
+                        }
                     }
                     if screen.ends_with("grub>") {
                         if !matches!(target, Checkpoint::Console) {
@@ -414,6 +447,13 @@ impl BootMedia {
                     report.cfg_sectors = d.cfg_sectors;
                     report.disc_bytes = d.bytes;
                     report.partition_reads = d.partition_reads;
+                    (report.kernel_sectors, report.initrd_sectors) = d.coverage();
+                    if boot && submitted && d.kernel_read() {
+                        report.console_output = fw.screen.text();
+                        stop = pc;
+                        kernel_read = true;
+                        break;
+                    }
                 }
                 if let Some(f) = &fw.files {
                     report.opens = f.opens;
@@ -475,8 +515,15 @@ impl BootMedia {
         {
             return Err(std::io::Error::other(format!("GRUB menu {report:?}")));
         }
+        if boot && (!loaded_modules || !kernel_read || report.cfg_sectors != 3) {
+            return Err(std::io::Error::other(format!(
+                "GRUB kernel read {report:?}"
+            )));
+        }
         let checks = match target {
-            Checkpoint::Console | Checkpoint::Menu => Checkpoint::GrubRva(0x9007),
+            Checkpoint::Console | Checkpoint::Menu | Checkpoint::KernelRead => {
+                Checkpoint::GrubRva(0x9007)
+            }
             other => other,
         };
         if let Checkpoint::GrubRva(rva) = checks {
@@ -488,7 +535,10 @@ impl BootMedia {
                         .map_err(|_| std::io::Error::other("GRUB clock"))?,
                 );
             }
-            let module_base = if matches!(target, Checkpoint::Console | Checkpoint::Menu) {
+            let module_base = if matches!(
+                target,
+                Checkpoint::Console | Checkpoint::Menu | Checkpoint::KernelRead
+            ) {
                 0
             } else {
                 base + 0x1f000
