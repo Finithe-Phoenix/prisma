@@ -224,5 +224,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 mod shim;
+pub use shim::Startup;

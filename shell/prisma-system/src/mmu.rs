@@ -374,6 +374,11 @@ impl Machine {
         self.store(addr, data, self.control.cpl)
     }
 
+    pub(super) fn check_write(&mut self, addr: u64, len: usize) -> Result<(), Error> {
+        self.fragments(addr, len, Access::Write, self.control.cpl)
+            .map(|_| ())
+    }
+
     pub(super) fn store(&mut self, addr: u64, data: &[u8], cpl: u8) -> Result<(), Error> {
         if !data.is_empty() && data.len() <= 4096 - (addr & OFFSET) as usize {
             let phys = self.translate(addr, Access::Write, cpl)?;

@@ -1,12 +1,18 @@
-//! Exercise the original shim startup up to (but not including) efi_main.
-use super::{u16_at, u32_at, BootMedia, IMAGE_SIZE};
+//! Bounded execution of the pinned BOOTX64.EFI in guest RAM.
+#[cfg(test)]
+use super::IMAGE_SIZE;
+use super::{u16_at, u32_at, BootMedia};
 use crate::cpu::Step;
 use crate::events::{Error, Machine};
-use prisma_runtime::executor::gpr::{RAX, RCX, RDI, RDX, RSI, RSP};
+use prisma_runtime::executor::gpr::{RAX, RCX, RDX, RSP};
+#[cfg(test)]
+use prisma_runtime::executor::gpr::{RDI, RSI};
 use prisma_translator::Translator;
+#[cfg(test)]
 use std::{fs::File, io::Read};
 
 const BASE: u64 = 0x20_0000;
+#[cfg(test)]
 const MAIN: u64 = BASE + 0x274a3;
 const SP: u64 = 0x7f_ffd8;
 mod firmware;
@@ -36,6 +42,13 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     }
     let mut m = Machine::try_new(8 << 20)?;
     m.identity64()?;
+    // EFI x64 callers preserve XMM6..15. Enable FXSAVE and SSE exceptions
+    // before entering the image, without changing Linux's direct entry state.
+    let cr4 = m.control.paging.read(4);
+    m.control
+        .paging
+        .write(4, cr4 | (1 << 9) | (1 << 10))
+        .map_err(Error::Control)?;
     m.ram.write(BASE, &raw[..4096])?;
     let mut end = 4096u32;
     let mut executable = false;
@@ -68,6 +81,7 @@ fn load(media: &BootMedia) -> Result<Machine, Error> {
     Ok(m)
 }
 
+#[cfg(test)]
 fn fixture() -> Option<BootMedia> {
     if let Some(iso) = std::env::var_os("PRISMA_LAB_ISO") {
         return Some(BootMedia::read(&mut File::open(iso).unwrap()).unwrap());
@@ -152,7 +166,7 @@ fn verified_lab_image_efi_shim_consumes_loaded_image() {
             assert_eq!(m.ram.word(m.frame.gpr[RSP]), Ok(BASE + 0x85ff4));
             assert_eq!(m.frame.gpr[RCX], HANDLE);
             assert_eq!(m.frame.gpr[RDX], BASE + 0xbbf30);
-            firmware::dispatch(&mut m).unwrap();
+            firmware::Services::new().dispatch(&mut m).unwrap();
             assert_eq!(m.frame.gpr[RAX], 0);
             calls += 1;
         } else {
@@ -179,4 +193,118 @@ fn verified_lab_image_efi_shim_consumes_loaded_image() {
         "shim HandleProtocol calls={calls} steps={steps} jit={jit} rip={:#x}",
         m.rip
     );
+}
+
+/// Measurements from BOOTX64.EFI entry to the selected guest checkpoint.
+#[derive(Default, Debug)]
+pub struct Startup {
+    pub steps: usize,
+    pub jit: usize,
+    pub variables: usize,
+    pub found: usize,
+    pub allocations: usize,
+    pub releases: usize,
+    pub lookups: usize,
+    pub rip: u64,
+    pub outstanding: usize,
+}
+const INITIALIZED: u64 = BASE + 0x27560;
+const RETURN: u64 = 0x1f000;
+impl BootMedia {
+    /// Run only the hash-checked shim in the same isolated CPU as direct Linux.
+    pub fn initialize_shim(&self) -> std::io::Result<Startup> {
+        self.run_to(INITIALIZED)
+    }
+
+    /// Continue until the pinned shim returns or a missing operation stops execution.
+    pub fn trace_shim(&self) -> std::io::Result<Startup> {
+        self.run_to(RETURN)
+    }
+
+    fn run_to(&self, stop: u64) -> std::io::Result<Startup> {
+        let mut m = load(self).map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
+        let mut fw = firmware::Services::new();
+        let mut report = Startup::default();
+        let mut t = Translator::for_dispatch();
+        m.ram
+            .write(SP, &RETURN.to_le_bytes())
+            .map_err(|_| std::io::Error::other("EFI stack"))?;
+        while m.rip != stop {
+            report.rip = m.rip;
+            report.outstanding = fw.outstanding();
+            let pc = m.rip;
+            if report.steps >= 250_000 {
+                return Err(std::io::Error::other(format!("EFI limit {report:?}")));
+            }
+            if !(BASE + 0x25000..BASE + 0x88abb).contains(&pc) {
+                fw.dispatch(&mut m).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "EFI dispatch {e:?} {report:?} return={:#x}",
+                        m.ram.word(m.frame.gpr[RSP]).unwrap_or(0)
+                    ))
+                })?;
+                match pc {
+                    firmware::GET_VARIABLE => {
+                        report.variables += 1;
+                        report.found += usize::from(m.frame.gpr[RAX] == 0);
+                    }
+                    firmware::ALLOCATE_POOL => {
+                        report.allocations += usize::from(m.frame.gpr[RAX] == 0)
+                    }
+                    firmware::FREE_POOL => report.releases += usize::from(m.frame.gpr[RAX] == 0),
+                    firmware::LOCATE_HANDLE => report.lookups += 1,
+                    _ => {}
+                }
+            }
+            match m.step(&mut t) {
+                Ok(Step::Translated) => report.jit += 1,
+                Ok(Step::System) => {}
+                other => {
+                    return Err(std::io::Error::other(format!(
+                        "EFI step {other:?} {report:?} pc={pc:#x}"
+                    )))
+                }
+            }
+            report.steps += 1;
+        }
+        report.rip = m.rip;
+        report.outstanding = fw.outstanding();
+        if stop == RETURN && (m.frame.gpr[RSP] != SP + 8 || m.frame.gpr[RAX] != 0) {
+            return Err(std::io::Error::other(format!(
+                "EFI returned {:#x} {report:?}",
+                m.frame.gpr[RAX]
+            )));
+        }
+        if stop == INITIALIZED && report.outstanding != 0 {
+            return Err(std::io::Error::other(format!(
+                "EFI pool still in use {report:?}"
+            )));
+        }
+        Ok(report)
+    }
+}
+
+#[test]
+fn verified_lab_image_efi_shim_initializes_library() {
+    let Some(media) = fixture() else { return };
+    let report = media.initialize_shim().unwrap();
+    println!("shim {report:?}");
+    assert_eq!(report.rip, INITIALIZED);
+    assert_eq!((report.variables, report.found), (2, 1));
+    assert!(report.allocations > 0);
+    assert_eq!(report.allocations, report.releases);
+    assert_eq!(report.lookups, 1);
+    #[cfg(target_arch = "aarch64")]
+    assert!(report.jit > 0);
+}
+
+#[test]
+fn verified_lab_image_efi_shim_formats_boot_diagnostics() {
+    let Some(media) = fixture() else { return };
+    // Enter the first policy update only after the shim has formatted its own log.
+    let report = media.run_to(BASE + 0x27644).unwrap();
+    assert_eq!(report.rip, BASE + 0x27644);
+    assert!(report.steps > 48_317);
+    assert_eq!(report.allocations - report.releases, report.outstanding);
+    println!("shim before variable update {report:?}");
 }

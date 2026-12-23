@@ -163,7 +163,6 @@ pub(super) struct Machine {
     pub(super) es: u16,
     pub(super) fs: u16,
     pub(super) gs: u16,
-    #[cfg(test)]
     pub(super) interpret_only: bool,
     pub(super) msrs: super::fast::Registers,
     gdtr: Table,
@@ -224,14 +223,7 @@ impl Machine {
     }
 
     pub(super) fn reference(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.interpret_only
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
+        self.interpret_only
     }
 
     pub(super) fn load_data_segment(&mut self, which: u8, selector: u16) -> Result<()> {

@@ -1,7 +1,10 @@
-//! Minimal guest-side table layout for the first call from the verified shim.
+//! Guest tables for bounded startup of the verified shim.
 //! Unimplemented service slots remain null. No guest pointer is a host address.
 use crate::events::{Error, Machine};
+#[cfg(test)]
 use prisma_runtime::executor::gpr::{R8, RAX, RCX, RDX};
+mod services;
+pub(super) use services::*;
 
 pub(super) const HANDLE: u64 = 0x10000;
 pub(super) const TABLE: u64 = 0x12000;
@@ -44,8 +47,12 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     seal(&mut system, b"IBI SYST");
     let mut boot = [0u8; 376];
     boot[152..160].copy_from_slice(&HANDLE_PROTOCOL.to_le_bytes());
+    boot[64..72].copy_from_slice(&ALLOCATE_POOL.to_le_bytes());
+    boot[72..80].copy_from_slice(&FREE_POOL.to_le_bytes());
+    boot[176..184].copy_from_slice(&LOCATE_HANDLE.to_le_bytes());
     seal(&mut boot, b"BOOTSERV");
     let mut rt = [0u8; 136];
+    rt[72..80].copy_from_slice(&GET_VARIABLE.to_le_bytes());
     seal(&mut rt, b"RUNTSERV");
     let mut image = [0u8; 96];
     image[..4].copy_from_slice(&0x1000u32.to_le_bytes());
@@ -59,24 +66,15 @@ pub(super) fn install(m: &mut Machine, base: u64, size: u32) -> Result<(), Error
     m.ram.write(RUNTIME, &rt)?;
     m.ram.write(IMAGE, &image)?;
     // The CPU executes RET itself, including its stack and paging checks.
-    m.ram.write(HANDLE_PROTOCOL, &[0xc3])
-}
-
-pub(super) fn dispatch(m: &mut Machine) -> Result<(), Error> {
-    if m.rip != HANDLE_PROTOCOL || m.control.cpl != 0 || m.load::<1>(m.rip, 0)? != [0xc3] {
-        return Err(Error::Unsupported);
+    for addr in [
+        HANDLE_PROTOCOL,
+        GET_VARIABLE,
+        ALLOCATE_POOL,
+        FREE_POOL,
+        LOCATE_HANDLE,
+    ] {
+        m.ram.write(addr, &[0xc3])?;
     }
-    let handle = m.frame.gpr[RCX];
-    let guid = m.frame.gpr[RDX];
-    let out = m.frame.gpr[R8];
-    m.frame.gpr[RAX] = if handle != HANDLE || guid == 0 || out == 0 {
-        INVALID
-    } else if m.load::<16>(guid, 0)? != LOADED_IMAGE {
-        UNSUPPORTED
-    } else {
-        m.store(out, &IMAGE.to_le_bytes(), 0)?;
-        0
-    };
     Ok(())
 }
 
@@ -100,22 +98,25 @@ fn efi_handle_protocol_requires_a_valid_call_and_mapped_output() {
     let mut m = Machine::try_new(2 << 20).unwrap();
     m.identity64().unwrap();
     install(&mut m, 0x100000, 0xde000).unwrap();
-    assert_eq!(dispatch(&mut m), Err(Error::Unsupported));
+    assert_eq!(Services::new().dispatch(&mut m), Err(Error::Unsupported));
     m.rip = HANDLE_PROTOCOL;
     m.frame.gpr[RDX] = 0x18000;
     m.frame.gpr[R8] = 0x19000;
-    dispatch(&mut m).unwrap();
+    Services::new().dispatch(&mut m).unwrap();
     assert_eq!(m.frame.gpr[RAX], INVALID);
     m.frame.gpr[RCX] = HANDLE;
-    dispatch(&mut m).unwrap();
+    Services::new().dispatch(&mut m).unwrap();
     assert_eq!(m.frame.gpr[RAX], UNSUPPORTED);
     assert_eq!(m.ram.word(0x19000), Ok(0));
     m.ram.write(0x18000, &LOADED_IMAGE).unwrap();
-    dispatch(&mut m).unwrap();
+    Services::new().dispatch(&mut m).unwrap();
     assert_eq!(m.frame.gpr[RAX], 0);
     assert_eq!(m.ram.word(0x19000), Ok(IMAGE));
     m.frame.gpr[R8] = 2 << 20;
-    assert!(matches!(dispatch(&mut m), Err(Error::PageFault(_))));
+    assert!(matches!(
+        Services::new().dispatch(&mut m),
+        Err(Error::PageFault(_))
+    ));
     m.control.cpl = 3;
-    assert_eq!(dispatch(&mut m), Err(Error::Unsupported));
+    assert_eq!(Services::new().dispatch(&mut m), Err(Error::Unsupported));
 }
