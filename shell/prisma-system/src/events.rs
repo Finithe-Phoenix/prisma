@@ -173,6 +173,35 @@ pub(super) struct Machine {
 }
 
 impl Machine {
+    /// Shared identity map and flat segments for bounded long-mode startup.
+    pub(super) fn identity64(&mut self) -> Result<()> {
+        const GDT: u64 = 0x5000;
+        let ram = &mut self.ram;
+        let size = ram.len();
+        if size == 0 || size > 1 << 30 || !size.is_multiple_of(2 << 20) {
+            return Err(Error::Limit);
+        }
+        ram.write(0x1000, &0x2003u64.to_le_bytes())?;
+        ram.write(0x2000, &0x3003u64.to_le_bytes())?;
+        for page in 0..(size as u64 >> 21) {
+            ram.write(0x3000 + page * 8, &((page << 21) | 0x83).to_le_bytes())?;
+        }
+        ram.write(GDT + 16, &0x00af_9b00_0000_ffffu64.to_le_bytes())?;
+        ram.write(GDT + 24, &0x00cf_9300_0000_ffffu64.to_le_bytes())?;
+        ram.write(GDT - 10, &31u16.to_le_bytes())?;
+        ram.write(GDT - 8, &GDT.to_le_bytes())?;
+        self.control
+            .paging
+            .write(3, 0x1000)
+            .map_err(Error::Control)?;
+        self.load_table(GDT - 10, false)?;
+        self.cs = 16;
+        self.ss = 24;
+        self.ds = 24;
+        self.es = 24;
+        Ok(())
+    }
+
     pub(super) fn try_new(size: usize) -> Result<Self> {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;

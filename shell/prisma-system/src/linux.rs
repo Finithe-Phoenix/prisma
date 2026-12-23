@@ -37,7 +37,6 @@ const RAM: usize = 96 << 20;
 const LIVE_RAM: usize = 1 << 30;
 const PARAMS: u64 = 0x10000;
 const CMDLINE: u64 = 0x20000;
-const GDT: u64 = 0x5000;
 const SHORT_RUN: usize = 1_048_576;
 const LIMIT: usize = 16 * SHORT_RUN;
 const CMD: &[u8] = b"console=ttyS0 earlyprintk=serial nokaslr\0";
@@ -137,21 +136,7 @@ fn load_with_ram(image: &[u8], size: usize) -> Result<Machine> {
         ram.write(addr + 8, &size.to_le_bytes())?;
         ram.write(addr + 16, &kind.to_le_bytes())?;
     }
-    ram.write(0x1000, &0x2003u64.to_le_bytes())?;
-    ram.write(0x2000, &0x3003u64.to_le_bytes())?;
-    for page in 0..(size as u64 >> 21) {
-        ram.write(0x3000 + page * 8, &((page << 21) | 0x83).to_le_bytes())?;
-    }
-    ram.write(GDT + 16, &0x00af_9b00_0000_ffffu64.to_le_bytes())?;
-    ram.write(GDT + 24, &0x00cf_9300_0000_ffffu64.to_le_bytes())?;
-    ram.write(GDT - 10, &31u16.to_le_bytes())?;
-    ram.write(GDT - 8, &GDT.to_le_bytes())?;
-    m.control.paging.write(3, 0x1000).map_err(Error::Control)?;
-    m.load_table(GDT - 10, false)?;
-    m.cs = 16;
-    m.ss = 24;
-    m.ds = 24;
-    m.es = 24;
+    m.identity64()?;
     m.frame.gpr[RSI] = PARAMS;
     m.frame.rflags = 2;
     m.rip = l.base + 512;
