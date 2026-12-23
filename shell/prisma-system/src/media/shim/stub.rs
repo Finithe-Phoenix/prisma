@@ -33,6 +33,22 @@ pub(super) fn admit(m: &Machine, source: u64) -> Result<Range<u64>, Error> {
     Ok(base + TEXT..base + TEXT + LEN as u64)
 }
 
+pub(super) fn initrd_matches(m: &Machine, buffer: u64) -> bool {
+    use crate::linux::{INITRD_HASH, INITRD_SIZE};
+    buffer >= 8 << 20
+        && m.ram
+            .region(buffer, INITRD_SIZE)
+            .is_ok_and(|bytes| to_hex(sha256(bytes)) == INITRD_HASH)
+}
+
+#[test]
+fn efi_initrd_rejects_short_or_wrapped_guest_ranges() {
+    let m = Machine::try_new(16 << 20).unwrap();
+    for ptr in [0, 8 << 20, u64::MAX] {
+        assert!(!initrd_matches(&m, ptr));
+    }
+}
+
 pub(super) fn first_call(m: &Machine, entry: u64, handle: u64) -> bool {
     let Some(base) = entry.checked_sub(ENTRY) else {
         return false;

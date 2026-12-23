@@ -245,6 +245,7 @@ pub struct Startup {
     pub initrd_calls: usize,
     pub load_status: Option<u64>,
     pub load_size: Option<u64>,
+    pub verified_initrd: Option<u64>,
     pub failed_pages: Option<(u64, u64)>,
     pub initrd_located: bool,
     pub stub_entry: u64,
@@ -350,7 +351,7 @@ impl BootMedia {
         self.run_until(Checkpoint::Stub, firmware::Services::with_store(dir)?)
     }
 
-    /// Verify the complete in-memory kernel and wait for the last initrd sector.
+    /// Verify both complete images after Linux receives the initrd from GRUB.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub fn grub_initrd_with_store(&self, dir: &std::path::Path) -> std::io::Result<Startup> {
         if self.iso.is_none() {
@@ -386,10 +387,25 @@ impl BootMedia {
         let mut stub_return = 0;
         let mut load_return = 0;
         let mut size_ptr = 0;
+        let mut buffer = 0;
+        let live = matches!(target, Checkpoint::InitrdRead);
         let initrd = stub_only || matches!(target, Checkpoint::InitrdRead | Checkpoint::Loader);
         let boot = initrd || matches!(target, Checkpoint::KernelRead);
-        let limit = if initrd { 4_000_000_000 } else { 900_000_000 };
-        let ram = if boot { 512 << 20 } else { 64 << 20 };
+        let limit = if live {
+            6_000_000_000u64
+        } else if initrd {
+            4_000_000_000
+        } else {
+            900_000_000
+        };
+        // Linux needs 58,230 contiguous pages for the initrd after kernel relocation.
+        let ram = if live {
+            crate::linux::LIVE_RAM
+        } else if boot {
+            512 << 20
+        } else {
+            64 << 20
+        };
         let mut m = load_with_ram(self, ram)
             .map_err(|e| std::io::Error::other(format!("EFI load {e:?}")))?;
         fw.mount(&mut m, self)?;
@@ -412,7 +428,7 @@ impl BootMedia {
                     format!("EFI watchdog {report:?}"),
                 ));
             }
-            if report.steps >= limit {
+            if report.steps as u64 >= limit {
                 return Err(std::io::Error::other(format!(
                     "EFI limit {report:?} screen={:?}",
                     fw.screen.text()
@@ -478,12 +494,34 @@ impl BootMedia {
                     .word(m.frame.gpr[RSP])
                     .map_err(|_| std::io::Error::other("invalid LoadFile2 stack"))?;
                 size_ptr = m.frame.gpr[prisma_runtime::executor::gpr::R9];
+                buffer = m.frame.gpr[RSP]
+                    .checked_add(40)
+                    .and_then(|p| m.ram.word(p).ok())
+                    .ok_or_else(|| std::io::Error::other("invalid LoadFile2 buffer argument"))?;
             }
             let in_stub = kernel_code.contains(&pc);
             if in_stub && pc == load_return {
                 report.load_status = Some(m.frame.gpr[RAX]);
                 report.load_size = m.ram.word(size_ptr).ok();
                 load_return = 0;
+                if live && m.frame.gpr[RAX] == 0 {
+                    if !fw
+                        .optical
+                        .as_ref()
+                        .is_some_and(|d| d.kernel_read() && d.initrd_read())
+                        || report.load_size != Some(crate::linux::INITRD_SIZE as u64)
+                        || !stub::initrd_matches(&m, buffer)
+                    {
+                        return Err(std::io::Error::other(format!(
+                            "Linux initrd mismatch {report:?}"
+                        )));
+                    }
+                    report.verified_initrd = Some(buffer);
+                    report.console_output = fw.screen.text();
+                    stop = pc;
+                    delivered = true;
+                    break;
+                }
             }
             if in_module && pc == stub_return && report.stub_steps > 0 {
                 return Err(std::io::Error::other(format!(
@@ -506,6 +544,15 @@ impl BootMedia {
             {
                 if pc == firmware::READ_KEY && fw.keyboard.empty() {
                     let screen = fw.screen.text();
+                    if live
+                        && submitted
+                        && report.stub_steps > 0
+                        && screen.contains("Try / Install")
+                    {
+                        return Err(std::io::Error::other(format!(
+                            "Linux returned to GRUB {report:?} screen={screen:?}"
+                        )));
+                    }
                     if (matches!(target, Checkpoint::Menu) || boot && !submitted)
                         && report.cfg_sectors == 3
                         && screen.contains("*Try / Install")
@@ -607,13 +654,7 @@ impl BootMedia {
                     if boot
                         && submitted
                         && d.kernel_read()
-                        && (!initrd
-                            || loader && report.initrd_loader.is_some()
-                            || !loader
-                                && !stub_only
-                                && report.stub_steps > 0
-                                && report.initrd_calls > 0
-                                && d.initrd_read())
+                        && (!initrd || loader && report.initrd_loader.is_some())
                     {
                         if initrd && report.verified_kernel.is_none() {
                             report.verified_kernel = grub::kernel_in_ram(&m);

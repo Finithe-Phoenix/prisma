@@ -10,8 +10,7 @@ use std::{
     path::Path,
 };
 
-const SIZE: usize = 238_509_386;
-const HASH: &str = "afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac";
+use super::{INITRD_HASH as HASH, INITRD_SIZE as SIZE};
 const ARGS: &[u8] =
     b"console=ttyS0 earlyprintk=serial nokaslr boot=live components rootfstype=ramfs break=top\0";
 const PROMPT: &[u8] = b"(initramfs) ";

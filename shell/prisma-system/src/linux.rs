@@ -35,7 +35,10 @@ pub(crate) const EXPECTED: &str =
 pub(crate) const LENGTH: usize = 14_328_320;
 const RAM: usize = 96 << 20;
 // One page directory with 512 large pages covers exactly this profile.
-const LIVE_RAM: usize = 1 << 30;
+pub(crate) const LIVE_RAM: usize = 1 << 30;
+pub(crate) const INITRD_SIZE: usize = 238_509_386;
+pub(crate) const INITRD_HASH: &str =
+    "afd3add7e806b7828bcc9ba228e59eac377560fdca6a2e0f7330c835d4fc9eac";
 const PARAMS: u64 = 0x10000;
 const CMDLINE: u64 = 0x20000;
 const SHORT_RUN: usize = 1_048_576;

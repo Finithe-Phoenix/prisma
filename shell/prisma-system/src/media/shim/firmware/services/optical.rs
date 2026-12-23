@@ -110,7 +110,7 @@ impl<'a> Optical<'a> {
         Ok(Self {
             source,
             kernel: Extent::new(3_769_931, crate::linux::LENGTH),
-            initrd: Extent::new(3_653_317, 238_509_386),
+            initrd: Extent::new(3_653_317, crate::linux::INITRD_SIZE),
             cfg_sectors: 0,
             reads: 0,
             bytes: 0,
